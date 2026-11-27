@@ -60,9 +60,27 @@ function ceefaxPages() {
         );
     return out;
 }
+// What the set shows: "pages", "off" (the feed failed), "tuning" (no answer yet) or "quiet" (the feed answered
+// with nothing to air, e.g. empty sections or only grim stories), which gets a holding page (tests/test_office.py).
+function ceefaxStatus(data, failed, n) {
+    return n > 0 ? "pages" : failed ? "off" : !data ? "tuning" : "quiet";
+}
+const CEEFAX_IDLE = {
+    no: 100,
+    sec: "CEEFAX",
+    col: "#ffff00",
+    idle: true,
+    title: "NO NEWS PAGES RIGHT NOW",
+    summary: "LOOKING AGAIN EVERY 10 MINS",
+    body: ["No news or sport pages are on air just now. The set checks for fresh pages every ten minutes."],
+};
 function ceefaxPage(now) {
     const pages = ceefaxPages();
-    if (!pages.length) return null;
+    if (!pages.length) {
+        if (ceefaxStatus(ceefax.data, ceefax.failed, 0) !== "quiet") return null;
+        if (!ceefax.shownAt) ceefax.shownAt = now - 1000;
+        return CEEFAX_IDLE;
+    }
     if (!ceefax.shownAt)
         ceefax.shownAt = now - 1000; // first page appears settled, not mid-roll
     else if (!ceefax.open && now - ceefax.shownAt > 12000) {
@@ -184,7 +202,11 @@ function drawCeefaxText(now) {
 const cfx = document.getElementById("ceefax");
 function renderCeefax() {
     const pages = ceefaxPages(),
-        pg = pages[ceefax.i % (pages.length || 1)];
+        pg = pages.length
+            ? pages[ceefax.i % pages.length]
+            : ceefaxStatus(ceefax.data, ceefax.failed, 0) === "quiet"
+              ? CEEFAX_IDLE
+              : null;
     const head = `<div class="cx-head"><span>P${pg ? pg.no : 100} CEEFAX 1</span><span>${esc(ceefaxClock())}</span></div>`;
     const page = (inner) => {
         cfx.innerHTML = `<div class="cx-page">${head}${inner}</div>`;
@@ -201,8 +223,16 @@ function renderCeefax() {
         page(renderBamboozle() + fast);
         return;
     }
+    const band = `<div class="cx-band"><span class="cx-bbc"><b>B</b><b>B</b><b>C</b></span><span class="cx-sec" style="color:${pg.col}">${pg.sec}</span><span class="cx-no">${pg.no}</span></div>`;
+    if (pg.idle) {
+        page(
+            band +
+                `<div class="cx-body"><h3>${esc(pg.title)}</h3><p class="cx-sum">${esc(pg.summary)}</p>${pg.body.map((t) => `<p class="cx-txt">${esc(t)}</p>`).join("")}</div>`,
+        );
+        return;
+    }
     page(
-        `<div class="cx-band"><span class="cx-bbc"><b>B</b><b>B</b><b>C</b></span><span class="cx-sec" style="color:${pg.col}">${pg.sec}</span><span class="cx-no">${pg.no}</span></div>` +
+        band +
             `<div class="cx-body"><h3>${esc(pg.title)}</h3><p class="cx-sum">${esc(pg.summary)}</p>${(pg.body || []).map((t) => `<p class="cx-txt">${esc(t)}</p>`).join("")}` +
             `<ul class="cx-idx">${same
                 .slice(0, 8)

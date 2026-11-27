@@ -216,6 +216,13 @@ def test_ceefax_wraps_headlines_to_the_screen():
     assert out[2] == []
 
 
+def test_ceefax_tells_an_empty_feed_from_one_still_tuning():
+    out = _node(f"{_lift('ceefaxStatus')}process.stdout.write(JSON.stringify(["
+                "ceefaxStatus(null, false, 0), ceefaxStatus(null, true, 0), ceefaxStatus({sections: {news: [], sport: []}}, false, 0),"
+                "ceefaxStatus({sections: {}}, true, 0), ceefaxStatus({sections: {}}, false, 3)]))")
+    assert out == ["tuning", "off", "quiet", "off", "pages"]
+
+
 def _trivia(n, diff="easy"):
     return [{"question": {"text": f"Q{i}?"}, "category": "film_and_tv", "difficulty": diff,
              "correctAnswer": f"right{i}", "incorrectAnswers": [f"a{i}", f"b{i}", f"c{i}"]} for i in range(n)]
@@ -1183,3 +1190,34 @@ def test_late_note_names_the_latest_overdue_worker_and_counts_the_rest():
           " lateNote([{n: 'Phil', late: 1500000}], who, fmt),"
           " lateNote([{n: 'Phil', late: 900000}, {n: 'Kat', late: 2400000}, {n: 'Suki', late: 0}, {n: 'Tina', late: 660000}], who, fmt)]))")
     assert _node(js) == ["", "", "Phil 25m overdue", "Kat 40m overdue (+2 more)"]
+
+
+def test_status_bar_line_leads_with_the_action_and_fits_one_line():
+    budget = int(re.search(r"const HUD_NOTE_MAX = (\d+);", _source()).group(1))
+    js = (f"{_lift('hudLine')}"
+          "const z = {working: 0, queued: 0, locked: 0, hurt: 0, resting: 5}, c = (o) => Object.assign({}, z, o);"
+          "const base = {signIn: true, locked: [], day: 3, phase: 'afternoon', night: false, dusk: false, late: ''};"
+          "const o = (x) => Object.assign({}, base, x);"
+          "const quiet = [];"
+          "for (const day of [0, 3, 6]) for (const phase of ['morning', 'lunch', 'afternoon', 'evening'])"
+          " for (const night of [false, true]) for (const dusk of [false, true]) quiet.push(hudLine(z, o({day, phase, night, dusk})));"
+          "process.stdout.write(JSON.stringify({quiet,"
+          " one: hudLine(c({locked: 1}), o({locked: ['Iris']})),"
+          " many: hudLine(c({locked: 3, hurt: 2}), o({signIn: false, locked: ['Iris', 'Kat', 'Tina']})),"
+          " sick: hudLine(c({hurt: 1}), o({})),"
+          " busy: hudLine(c({working: 4, queued: 2}), o({})),"
+          " queued: hudLine(c({queued: 2}), o({})),"
+          " late: hudLine(z, o({late: 'Phil 25m overdue'})),"
+          " lateBusy: hudLine(c({working: 1}), o({late: 'Phil 25m overdue'}))}))")
+    r = _node(js)
+    assert r["one"] == ["Signed out", "A sign-in needs you · Iris is on a frozen call", "locked"]
+    assert r["many"] == ["Signed out", "An AI engine is unavailable · 3 are on a frozen call · 2 sick", "locked"]
+    assert r["sick"] == ["Sick bay", "1 worker hit an error on the last run", "hurt"]
+    assert r["busy"] == ["Office humming", "4 desks busy, 2 waiting their turn", "working"]
+    assert r["queued"][2] == "queued"
+    assert r["late"] == ["Running late", "Phil 25m overdue, not started yet", "resting"]
+    assert r["lateBusy"] == ["Shift moving", "1 at a desk · Phil 25m overdue", "working"]
+    heads = {h for h, _, _ in r["quiet"]}
+    assert {"Night shift", "Weekend night shift", "Saturday skeleton crew", "Sunday skeleton crew", "Lunch hour", "Evening wind-down", "Lamps on", "All quiet"} <= heads
+    for line in r["quiet"] + [r["one"], r["sick"], r["busy"], r["queued"], r["late"]]:
+        assert len(line[1]) <= budget, line

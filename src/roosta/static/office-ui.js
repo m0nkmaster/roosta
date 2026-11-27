@@ -272,70 +272,17 @@ function updateHud() {
                 `<span class="badge state-badge${counts[k] ? "" : " zero"}" style="--c:${UI_COL[k]}"><i class="dot"></i><b>${counts[k]}</b>${l}</span>`,
         )
         .join("");
-    let head, sub, col;
-    const night = nightShift(T),
-        late = lateNote([...workers.values()], whoOf, fmtDur);
-    if (counts.locked) {
-        const signIn = tasks.some((t) => t.status === "blocked");
-        const sickSub = counts.hurt ? ` · ${counts.hurt} in the sick bay` : "";
-        head = "Signed out";
-        // the action leads, so a narrow window's ellipsis cuts the detail, not what to do
-        sub =
-            (signIn ? "A sign-in needs you" : "An AI engine is unavailable") +
-            ` · ${counts.locked} stuck on a frozen call in the meeting room` +
-            sickSub;
-        col = UI_COL.locked;
-    } else if (counts.hurt) {
-        head = "Sick bay";
-        sub = `${counts.hurt} worker${counts.hurt > 1 ? "s" : ""} hit an error on the last run`;
-        col = UI_COL.hurt;
-    } else if (counts.working >= 3) {
-        head = "Office humming";
-        sub = `${counts.working} desks busy${counts.queued ? `, ${counts.queued} waiting their turn` : ""}`;
-        col = UI_COL.working;
-    } else if (counts.working) {
-        head = "Shift moving";
-        sub = `${counts.working} at a desk${counts.queued ? `, ${counts.queued} queued` : ""}`;
-        col = UI_COL.working;
-    } else if (counts.queued) {
-        head = "Waiting their turn";
-        sub = `${counts.queued} gaming or gazing until the writer lock frees`;
-        col = UI_COL.queued;
-    } else {
-        const wk = T.day === 0 || T.day === 6,
-            ph = dayPhase(T.day, T.t),
-            dusk = !night && darkness(T) > 0.25;
-        head = night
-            ? wk
-                ? "Weekend night shift"
-                : "Night shift"
-            : wk
-              ? (T.day ? "Saturday" : "Sunday") + " skeleton crew"
-              : ph === "lunch"
-                ? "Lunch hour"
-                : ph === "evening"
-                  ? "Evening wind-down"
-                  : dusk
-                    ? "Lamps on"
-                    : "All quiet";
-        sub = wk
-            ? "Weekend: the crew lounges between runs"
-            : ph === "lunch"
-              ? "Lunch hour: the crew is in the kitchen between runs"
-              : ph === "morning"
-                ? "Morning: coffee and stand-up around the board between runs"
-                : ph === "evening"
-                  ? "Evening: the crew winds down in the lounge and games room between runs"
-                  : dusk
-                    ? "Dark outside, lamps on inside while the crew works on between runs"
-                    : "Crew busy with off-shift life between runs";
-        col = UI_COL.resting;
-        if (late) {
-            head = "Running late";
-            sub = `${late}, not started yet: has the runner nodded off?`;
-        }
-    }
-    if (late && head !== "Running late") sub += ` · ${late}`;
+    const night = nightShift(T);
+    const [head, sub, key] = hudLine(counts, {
+        signIn: tasks.some((t) => t.status === "blocked"),
+        locked: tasks.filter((t) => behaviour(t) === "locked").map(nickOf),
+        day: T.day,
+        phase: dayPhase(T.day, T.t),
+        night,
+        dusk: !night && darkness(T) > 0.25,
+        late: lateNote([...workers.values()], whoOf, fmtDur),
+    });
+    const col = UI_COL[key];
     const st = document.getElementById("hud-status");
     st.textContent = head;
     st.style.color = col;

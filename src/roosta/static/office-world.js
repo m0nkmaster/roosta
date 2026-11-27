@@ -1310,6 +1310,70 @@ function lateNote(list, who, fmt) {
     const first = `${who(late[0])} ${fmt(late[0].late / 1000)} overdue`;
     return late.length === 1 ? first : `${first} (+${late.length - 1} more)`;
 }
+// The status bar's [head, note, colour key]. Every fixed note fits a 1400px window in one line
+// (HUD_NOTE_MAX characters); the action leads, so any ellipsis trims detail, never what to do.
+const HUD_NOTE_MAX = 50;
+function hudLine(c, o) {
+    let head,
+        sub,
+        key = "resting";
+    if (c.locked) {
+        const who = c.locked === 1 && o.locked.length === 1 ? `${o.locked[0]} is` : `${c.locked} are`;
+        head = "Signed out";
+        key = "locked";
+        sub =
+            (o.signIn ? "A sign-in needs you" : "An AI engine is unavailable") +
+            ` · ${who} on a frozen call` +
+            (c.hurt ? ` · ${c.hurt} sick` : "");
+    } else if (c.hurt) {
+        head = "Sick bay";
+        sub = `${c.hurt} worker${c.hurt > 1 ? "s" : ""} hit an error on the last run`;
+        key = "hurt";
+    } else if (c.working >= 3) {
+        head = "Office humming";
+        sub = `${c.working} desks busy${c.queued ? `, ${c.queued} waiting their turn` : ""}`;
+        key = "working";
+    } else if (c.working) {
+        head = "Shift moving";
+        sub = `${c.working} at a desk${c.queued ? `, ${c.queued} queued` : ""}`;
+        key = "working";
+    } else if (c.queued) {
+        head = "Waiting their turn";
+        sub = `${c.queued} gaming or gazing until the writer lock frees`;
+        key = "queued";
+    } else if (o.late) {
+        head = "Running late";
+        sub = `${o.late}, not started yet`;
+    } else {
+        const wk = o.day === 0 || o.day === 6;
+        head = o.night
+            ? wk
+                ? "Weekend night shift"
+                : "Night shift"
+            : wk
+              ? (o.day ? "Saturday" : "Sunday") + " skeleton crew"
+              : o.phase === "lunch"
+                ? "Lunch hour"
+                : o.phase === "evening"
+                  ? "Evening wind-down"
+                  : o.dusk
+                    ? "Lamps on"
+                    : "All quiet";
+        sub = wk
+            ? "The crew lounges between runs"
+            : o.phase === "lunch"
+              ? "The crew is in the kitchen between runs"
+              : o.phase === "morning"
+                ? "Coffee and stand-up at the board between runs"
+                : o.phase === "evening"
+                  ? "The crew unwinds in the lounge and games room"
+                  : o.dusk
+                    ? "Dark out: the crew works on under the lamps"
+                    : "Crew busy with off-shift life between runs";
+    }
+    if (o.late && head !== "Running late") sub += ` · ${o.late}`;
+    return [head, sub, key];
+}
 function queueOrder(list, since = {}) {
     return list
         .map((t, i) => [t, i])
