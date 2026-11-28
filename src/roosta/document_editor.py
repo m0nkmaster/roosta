@@ -108,8 +108,10 @@ def retained_location(root, path, parent, name):
         with parent_directory(root, path) as live:
             if os.path.samestat(os.fstat(live), os.fstat(parent)):
                 return f"inspect {path.parent / name} beside the document."
-    except OSError:
-        pass
+    except OSError as exc:
+        if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            # The path could not be checked, so do not claim the folder moved.
+            return f"look for {name} in the document's folder."
     return (f"look for {name} in the document's folder. The folder was moved or replaced "
             "during the save, so it is no longer at this path.")
 

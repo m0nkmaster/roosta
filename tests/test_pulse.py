@@ -575,6 +575,27 @@ def test_late_save_is_not_credited_to_a_restarted_review():
     assert page.startswith("NODE alpha") and "disabled" not in page
 
 
+def test_old_review_save_does_not_change_a_restarted_review_summary():
+    pending, failed, page = _review_harness("""
+            startReview();
+            const saving = applyReview('confirm', '');  // decide alpha, then Start again and finish before it answers
+            reviewNav('restart');
+            reviewNav('next');
+            reviewNav('next');
+            const donePending = panel.innerHTML;
+            answer(false);
+            await saving;
+            const doneFailed = panel.innerHTML;
+            selectProject('alpha');
+            process.stdout.write(JSON.stringify([donePending, doneFailed, panel.innerHTML]));
+    """)
+    for summary in (pending, failed):
+        assert "Review done" in summary and "0 decided, 2 skipped." in summary
+        assert "saving" not in summary and "not saved" not in summary
+    # The old review's failure still stays with its own page.
+    assert page.startswith("NODE alpha") and "Not saved: inspect projects/beta/.roosta-edit-1" in page
+
+
 def test_full_screen_toggle_links_back_to_pulse_before_any_selection():
     import json, re, shutil, subprocess
     html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "pulse.html").read_text()

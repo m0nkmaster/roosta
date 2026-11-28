@@ -243,7 +243,7 @@
         const briefs = new Map();          // slug -> briefing from /api/projects/<slug>
         const briefErrors = new Map();
         const expanded = new Set();        // slugs whose Current state is unclamped
-        let review = null;                 // { queue: [slug], index, decided: Set, done } while reviewing
+        let review = null;                 // { queue: [slug], index, decided: Set, failed: Set, saving, done } while reviewing
         let reviewBusy = '';               // slug whose decision is saving; one save at a time
         const reviewErrors = new Map();    // slug -> unsaved decision error, kept with its page until retried
         let pendingFocus = new URLSearchParams(location.search).get('focus');
@@ -1191,8 +1191,9 @@
         function reviewDoneSummary() {
             // A save can fail after Skip moved on, so unsaved pages are listed here, never counted as done.
             // A save still in flight is neither done nor failed yet.
-            const unsaved = review.queue.filter(name => reviewErrors.has(name));
-            const saving = review.queue.includes(reviewBusy) ? 1 : 0;
+            // Only this review's own saves count; an earlier review's error stays with its page.
+            const unsaved = review.queue.filter(name => review.failed.has(name) && reviewErrors.has(name));
+            const saving = review.saving ? 1 : 0;
             const skipped = review.queue.length - review.decided.size - unsaved.length - saving;
             const title = saving ? 'Review finished, 1 still saving' : unsaved.length ? `Review finished, ${fmt(unsaved.length)} not saved` : 'Review done';
             return `<div class="detail-title">${title}</div>
@@ -1253,7 +1254,7 @@
         function startReview() {
             const queue = reviewQueue();
             if (!queue.length) return;
-            review = { queue, index: 0, decided: new Set(), done: false };
+            review = { queue, index: 0, decided: new Set(), failed: new Set(), saving: '', done: false };
             document.getElementById('constellation-panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             selectProject(queue[0]);
         }
@@ -1282,7 +1283,12 @@
             const session = review;
             reviewBusy = name;
             reviewErrors.delete(name);
-            session?.decided.delete(name);
+            const own = session?.queue.includes(name);
+            if (own) {
+                session.decided.delete(name);
+                session.failed.delete(name);
+                session.saving = name;
+            }
             renderDetail();
             try {
                 const res = await fetch(`/api/projects/${encodeURIComponent(name)}/review`, {
@@ -1294,12 +1300,19 @@
                 if (!res.ok) throw new Error(data.error || res.statusText);
                 briefs.set(name, data);
                 reviewBusy = '';
-                if (session?.queue.includes(name)) session.decided.add(name);
+                if (own) {
+                    session.saving = '';
+                    session.decided.add(name);
+                }
                 if (review === session && review && !review.done && review.queue[review.index] === name) reviewNav('next');
                 else renderDetail();
                 await refresh();
             } catch (err) {
                 reviewBusy = '';
+                if (own) {
+                    session.saving = '';
+                    session.failed.add(name);
+                }
                 reviewErrors.set(name, `Not saved: ${err.message || err}`);
                 renderDetail();
             }

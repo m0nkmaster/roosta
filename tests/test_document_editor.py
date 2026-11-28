@@ -1,5 +1,6 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -209,6 +210,15 @@ def test_interrupted_recovery_names_only_a_retained_file_it_can_find(tmp_path, m
     assert retained.name in message
     # A moved folder must not be reported at its old path, where nothing was retained.
     assert ('docs/' + retained.name in message) is not moved
+
+
+def test_retained_location_does_not_claim_a_move_when_the_path_cannot_be_checked(tmp_path, monkeypatch):
+    def unreadable(root, path):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(editor, "parent_directory", unreadable)
+    message = editor.retained_location(tmp_path, Path("docs/a.md"), None, ".roosta-edit-1")
+    assert ".roosta-edit-1" in message and "moved" not in message
 
 
 def test_edit_source_and_draft_preview():
