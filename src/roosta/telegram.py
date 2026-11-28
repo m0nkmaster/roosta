@@ -1,0 +1,265 @@
+"""Private Telegram text transport for the workspace's ordinary chat router."""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import asdict, dataclass
+import getpass
+import http.client
+import json
+import logging
+from pathlib import Path
+import re
+import time
+import uuid
+import warnings
+
+from roosta import ai_connections, paths, skills
+from roosta.chat import is_general_chat_id
+from roosta.chat_items import GENERAL_CHAT_ITEM
+
+log = logging.getLogger(__name__)
+STATE = ".roosta/state/ai-connections/telegram.json"
+SERVICE = "Roosta Telegram"
+HELP = ("Send private text to chat with your Roosta workspace. /new starts a new conversation "
+        "in Chats. Review and approve actions in the Roosta app. Attachments are unsupported.")
+TOKEN = re.compile(r"[1-9][0-9]*:[A-Za-z0-9_-]+")
+NEW_CHAT = "Started a new chat from Telegram."
+
+
+@dataclass
+class State:
+    user: int
+    since: int
+    offset: int = 0
+    claimed_at: int = 0
+    item: str = ""
+
+    @classmethod
+    def load(cls, path):
+        record = json.loads(skills.read_small(path, 4096))
+        if not isinstance(record, dict) or set(record) != {"user", "since", "offset", "claimed_at", "item"}:
+            raise ValueError("Incomplete Telegram checkpoint")
+        state = cls(**record)
+        if (any(type(n) is not int or n < 0 for n in
+                (state.user, state.since, state.offset, state.claimed_at))
+                or not state.user or bool(state.offset) != bool(state.claimed_at)
+                or (state.item != "" and not is_general_chat_id(state.item))):
+            raise ValueError("Invalid Telegram settings")
+        return state
+
+
+def account(workspace, user):
+    return f"{workspace.resolve()}#{user}"
+
+
+def command(action, workspace: Path, user: int | None):
+    workspace = workspace.expanduser().resolve()
+    try:
+        path = skills.local(workspace, STATE)
+        if not (workspace / ".roosta").is_dir():
+            print("Choose an initialised Roosta workspace with --workspace.")
+            return 1
+        if action == "status":
+            if path.exists():
+                print(f"Telegram configured for user {State.load(path).user} in {workspace}.")
+            else:
+                print(f"Telegram disconnected in {workspace}.")
+            return 0
+        with skills.ownership_lock(workspace, "skill-runner", wait=False):
+            if action == "disconnect":
+                if path.exists():
+                    state = State.load(path)
+                    store = ai_connections._keyring()
+                    key = account(workspace, state.user)
+                    if store.get_password(SERVICE, key):
+                        store.delete_password(SERVICE, key)
+                    path.unlink()
+                print("Telegram disconnected. Chat history is available in Roosta.")
+            else:
+                if path.exists() or type(user) is not int or user <= 0:
+                    print("Disconnect an existing bot first and supply a positive numeric user ID.")
+                    return 1
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", getpass.GetPassWarning)
+                    token = getpass.getpass("Telegram bot token: ").strip()
+                if not TOKEN.fullmatch(token):
+                    print("Invalid bot token format.")
+                    return 1
+                store = ai_connections._keyring()
+                key = account(workspace, user)
+                store.set_password(SERVICE, key, token)
+                try:
+                    paths.write_json(path, asdict(State(user, int(time.time()))))
+                except Exception:
+                    store.delete_password(SERVICE, key)
+                    raise
+                print("Telegram configured. Start the workspace server, then send /start.")
+    except BlockingIOError:
+        print("Stop this workspace's Roosta server before changing Telegram settings.")
+        return 1
+    except Exception:
+        print("Could not access Telegram settings. Check the workspace, terminal and OS credential store.")
+        return 1
+    return 0
+
+
+class BotError(Exception):
+    def __init__(self, code, retry_after=0):
+        super().__init__("Telegram request failed")
+        self.code = code
+        self.retry_after = retry_after if type(retry_after) is int and retry_after > 0 else 0
+
+
+def request(token, method, payload):
+    # HTTP client logs must never record the bot token embedded in the request path.
+    conn = http.client.HTTPSConnection("api.telegram.org", timeout=12)
+    try:
+        conn.request("POST", f"/bot{token}/{method}", json.dumps(payload),
+                     {"Content-Type": "application/json"})
+        response = conn.getresponse()
+        if response.status in (401, 404):
+            raise BotError(response.status)
+        body = json.loads(response.read())
+        if response.status != 200 or body.get("ok") is not True:
+            raise BotError(response.status, body.get("parameters", {}).get("retry_after", 0))
+        return body["result"]
+    finally:
+        conn.close()
+
+
+async def call(token, method, payload):
+    job = asyncio.create_task(asyncio.to_thread(request, token, method, payload))
+    try:
+        return await asyncio.shield(job)
+    except asyncio.CancelledError:
+        await asyncio.gather(job, return_exceptions=True)
+        raise
+
+
+def chunks(text):
+    start = units = 0
+    for index, char in enumerate(text):
+        size = 2 if ord(char) > 0xffff else 1
+        if units + size > 4096:
+            yield text[start:index]
+            start, units = index, 0
+        units += size
+    if start < len(text):
+        yield text[start:]
+
+
+async def reply(router, item, message):
+    location = f"Open /assistant?item={item} on your Roosta server."
+    approval = "Review the pending action in Roosta. " + location
+    if router.approval_in_progress(item):
+        return approval
+    if item in router.active_items():
+        return "This conversation is busy. Send your message again when the reply finishes. " + location
+    handle = router.start_turn(item, {**GENERAL_CHAT_ITEM, "id": item}, message)
+    parts = []
+    while True:
+        try:
+            event = await handle.events.get()
+        except asyncio.CancelledError:
+            # Server shutdown owns this turn. Browser disconnects still leave their turns running.
+            handle.task.cancel()
+            await asyncio.gather(handle.task, return_exceptions=True)
+            raise
+        kind = event["kind"]
+        if kind == "text":
+            parts.append(event["text"])
+        elif kind in {"reply_end", "done", "defer", "pause"}:
+            # Match the desktop visibleReply boundary even for incomplete control JSON.
+            visible = re.split(r"<<<(?:STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>", "".join(parts), 1)[0].strip()
+            if kind == "pause":
+                return (visible + "\n\n" + approval).strip()
+            return visible or "Turn finished. " + location
+        elif kind in {"error", "_close"}:
+            return "Roosta could not finish the reply. Check the chat and your AI connection. " + location
+
+
+async def process(update, state, workspace, router, history, api):
+    message = update.get("message")
+    if set(update) != {"update_id", "message"} or not isinstance(message, dict):
+        return
+    sender, chat = message.get("from"), message.get("chat")
+    if (not isinstance(sender, dict) or not isinstance(chat, dict)
+            or sender.get("is_bot") is not False or chat.get("type") != "private"
+            or any(type(n) is not int or n != state.user for n in (sender.get("id"), chat.get("id")))
+            or type(message.get("date")) is not int or message["date"] <= state.since
+            or "sender_chat" in message or "via_bot" in message or "edit_date" in message):
+        return
+    text = message.get("text")
+    if not isinstance(text, str) or not text.strip():
+        answer = "Send plain text. Roosta does not download Telegram media."
+    elif text.strip() in {"/start", "/help"}:
+        answer = HELP
+    elif text.startswith("/") and text.strip() != "/new":
+        answer = "Unknown command. " + HELP
+    else:
+        new = text.strip() == "/new"
+        if new or not state.item:
+            item = "chat:" + uuid.uuid4().hex[:12]
+            paths.write_json(skills.local(workspace, STATE), {**asdict(state), "item": item})
+            state.item = item
+        if new:
+            history.append(state.item, "assistant", NEW_CHAT)
+            answer = NEW_CHAT
+        else:
+            answer = await reply(router, state.item, text)
+    for part in chunks(answer):
+        await api("sendMessage", {"chat_id": state.user, "text": part,
+                                  "link_preview_options": {"is_disabled": True}})
+
+
+async def poll(workspace, state, router, history, api):
+    delay = 1
+    while True:
+        try:
+            # Telegram expires updates after 24h and may randomise IDs after a week idle.
+            offset = state.offset if time.time() - state.claimed_at < 2 * 86400 else 0
+            updates = await api("getUpdates", {"timeout": 6, "offset": offset, "allowed_updates": ["message"]})
+            for update in updates:
+                uid = update["update_id"]
+                if type(uid) is not int or uid < offset:
+                    continue
+                offset = uid + 1
+                claimed = State(state.user, state.since, offset, int(time.time()), state.item)
+                paths.write_json(skills.local(workspace, STATE), asdict(claimed))
+                state = claimed
+                await process(update, state, workspace, router, history, api)
+            delay = 1
+        except BotError as exc:
+            if exc.code in (401, 404):
+                log.warning("Telegram authentication failed. Disconnect and configure the bot again.")
+                return
+            delay = max(delay, exc.retry_after)
+            reason = f"Bot API status {exc.code}"
+        except Exception as exc:
+            # Network exceptions may contain the credential-bearing request path.
+            reason = type(exc).__name__
+        else:
+            continue
+        log.warning("Telegram polling resumes in %s seconds after %s.", delay, reason)
+        await asyncio.sleep(delay)
+        delay = min(60, delay * 2)
+
+
+async def start(workspace, router, history):
+    try:
+        path = skills.local(workspace, STATE)
+        if not path.exists():
+            return None
+        state = State.load(path)
+        token = await asyncio.to_thread(lambda: ai_connections._keyring().get_password(
+            SERVICE, account(workspace, state.user)))
+        if not token or not TOKEN.fullmatch(token) or router is None:
+            raise ValueError
+    except Exception:
+        log.warning("Telegram disabled. Check the workspace settings, OS credential store and chat setup.")
+        return None
+
+    async def api(method, payload):
+        return await call(token, method, payload)
+
+    return asyncio.create_task(poll(workspace, state, router, history, api), name="telegram")

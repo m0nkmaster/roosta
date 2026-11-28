@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from roosta import attachments, document_editor, updates
+from roosta import attachments, document_editor, telegram, updates
 from roosta import connectors as connectors_mod
 from roosta import cli, paths, profile, skills
 from roosta import __version__
@@ -167,14 +167,19 @@ async def running_app(app: FastAPI):
     await _start_chat_router()
     app.state.release_checks = updates.ReleaseChecks()
     update_task = asyncio.create_task(app.state.release_checks.run())
-    yield
-    jobs = [task for task in ai_settings.job_tasks.values() if not task.done()]
-    jobs.append(update_task)
-    for task in jobs:
-        task.cancel()
-    await asyncio.gather(*jobs, return_exceptions=True)
-    await ai_backend.stop_all()
-    await runner.stop()
+    telegram_task = await telegram.start(paths.WORKSPACE, chat_router, ConversationHistoryStore(CHAT_HISTORY_FILE))
+    try:
+        yield
+    finally:
+        jobs = [task for task in ai_settings.job_tasks.values() if not task.done()]
+        jobs.append(update_task)
+        if telegram_task is not None:
+            jobs.append(telegram_task)
+        for task in jobs:
+            task.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+        await ai_backend.stop_all()
+        await runner.stop()
 
 
 app = FastAPI(title="Skill Runner", lifespan=lifespan)

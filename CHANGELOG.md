@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.24.0 - 2026-11-28
+
+- Connect a Telegram bot to chat privately with your Roosta workspace. Conversations also appear in Chats, where you can review and approve actions.
+
 ## 0.23.1 - 2026-11-27
 
 - Worker runs on your own Claude Code sign-in show their transcript again when you open them in AI Activity, and Cursor worker runs in another folder find theirs.

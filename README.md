@@ -248,6 +248,26 @@ your own installation when versions match. Updates are explicit and wait for act
 there are no Roosta version pins or background downloads. Managed downloads support macOS and glibc
 Linux on Apple/ARM64 and x64; Windows runtime installation is not implemented yet.
 
+## Private chat from Telegram
+
+You can use a private Telegram bot conversation as another way into Roosta Chats. Use one dedicated bot per running workspace. The local Roosta server needs to be running with an AI connection configured and outbound HTTPS access to Telegram. Long polling works without a public address or webhook.
+
+1. Create a bot with Telegram’s **@BotFather** using `/newbot`. Keep its token private. Use a fresh bot without an existing webhook or another polling client.
+2. Find **your own numeric Telegram user ID**. For example, export your account information as JSON in Telegram Desktop and look for `user_id` in `personal_information`. The bot ID and your @username identify different things.
+3. Stop this workspace’s server (quit Roosta desktop if it runs the server). From a terminal using the workspace’s Roosta installation, run the following command, substituting your workspace and numeric ID. Enter the token at the hidden prompt.
+
+   ```sh
+   roosta telegram configure --workspace /path/to/workspace --user-id 123456789
+   ```
+
+4. Start Roosta on that workspace under the same OS account. Open the bot privately and send `/start` or `/help`. Send text to continue the same chat across restarts, or `/new` to open another chat. Both are accessible in the desktop Chats tab. When approval is required, open the conversation indicated in the reply on your local Roosta server and use its approval controls.
+
+Only new private messages from the configured account are accepted. Groups, other users, bots and edits are ignored. Media and attachments stay on Telegram. Replies are plain text with link previews disabled. If desktop is already answering in the same chat, wait for it to finish and resend your message.
+
+`roosta telegram status --workspace /path/to/workspace` shows the local binding. Check the server log for polling or authentication errors. To disconnect, stop the server and run `roosta telegram disconnect --workspace /path/to/workspace`. This removes the workspace binding and OS keyring credential and keeps desktop conversations. To rotate a token, revoke it with BotFather, disconnect and configure again. Moving the workspace also requires configuring its credential for the new path.
+
+Roosta records each incoming update before running it. If delivery fails or the server stops mid-turn, check the conversation in Chats before deciding whether to resend. Messages sent before configuration are ignored.
+
 ## Develop
 
 **From a local checkout**, to work on Roosta:

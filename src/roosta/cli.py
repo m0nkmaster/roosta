@@ -348,6 +348,14 @@ def main(argv: list[str] | None = None) -> int:
     p_start.add_argument("--host", default=None, help="default: the saved address, else 127.0.0.1")
     p_start.add_argument("--port", type=int, default=None, help=f"default: the saved port, else {DEFAULT_PORT}")
 
+    telegram = sub.add_parser("telegram", help="manage private Telegram chat")
+    actions = telegram.add_subparsers(dest="action", required=True)
+    for action in ("configure", "status", "disconnect"):
+        command = actions.add_parser(action)
+        command.add_argument("--workspace", type=Path)
+        if action == "configure":
+            command.add_argument("--user-id", type=int, required=True)
+
     p_service = sub.add_parser("service", help="run the assistant as a background service")
     service_sub = p_service.add_subparsers(dest="action", required=True)
     p_install = service_sub.add_parser("install")
@@ -395,6 +403,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "start":
         saved_host, saved_port = default_address()
         return start(Path(args.workspace or default_workspace()), args.host or saved_host, args.port or saved_port)
+    if args.command == "telegram":
+        from roosta.telegram import command
+        workspace = args.workspace or Path(os.environ.get("ROOSTA_WORKSPACE") or default_workspace())
+        return command(args.action, workspace, getattr(args, "user_id", None))
     if args.command == "service":
         return service_install(Path(args.workspace), args.port)
     if args.command == "snapshot":

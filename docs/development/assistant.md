@@ -295,3 +295,11 @@ allocation waits until the next turn owns the item lock. Board responses expose 
 boundaries as message offsets for rendering. Legacy transcripts start at offset zero.
 When a turn omits its summary or fails, any retained summary is labelled potentially
 outdated in subsequent prompts. Legacy summaries have the same uncertain freshness.
+
+## Telegram private chat
+
+The optional `telegram.py` poller starts inside the server lifespan under the existing workspace runner lock. Configure and disconnect take that same lock while the server is stopped. The binding and checkpoint share one atomic JSON file in the harness-protected `.roosta/state/ai-connections/telegram.json`. The OS credential store holds the token under the resolved workspace path and authorised user ID. With no binding, startup skips the credential lookup and poll task.
+
+Each accepted message targets the persisted general `chat:<12 hex>` item via the shared `ChatRouter.start_turn`. A new-chat command records a local opening message so the thread appears immediately. Only terminally successful visible prose is delivered. A pause directs the user to the exact app conversation, and the adapter refuses further turns there while approval is pending. Desktop turns and approval decisions use the existing routes.
+
+The poller serialises updates, persists the next offset before dispatch and skips older IDs in a batch or after restart. An interruption between checkpoint and dispatch can lose a message. Failed or ambiguous sends, including partial multipart delivery, are never retried. Check the normal conversation history before resending. Transient failures back off from one to 60 seconds (longer if Telegram requests it). Rejected credentials stop polling. After two idle days the offset expires because Telegram retains updates for only 24 hours and can choose a lower ID after a week of inactivity. Configuration ignores messages dated at or before setup.
