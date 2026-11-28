@@ -131,7 +131,8 @@ See [Assistant contracts](assistant.md) and [Office rendering](office.md) for pa
   symlinks, multiply linked files and read-only files stay view-only. Saves lock the parent
   directory against other editor saves, stage in that directory, and recheck the live directory,
   file identity and bytes. Atomic exchange requires both names to exist and retains the displaced file
-  for verification. A racing change rolls back. If another writer also interrupts rollback, the error
+  for verification, including its extended attributes and ACL against the staged copy's source.
+  A racing change rolls back. If another writer also interrupts rollback, the error
   identifies the retained file for recovery. The lock is advisory for external writers.
   Drafts live in the page until Save or confirmed discard. Copy draft includes frontmatter.
 

@@ -83,6 +83,48 @@ def preserve_permissions(source, fd, info):
                 os.setxattr(fd, key, value)
 
 
+def darwin_read(call):
+    # Size, then read; retry if the value grew in between.
+    while True:
+        size = call(None, 0)
+        if size >= 0:
+            buffer = ctypes.create_string_buffer(size)
+            got = call(buffer, size)
+            if got >= 0:
+                return buffer.raw[:got]
+        code = ctypes.get_errno()
+        if code != errno.ERANGE:
+            raise OSError(code, os.strerror(code))
+
+
+def metadata(fd):
+    """The extended attributes and ACL a save carries over besides mode and owner."""
+    if sys.platform == "darwin":
+        for name, kind in (("flistxattr", ctypes.c_ssize_t), ("fgetxattr", ctypes.c_ssize_t),
+                           ("acl_get_fd_np", ctypes.c_void_p), ("acl_to_text", ctypes.c_void_p)):
+            getattr(LIBC, name).restype = kind
+        names = darwin_read(lambda buf, size: LIBC.flistxattr(fd, buf, ctypes.c_size_t(size), 0))
+        attrs = {key: darwin_read(lambda buf, size: LIBC.fgetxattr(fd, key, buf, ctypes.c_size_t(size), 0, 0))
+                 for key in names.split(b"\0") if key}
+        acl = LIBC.acl_get_fd_np(fd, 0x100)  # ACL_TYPE_EXTENDED; NULL when the file has none
+        if not acl:
+            return attrs, None
+        try:
+            text = LIBC.acl_to_text(ctypes.c_void_p(acl), None)
+            if not text:
+                code = ctypes.get_errno()
+                raise OSError(code, os.strerror(code))
+            try:
+                return attrs, ctypes.string_at(text)
+            finally:
+                LIBC.acl_free(ctypes.c_void_p(text))
+        finally:
+            LIBC.acl_free(ctypes.c_void_p(acl))
+    if hasattr(os, "listxattr"):  # Linux ACLs are extended attributes.
+        return {key: os.getxattr(fd, key) for key in os.listxattr(fd)}
+    return None
+
+
 def exchange(parent, first, second):
     # Both kernels use flag 2 for atomic exchange. Both names must still exist.
     rename = getattr(LIBC, "renameatx_np" if sys.platform == "darwin" else "renameat2", None)
@@ -124,6 +166,8 @@ def replace_document(root, path, parent, source, info, original, content):
         with os.fdopen(fd, "wb") as staged:
             staged.write(content)
             staged.flush()
+            # ctime cannot vouch for the displaced file after exchange, so compare this directly.
+            preserved = metadata(source)
             preserve_permissions(source, fd, info)
             os.fsync(fd)
             candidate = os.fstat(fd)
@@ -139,6 +183,7 @@ def replace_document(root, path, parent, source, info, original, content):
                 with parent_directory(root, path) as live:
                     if (os.path.samestat(os.fstat(parent), os.fstat(live))
                             and matches(parent, temporary, source, info, original)
+                            and metadata(source) == preserved
                             and matches(parent, path.name, fd, candidate, content)):
                         cleanup = True
                         return

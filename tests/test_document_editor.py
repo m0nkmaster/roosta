@@ -185,6 +185,70 @@ def test_change_at_atomic_exchange(tmp_path, monkeypatch, race):
     assert not list(tmp_path.rglob('.roosta-edit-*'))
 
 
+def set_metadata(path, kind, value):
+    import subprocess
+    import sys
+    if sys.platform == 'darwin':
+        command = (['xattr', '-w', 'com.roosta.test', value] if kind == 'xattr'
+                   else ['chmod', '+a', f'everyone deny {value}'])
+        subprocess.run([*command, str(path)], check=True)
+        return
+    if kind == 'acl' or not hasattr(os, 'setxattr'):
+        pytest.skip('Linux ACLs are extended attributes, covered by the xattr case')
+    try:
+        os.setxattr(path, 'user.roosta.test', value.encode())
+    except OSError:
+        pytest.skip('This filesystem does not support user extended attributes')
+
+
+def read_metadata(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        return editor.metadata(fd)
+    finally:
+        os.close(fd)
+
+
+# Values: an xattr value, or a macOS ACL permission that cannot block the test's own reads or cleanup.
+METADATA = {'xattr': ('original', 'racing'), 'acl': ('chown', 'writeextattr')}
+
+
+@pytest.mark.parametrize('kind', METADATA)
+def test_metadata_change_at_atomic_exchange_is_not_overwritten(tmp_path, monkeypatch, kind):
+    target = tmp_path / 'a.md'
+    target.write_bytes(RAW)
+    first, racing = METADATA[kind]
+    set_metadata(target, kind, first)
+    staged = read_metadata(target)
+    rev = editor.edit_document(tmp_path, 'a.md')['revision']
+    exchange = editor.exchange
+    expected = []
+
+    def race_once(parent, temporary, name):
+        # Lands after the pre-exchange ctime check, so only the post-exchange comparison can see it.
+        monkeypatch.setattr(editor, 'exchange', exchange)
+        set_metadata(target, kind, racing)
+        expected.append(read_metadata(target))
+        exchange(parent, temporary, name)
+
+    monkeypatch.setattr(editor, 'exchange', race_once)
+    with pytest.raises(editor.RevisionConflict):
+        editor.edit_document(tmp_path, 'a.md', rev, b'local')
+    assert read_metadata(target) == expected[0] != staged  # racer's metadata survives
+    assert target.read_bytes() == RAW and not list(tmp_path.glob('.roosta-edit-*'))
+
+
+@pytest.mark.parametrize('kind', METADATA)
+def test_save_keeps_extended_metadata(tmp_path, kind):
+    target = tmp_path / 'a.md'
+    target.write_bytes(RAW)
+    set_metadata(target, kind, METADATA[kind][0])
+    before = read_metadata(target)
+    rev = editor.edit_document(tmp_path, 'a.md')['revision']
+    assert editor.edit_document(tmp_path, 'a.md', rev, b'local') == {'saved': True}
+    assert read_metadata(target) == before and target.read_bytes() == b'local'
+
+
 @pytest.mark.parametrize('moved', [False, True])
 def test_interrupted_recovery_names_only_a_retained_file_it_can_find(tmp_path, monkeypatch, moved):
     folder = tmp_path / 'docs'
