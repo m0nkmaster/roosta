@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import Future
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import getpass
 import json
 import logging
@@ -18,12 +18,13 @@ import httpx
 
 from roosta import ai_connections, paths, skills
 from roosta.board import ai_setup_item
-from roosta.chat import is_general_chat_id
+from roosta.chat import ConversationHistoryStore, is_general_chat_id
 from roosta.chat_items import GENERAL_CHAT_ITEM
 
 log = logging.getLogger(__name__)
 STATE = ".roosta/state/ai-connections/telegram.json"
 SERVICE = "Roosta Telegram"
+CHECKPOINT_LIMIT = 64 * 1024  # Includes up to 4096 JSON-escaped Telegram characters.
 OFFSET_EXPIRY = 2 * 86400
 HELP = ("Send private text to chat with your Roosta workspace. /new starts a new conversation "
         "in Chats. Review and approve actions in the Roosta app. Attachments are unsupported.")
@@ -38,11 +39,13 @@ class State:
     offset: int = 0
     claimed_at: int = 0
     item: str = ""
+    pending: dict | None = None
 
     @classmethod
     def load(cls, path):
-        record = json.loads(skills.read_small(path, 4096))
-        if not isinstance(record, dict) or set(record) != {"user", "since", "offset", "claimed_at", "item"}:
+        record = json.loads(skills.read_small(path, CHECKPOINT_LIMIT))
+        required = {"user", "since", "offset", "claimed_at", "item"}
+        if not isinstance(record, dict) or set(record) - {"pending"} != required:
             raise ValueError("Incomplete Telegram checkpoint")
         state = cls(**record)
         if (any(type(n) is not int or n < 0 for n in
@@ -50,7 +53,22 @@ class State:
                 or not state.user or bool(state.offset) != bool(state.claimed_at)
                 or (state.item != "" and not is_general_chat_id(state.item))):
             raise ValueError("Invalid Telegram settings")
+        if state.pending is not None:
+            pending = state.pending
+            if (not state.offset or not isinstance(pending, dict) or set(pending) != {"item", "text"}
+                    or not is_general_chat_id(pending["item"]) or not isinstance(pending["text"], str)
+                    or not pending["text"].strip() or len(pending["text"]) > 4096):
+                raise ValueError("Invalid pending Telegram message")
         return state
+
+    def finish(self, path):
+        paths.write_json(path, asdict(replace(self, pending=None)))
+        self.pending = None
+
+    def recover(self, history, path):
+        if self.pending is not None:
+            history.append(self.pending["item"], "user", self.pending["text"], telegram_update_id=self.offset - 1)
+            self.finish(path)
 
 
 def account(workspace, user):
@@ -74,13 +92,18 @@ def command(action, workspace: Path, user: int | None):
             if action == "disconnect":
                 if path.exists():
                     try:
-                        user = json.loads(skills.read_small(path, 4096))["user"]
+                        record = json.loads(skills.read_small(path, CHECKPOINT_LIMIT))
+                        user = record["user"]
                         if type(user) is not int or user <= 0:
                             raise ValueError
                     except (OSError, ValueError, KeyError, TypeError, RecursionError):
                         print(f"Could not read the Telegram user ID. Revoke the token via BotFather, "
                               f"remove the old Roosta Telegram entry from your OS keyring, then remove {path}.")
                         return 1
+                    if record.get("pending") is not None:
+                        history_path = skills.local(workspace, ".roosta/state/assistant/chat-history.json")
+                        history = ConversationHistoryStore(history_path)
+                        State.load(path).recover(history, path)
                     store = ai_connections._keyring()
                     key = account(workspace, user)
                     if store.get_password(SERVICE, key):
@@ -104,10 +127,13 @@ def command(action, workspace: Path, user: int | None):
                 key = account(workspace, user)
                 store.set_password(SERVICE, key, token)
                 try:
-                    paths.write_json(path, asdict(State(user, int(time.time()))))
+                    since = int(time.time())
+                    paths.write_json(path, asdict(State(user, since)))
                 except Exception:
                     store.delete_password(SERVICE, key)
                     raise
+                while (remaining := since + 1 - time.time()) > 0:
+                    time.sleep(remaining)
                 print("Telegram configured. Start the workspace server, then send /start.")
     except BlockingIOError:
         print("Stop this workspace's Roosta server before changing Telegram settings.")
@@ -170,7 +196,7 @@ def chunks(text):
         yield text[start:]
 
 
-async def reply(router, item, message):
+async def reply(router, item, message, update_id=None):
     location = f"Open /assistant?item={item} on your Roosta server."
     approval = "Review the pending action in Roosta. " + location
     if router.approval_in_progress(item):
@@ -179,7 +205,7 @@ async def reply(router, item, message):
         return "The approved action is still running. Send your message again when it finishes. " + location
     if item in router.active_items():
         return "This conversation is busy. Send your message again when the reply finishes. " + location
-    handle = router.start_turn(item, {**GENERAL_CHAT_ITEM, "id": item}, message)
+    handle = router.start_turn(item, {**GENERAL_CHAT_ITEM, "id": item, "telegram_update_id": update_id}, message)
     parts = []
     while True:
         event = await handle.events.get()
@@ -198,7 +224,7 @@ async def reply(router, item, message):
             return "Roosta could not finish the reply. Check the chat and your AI connection. " + location
 
 
-async def process(update, state, workspace, router, history, api):
+def private_message(update, state):
     message = update.get("message")
     if set(update) != {"update_id", "message"} or not isinstance(message, dict):
         return
@@ -211,14 +237,23 @@ async def process(update, state, workspace, router, history, api):
             or "sender_chat" in message or "via_bot" in message or "edit_date" in message):
         return
     text = message.get("text")
+    if isinstance(text, str) and len(text) > 4096:
+        return
     command_text = ""
-    if isinstance(text, str) and text.startswith("/"):
-        token = text.split(maxsplit=1)[0]
-        # Telegram bot commands are ASCII, so their UTF-16 entity length equals len(token).
+    if isinstance(text, str) and text.rstrip() in {"/new", "/start", "/help", "/status"}:
+        token = text.rstrip()
+        # Supported commands are ASCII, so the UTF-16 entity length equals len(token).
         if any(isinstance(e, dict) and e.get("type") == "bot_command"
                and e.get("offset") == 0 and e.get("length") == len(token)
                for e in message.get("entities", [])):
-            command_text = text.rstrip()
+            command_text = token
+    return text, command_text
+
+
+async def process(message, state, workspace, router, history, api):
+    if message is None:
+        return
+    text, command_text = message
     new = command_text == "/new"
     if not isinstance(text, str) or not text.strip():
         answer = "Send plain text. Roosta does not download Telegram media."
@@ -231,7 +266,7 @@ async def process(update, state, workspace, router, history, api):
         answer = f"{setup['title']} in Settings → AI connections and resend your message."
     else:
         if new or not state.item:
-            item = "chat:" + uuid.uuid4().hex[:12]
+            item = state.pending["item"] if state.pending else "chat:" + uuid.uuid4().hex[:12]
             if new:
                 history.append(item, "assistant", NEW_CHAT)
             try:
@@ -244,7 +279,7 @@ async def process(update, state, workspace, router, history, api):
         if new:
             answer = NEW_CHAT
         else:
-            answer = await reply(router, state.item, text)
+            answer = await reply(router, state.item, text, state.offset - 1)
     for part in chunks(answer):
         if not part.strip():
             continue
@@ -263,6 +298,7 @@ async def poll(workspace, state, router, history, api):
     delay = 1
     while True:
         try:
+            state.recover(history, skills.local(workspace, STATE))
             # Telegram expires updates after 24h and may randomise IDs after a week idle.
             poll_started = time.time()
             offset = state.offset if poll_started - state.claimed_at < OFFSET_EXPIRY else 0
@@ -276,9 +312,18 @@ async def poll(workspace, state, router, history, api):
                     continue
                 offset = uid + 1
                 claimed = State(state.user, state.since, offset, int(poll_started), state.item)
+                message = private_message(update, state)
+                if message is not None:
+                    text, cmd = message
+                    if isinstance(text, str) and text.strip() and not cmd:
+                        claimed.pending = {"item": state.item or "chat:" + uuid.uuid4().hex[:12], "text": text}
+                if router is not None and router.shutdown_requested:
+                    return
                 paths.write_json(skills.local(workspace, STATE), asdict(claimed))
                 state = claimed
-                await process(update, state, workspace, router, history, api)
+                await process(message, state, workspace, router, history, api)
+                if state.pending is not None:
+                    state.finish(skills.local(workspace, STATE))
             delay = 1
         except StaleOffset:
             continue
@@ -329,6 +374,7 @@ def start(workspace, router, history):
         if not path.exists():
             return None
         state = State.load(path)
+        state.recover(history, path)
         if router is None:
             raise ValueError
     except Exception:

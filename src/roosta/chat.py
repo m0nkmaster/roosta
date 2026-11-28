@@ -458,6 +458,8 @@ class ConversationHistoryStore:
             files = self._normalise_attachments(entry.get("attachments")) if entry["role"] == "user" else []
             if text or files:
                 item = {"role": entry["role"], "text": text}
+                if entry["role"] == "user" and type(entry.get("telegram_update_id")) is int:
+                    item["telegram_update_id"] = entry["telegram_update_id"]
                 if files:
                     item["attachments"] = files
                 if isinstance(entry.get("at"), str) and entry["at"]:
@@ -510,7 +512,8 @@ class ConversationHistoryStore:
     def read_all(self) -> dict[str, list[dict[str, str]]]:
         return self._read_all()
 
-    def append(self, item_id: str, role: str, text: str, attachments: list[dict] | None = None) -> None:
+    def append(self, item_id: str, role: str, text: str, attachments: list[dict] | None = None,
+               *, telegram_update_id: int | None = None) -> None:
         clean = str(text).strip()
         files = self._normalise_attachments(attachments) if role == "user" else []
         if not item_id or role not in self._ROLES or not (clean or files):
@@ -518,6 +521,10 @@ class ConversationHistoryStore:
         histories = self._read_all(strict=True)
         history = histories.get(item_id, [])
         entry = {"role": role, "text": clean, "at": datetime.now(timezone.utc).isoformat()}
+        if telegram_update_id is not None:
+            if any(row.get("telegram_update_id") == telegram_update_id for row in history):
+                return
+            entry["telegram_update_id"] = telegram_update_id
         if files:
             entry["attachments"] = files
         history.append(entry)
@@ -791,7 +798,7 @@ class ChatRouter:
         self._sending: dict[asyncio.Task, str] = {}
         self.active_progress: dict[str, dict] = {}
         self._active_runs: dict[str, asyncio.Task] = {}
-        self._shutting_down = False
+        self.shutdown_requested = False
         self._message_queues: dict[str, deque[tuple[dict, str]]] = {}
 
     def forget(self, item_id: str) -> None:
@@ -912,13 +919,13 @@ class ChatRouter:
 
     def begin_shutdown(self) -> list[asyncio.Task]:
         """Close admission before the server cancels and joins router-owned tasks."""
-        self._shutting_down = True
+        self.shutdown_requested = True
         self._message_queues.clear()
         return [*self._active_runs.values(), *self._sending]
 
     def start_turn(self, item_id: str, item: dict, message: str) -> TurnHandle:
         """Start a turn immediately, or queue it until the current turn finishes."""
-        if self._shutting_down:
+        if self.shutdown_requested:
             raise RuntimeError("Chat router is shutting down")
         active = self._active_runs.get(item_id)
         if active is not None:
@@ -946,6 +953,8 @@ class ChatRouter:
 
         async def produce() -> None:
             try:
+                if self.shutdown_requested:
+                    return
                 async for event in self.run_turn(item_id, item, message, run_id):
                     if event["kind"] == "progress":
                         progress(event["label"])
@@ -1016,7 +1025,8 @@ class ChatRouter:
                 if (message or uploads) and self._persistent_history:
                     self._persistent_history.append(item_id, "user", message, [
                         {key: upload.get(key) for key in ("id", "name", "size", "image")}
-                        for upload in uploads])
+                        for upload in uploads],
+                        telegram_update_id=item.get("telegram_update_id") if is_general_chat_id(item_id) else None)
                 sid = await self._ensure_session(item_id, item, record, connection_id)
             except ValueError as exc:  # e.g. Cursor could not create a chat for this account
                 yield {"kind": "error", "payload": {"reason": str(exc)}, "run_id": run_id}
@@ -1101,7 +1111,7 @@ class ChatRouter:
             yield term
 
     async def approve(self, run_id: str, approved: bool, edit: str | None):
-        if self._shutting_down:
+        if self.shutdown_requested:
             return {"ok": False, "reason": "Chat router is shutting down"}
         paused = self._paused.pop(run_id, None)
         if paused is None:

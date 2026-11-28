@@ -27,6 +27,10 @@ def incoming_command(uid, text):
     return update
 
 
+async def process(update, state, *args):
+    await tg.process(tg.private_message(update, state), state, *args)
+
+
 @pytest.fixture
 def ready_chat(monkeypatch):
     monkeypatch.setattr(tg, "ai_setup_item", lambda: None)
@@ -101,6 +105,26 @@ def test_disconnect_only_needs_user_id(tmp_path, binding):
     assert not path.exists()
 
 
+def test_disconnect_preserves_pending_message_if_history_needs_repair(tmp_path, binding):
+    state, store = binding
+    item = "chat:123456789abc"
+    state.offset, state.claimed_at = 10, int(time.time())
+    state.pending = {"item": item, "text": "recover me"}
+    path = tmp_path / tg.STATE
+    paths.write_json(path, asdict(state))
+    transcript = tmp_path / ".roosta/state/assistant/chat-history.json"
+    transcript.parent.mkdir()
+    transcript.write_text("{")
+    assert tg.command("disconnect", tmp_path, None) == 1
+    assert transcript.read_text() == "{" and tg.State.load(path) == state
+    store.delete_password.assert_not_called()
+    transcript.write_text("{}")
+    assert tg.command("disconnect", tmp_path, None) == 0
+    entry, = chat.ConversationHistoryStore(transcript).read(item)
+    assert (entry["text"], entry["telegram_update_id"]) == ("recover me", 9)
+    assert not path.exists()
+
+
 @pytest.mark.parametrize("record", ['{"user": true}', '{}', '{'])
 def test_disconnect_explains_how_to_recover_unknown_user(tmp_path, binding, capsys, record):
     _, store = binding
@@ -140,7 +164,7 @@ def test_private_auth_fails_closed(tmp_path, field, value):
     update = incoming(1)
     update["message"][field] = value
     send = AsyncMock()
-    asyncio.run(tg.process(update, tg.State(42, 1), tmp_path, None, None, send))
+    asyncio.run(process(update, tg.State(42, 1), tmp_path, None, None, send))
     send.assert_not_awaited()
 
 
@@ -149,12 +173,12 @@ def test_commands_media_edits_and_chunks(tmp_path):
     api = AsyncMock()
     async def run():
         for text in ("/start", "/help", "/status"):
-            await tg.process(incoming_command(1, text), state, tmp_path, None, None, api)
+            await process(incoming_command(1, text), state, tmp_path, None, None, api)
         update = incoming(2)
         del update["message"]["text"]
         update["message"]["document"] = {"file_id": "never-download"}
-        await tg.process(update, state, tmp_path, None, None, api)
-        await tg.process({"update_id": 3, "edited_message": incoming(3)["message"]},
+        await process(update, state, tmp_path, None, None, api)
+        await process({"update_id": 3, "edited_message": incoming(3)["message"]},
                          state, tmp_path, None, None, api)
     asyncio.run(run())
     assert [c.args[1]["text"] for c in api.await_args_list] == [
@@ -191,7 +215,7 @@ def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch
     async def turn(item_id, item, message, run_id):
         assert item["persistent"] and item_id == item["id"]
         starts.append((item_id, message))
-        history.append(item_id, "user", message)
+        history.append(item_id, "user", message, telegram_update_id=item["telegram_update_id"])
         yield {"kind": "progress", "label": "internal tool"}
         yield {"kind": "text", "text": "<b>draft</b>"}
         yield {"kind": "text", "text": '<<<PAUSE>>>{"summary":"internal action"}'}
@@ -236,7 +260,7 @@ def test_new_preserves_binding_when_history_write_fails(tmp_path, ready_chat):
     history.append.side_effect = OSError("disk full")
     api = AsyncMock()
     with pytest.raises(OSError, match="disk full"):
-        asyncio.run(tg.process(incoming_command(1, "/new"), state, tmp_path, None, history, api))
+        asyncio.run(process(incoming_command(1, "/new"), state, tmp_path, None, history, api))
     assert state.item == tg.State.load(path).item == "chat:123456789abc"
     api.assert_not_awaited()
 
@@ -258,7 +282,7 @@ def test_new_rolls_back_opening_when_binding_write_fails(tmp_path, ready_chat, m
     monkeypatch.setattr(paths, "write_json", fail_binding)
     api = AsyncMock()
     with pytest.raises(OSError, match="disk full"):
-        asyncio.run(tg.process(incoming_command(1, "/new"), state, tmp_path, None, history, api))
+        asyncio.run(process(incoming_command(1, "/new"), state, tmp_path, None, history, api))
     assert history.read_all() == before
     assert state.item == tg.State.load(path).item == "chat:123456789abc"
     api.assert_not_awaited()
@@ -275,7 +299,7 @@ def test_blocked_readiness_check_allows_other_coroutines(tmp_path, monkeypatch):
             return {"title": "Connect your AI"}
 
         monkeypatch.setattr(tg, "ai_setup_item", probe)
-        task = asyncio.create_task(tg.process(incoming(1), tg.State(42, 1), tmp_path, None, None, AsyncMock()))
+        task = asyncio.create_task(process(incoming(1), tg.State(42, 1), tmp_path, None, None, AsyncMock()))
         try:
             await asyncio.wait_for(entered.wait(), 2)
         finally:
@@ -304,7 +328,7 @@ def test_rate_limit_retries_only_rejected_chunk(tmp_path, binding, monkeypatch, 
     sleep = AsyncMock()
     monkeypatch.setattr(asyncio, "sleep", sleep)
     api = AsyncMock(side_effect=[None, tg.BotError(429, 3), None, None])
-    asyncio.run(tg.process(incoming(1), state, tmp_path, None, None, api))
+    asyncio.run(process(incoming(1), state, tmp_path, None, None, api))
     reply.assert_awaited_once()
     sleep.assert_awaited_once_with(3)
     assert [c.args[1]["text"] for c in api.await_args_list] == [parts[0], parts[1], parts[1], parts[2]]
@@ -314,7 +338,7 @@ def test_checkpoint_survives_failed_delivery_and_restart(tmp_path, binding, monk
     state, _ = binding
     path = tmp_path / tg.STATE
     turns = []
-    async def reply(router, item, text):
+    async def reply(router, item, text, update_id):
         saved = tg.State.load(path)
         assert saved.item == item and saved.offset == int(text) + 1
         turns.append((item, text))
@@ -331,14 +355,14 @@ def test_checkpoint_survives_failed_delivery_and_restart(tmp_path, binding, monk
             if len(offsets) == 1:
                 return [incoming(5, "5")]
             raise tg.BotError(401)
-        await tg.poll(tmp_path, state, None, None, failed)
+        await tg.poll(tmp_path, state, None, chat.ConversationHistoryStore(tmp_path / "history"), failed)
         assert offsets == [0, 6]
         async def restarted(method, data, *, expires_at=None):
             if method == "getUpdates":
                 if data["offset"] == 6:
                     return [incoming(5, "5"), incoming(6, "6"), incoming(6, "6")]
                 raise tg.BotError(401)
-        await tg.poll(tmp_path, tg.State.load(path), Mock(), None, restarted)
+        await tg.poll(tmp_path, tg.State.load(path), Mock(shutdown_requested=False), None, restarted)
     asyncio.run(run())
     sleep.assert_awaited_once_with(1)
     assert [text for _, text in turns] == ["5", "6"] and turns[0][0] == turns[1][0]
@@ -373,7 +397,7 @@ def test_new_chat_requires_ready_account_before_binding(tmp_path, server, monkey
     start = Mock()
     monkeypatch.setattr(router, "start_turn", start)
     api = AsyncMock()
-    asyncio.run(tg.process(update, state, tmp_path, router, history, api))
+    asyncio.run(process(update, state, tmp_path, router, history, api))
     start.assert_not_called()
     assert state.item == tg.State.load(tmp_path / tg.STATE).item == ""
     assert history.read_all() == {}
@@ -427,7 +451,10 @@ def test_server_shutdown_stops_active_turns_and_discards_queue(server, monkeypat
     asyncio.run(run())
 
 
-def test_shutdown_with_open_activity_stream_leaves_late_update_unclaimed(tmp_path, server, monkeypatch, ready_chat):
+@pytest.mark.parametrize("poll_first", [False, True])
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_shutdown_with_open_activity_stream_leaves_late_update_unclaimed(tmp_path, server, monkeypatch, ready_chat,
+                                                                        poll_first, sig):
     router, _ = server
     launch = Mock()
     monkeypatch.setattr(router, "_launch_turn", launch)
@@ -464,8 +491,11 @@ def test_shutdown_with_open_activity_stream_leaves_late_update_unclaimed(tmp_pat
                 headers = await reader.readuntil(b"\r\n\r\n")
                 assert b"200 OK" in headers and b"text/event-stream" in headers
 
-                backend.handle_exit(signal.SIGTERM, None)
-                release_update.set()
+                if poll_first:
+                    release_update.set()
+                backend.handle_exit(sig, None)
+                if not poll_first:
+                    release_update.set()
                 await stopped.wait()
                 assert tg.State.load(tmp_path / tg.STATE).offset == 0
                 app.runner.stop.assert_not_awaited()
@@ -530,17 +560,31 @@ def test_inflight_http_poll_cancelled_and_transport_closed(server, monkeypatch):
     asyncio.run(run())
 
 
-def test_restart_after_claim_before_turn_does_not_replay(tmp_path, binding, monkeypatch):
-    state, _ = binding
-    process = AsyncMock(side_effect=asyncio.CancelledError)
-    monkeypatch.setattr(tg, "process", process)
+@pytest.mark.parametrize("after_actor", [False, True], ids=["during-readiness", "after-history-write"])
+def test_restart_recovers_claim_in_chats_without_replaying(tmp_path, server, monkeypatch, after_actor):
+    router, history = server
+    state = tg.State.load(tmp_path / tg.STATE)
+    monkeypatch.setattr(tg, "ai_setup_item", Mock(side_effect=None if after_actor else asyncio.CancelledError,
+                                                  return_value=None))
+    monkeypatch.setattr(router.sessions, "connection", Mock(return_value="test"))
+    # Stop the real turn after its user history write and before any provider call.
+    monkeypatch.setattr(router, "_ensure_session", AsyncMock(side_effect=ValueError("offline")))
+    start = Mock(wraps=router.start_turn)
+    monkeypatch.setattr(router, "start_turn", start)
+    api = AsyncMock(side_effect=[[incoming(9)], asyncio.CancelledError])
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(tg.poll(tmp_path, state, None, None, AsyncMock(return_value=[incoming(9)])))
+        asyncio.run(tg.poll(tmp_path, state, router, history, api))
     recovered = tg.State.load(tmp_path / tg.STATE)
     assert recovered.offset == 10
+    item = recovered.pending["item"]
+    assert len(history.read(item)) == int(after_actor)
     duplicate = AsyncMock(side_effect=[[incoming(9)], tg.BotError(401)])
-    asyncio.run(tg.poll(tmp_path, recovered, None, None, duplicate))
-    process.assert_awaited_once()
+    asyncio.run(tg.poll(tmp_path, recovered, router, history, duplicate))
+    assert start.call_count == int(after_actor)
+    assert [row["id"] for row in chat_list(history.read_all(), {})] == [item]
+    entry, = history.read(item)
+    assert (entry["role"], entry["text"], entry["telegram_update_id"]) == ("user", "hello", 9)
+    assert tg.State.load(tmp_path / tg.STATE).pending is None
 
 
 def test_stale_offset_accepts_new_telegram_sequence(tmp_path, binding, monkeypatch):
@@ -582,7 +626,7 @@ def test_sleep_before_request_write_preserves_fresh_low_id(tmp_path, binding, mo
     asyncio.run(tg.run(tmp_path, state, None, None))
     assert offsets == [0, 4]
     process.assert_awaited_once()
-    assert process.await_args.args[0]["update_id"] == 3
+    assert process.await_args.args[1].offset == 4
 
 
 def test_poll_spanning_expiry_discards_batch_before_checkpoint(tmp_path, binding, monkeypatch):
@@ -610,10 +654,9 @@ def test_poll_spanning_expiry_discards_batch_before_checkpoint(tmp_path, binding
 
     asyncio.run(tg.poll(tmp_path, state, None, None, api))
     assert offsets == [100, 0, 4]
-    write.assert_called_once()
-    assert write.call_args.args[1]["offset"] == 4
+    assert [call.args[1]["offset"] for call in write.call_args_list] == [4, 4]
     process.assert_awaited_once()
-    assert process.await_args.args[0]["update_id"] == 3
+    assert process.await_args.args[1].offset == 4
 
 
 def test_slow_first_update_does_not_refresh_batch_checkpoint(tmp_path, binding, monkeypatch):
@@ -624,7 +667,7 @@ def test_slow_first_update_does_not_refresh_batch_checkpoint(tmp_path, binding, 
     checkpoints = []
     async def process(update, claimed, *args):
         checkpoints.append((claimed.offset, claimed.claimed_at))
-        if update["update_id"] == 100:
+        if claimed.offset == 101:
             clock.time.return_value += 8 * 86400
     monkeypatch.setattr(tg, "process", process)
     api = AsyncMock(side_effect=[[incoming(100), incoming(101)], [incoming(3)], tg.BotError(401)])
@@ -688,3 +731,40 @@ def test_disconnect_after_workspace_move(tmp_path, monkeypatch, capsys):
     store.delete_password.assert_not_called()
     output = capsys.readouterr().out
     assert "No token found" in output and "BotFather" in output and "old Roosta Telegram entry" in output
+
+
+def test_first_message_after_configure_passes_date_cutoff(tmp_path, monkeypatch):
+    (tmp_path / ".roosta").mkdir()
+    clock = Mock()
+    clock.time.return_value = 100.1
+    def advance(seconds):
+        clock.time.return_value += seconds
+    clock.sleep.side_effect = advance
+    monkeypatch.setattr(tg, "time", clock)
+    monkeypatch.setattr(tg.getpass, "getpass", lambda _: "123:fixture")
+    monkeypatch.setattr(tg.ai_connections, "_keyring", Mock)
+    assert tg.command("configure", tmp_path, 42) == 0
+    state = tg.State.load(tmp_path / tg.STATE)
+    assert state.since == 100
+    api = AsyncMock()
+    for date in (100, int(clock.time())):
+        update = incoming_command(1, "/help")
+        update["message"]["date"] = date
+        asyncio.run(process(update, state, tmp_path, None, None, api))
+    api.assert_awaited_once()
+    assert api.await_args.args[1]["text"] == tg.HELP
+
+
+def test_signal_prevents_already_scheduled_actor_start(server, monkeypatch):
+    router, _ = server
+    actor = Mock()
+    monkeypatch.setattr(tg, "call", AsyncMock(side_effect=tg.BotError(401)))
+    monkeypatch.setattr(router, "run_turn", actor)
+    async def run():
+        async with app.lifespan(app.app):
+            backend = app.RoostaServer(uvicorn.Config(app.app))
+            router.start_turn("chat:123456789abc", {}, "already admitted")
+            backend.handle_exit(signal.SIGTERM, None)
+            await asyncio.sleep(0)
+        actor.assert_not_called()
+    asyncio.run(run())

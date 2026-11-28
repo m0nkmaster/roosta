@@ -151,7 +151,7 @@ async def _start_chat_router() -> None:
 
 def begin_shutdown() -> list[asyncio.Task]:
     global shutting_down
-    if not shutting_down and telegram_task is not None:
+    if telegram_task is not None and not telegram_task.cancelling():
         telegram_task.cancel()
     shutting_down = True
     return chat_router.begin_shutdown() if chat_router is not None else []
@@ -159,7 +159,11 @@ def begin_shutdown() -> list[asyncio.Task]:
 
 class RoostaServer(uvicorn.Server):
     def handle_exit(self, sig, frame):
-        # Process the exit request between tasks, outside the reentrant Python signal handler.
+        global shutting_down
+        shutting_down = True
+        if chat_router is not None:
+            chat_router.shutdown_requested = True
+        # Cancel tasks on the loop, outside the reentrant signal handler.
         asyncio.get_running_loop().call_soon_threadsafe(self._request_exit, sig, frame)
 
     def _request_exit(self, sig, frame):
