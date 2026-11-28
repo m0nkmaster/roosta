@@ -124,9 +124,22 @@ class BotError(Exception):
         self.retry_after = retry_after if type(retry_after) is int and retry_after > 0 else 0
 
 
-async def call(transport, token, method, payload):
+class StaleOffset(Exception):
+    pass
+
+
+async def call(transport, token, method, payload, *, expires_at=None):
+    body = json.dumps(payload).encode()
+
+    async def request_body():
+        # Connecting can span a long sleep. Check when the transport pulls the body for writing.
+        if expires_at is not None and time.time() >= expires_at:
+            raise StaleOffset
+        yield body
+
     # Use the transport directly: AsyncClient logs the full URL, including the token.
-    request = httpx.Request("POST", f"https://api.telegram.org/bot{token}/{method}", json=payload,
+    request = httpx.Request("POST", f"https://api.telegram.org/bot{token}/{method}", content=request_body(),
+                            headers={"Content-Type": "application/json", "Content-Length": str(len(body))},
                             extensions={"timeout": httpx.Timeout(12).as_dict()})
     try:
         response = await transport.handle_async_request(request)
@@ -179,6 +192,8 @@ async def reply(router, item, message):
                 return (visible + "\n\n" + approval).strip()
             return visible or "Turn finished. " + location
         elif kind in {"error", "_close"}:
+            if not router.conversation_history(item):
+                return "Reconnect in Settings → AI connections and resend your message."
             return "Roosta could not finish the reply. Check the chat and your AI connection. " + location
 
 
@@ -199,7 +214,7 @@ async def process(update, state, workspace, router, history, api):
         answer = "Send plain text. Roosta does not download Telegram media."
     elif text.strip() in {"/start", "/help"}:
         answer = HELP
-    elif text.startswith("/") and text.strip() != "/new":
+    elif re.match(r"^/[A-Za-z0-9_]{1,32}(?:@[A-Za-z0-9_]+)?(?:\s|$)", text) and text.strip() != "/new":
         answer = "Unknown command. " + HELP
     else:
         new = text.strip() == "/new"
@@ -231,7 +246,8 @@ async def poll(workspace, state, router, history, api):
             # Telegram expires updates after 24h and may randomise IDs after a week idle.
             poll_started = time.time()
             offset = state.offset if poll_started - state.claimed_at < OFFSET_EXPIRY else 0
-            updates = await api("getUpdates", {"timeout": 6, "offset": offset, "allowed_updates": ["message"]})
+            updates = await api("getUpdates", {"timeout": 6, "offset": offset, "allowed_updates": ["message"]},
+                                expires_at=state.claimed_at + OFFSET_EXPIRY if offset else None)
             if time.time() - poll_started >= OFFSET_EXPIRY:
                 continue
             for update in updates:
@@ -244,6 +260,8 @@ async def poll(workspace, state, router, history, api):
                 state = claimed
                 await process(update, state, workspace, router, history, api)
             delay = 1
+        except StaleOffset:
+            continue
         except BotError as exc:
             if exc.code in (401, 404):
                 log.warning("Telegram authentication failed. Disconnect and configure the bot again.")
@@ -277,8 +295,8 @@ async def run(workspace, state, router, history):
         if not token or not TOKEN.fullmatch(token):
             raise ValueError
         async with httpx.AsyncHTTPTransport() as transport:
-            async def api(method, payload):
-                return await call(transport, token, method, payload)
+            async def api(method, payload, *, expires_at=None):
+                return await call(transport, token, method, payload, expires_at=expires_at)
 
             await poll(workspace, state, router, history, api)
     except Exception:

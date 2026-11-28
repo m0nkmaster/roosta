@@ -146,6 +146,7 @@ def server(tmp_path, binding, monkeypatch):
 def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch):
     router, history = server
     starts = []
+    path_message = "/Users/rob/Documents is the folder I meant"
     async def turn(item_id, item, message, run_id):
         assert item["persistent"] and item_id == item["id"]
         starts.append((item_id, message))
@@ -159,10 +160,10 @@ def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch
     sent = []
     async def run():
         idle = asyncio.Event()
-        async def api(transport, token, method, data):
+        async def api(transport, token, method, data, *, expires_at=None):
             if method == "getUpdates":
                 if data["offset"] == 0:
-                    return [incoming(1, "/new"), incoming(2), incoming(3, "approve"), incoming(4, "/new")]
+                    return [incoming(1, "/new"), incoming(2, path_message), incoming(3, "approve"), incoming(4, "/new")]
                 assert data["offset"] == 5
                 idle.set()
                 await asyncio.Future()
@@ -174,7 +175,7 @@ def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch
         assert poller.cancelled()
     asyncio.run(run())
     item, message = starts[0]
-    assert len(starts) == 1 and message == "hello" and item in router.pending_approvals()
+    assert len(starts) == 1 and message == path_message and item in router.pending_approvals()
     assert all(set(d) == {"chat_id", "text", "link_preview_options"} and d["chat_id"] == 42
                and d["link_preview_options"] == {"is_disabled": True} for d in sent)
     assert [d["text"] for d in sent] == [
@@ -226,7 +227,7 @@ def test_checkpoint_survives_failed_delivery_and_restart(tmp_path, binding, monk
     monkeypatch.setattr(asyncio, "sleep", sleep)
     async def run():
         offsets = []
-        async def failed(method, data):
+        async def failed(method, data, *, expires_at=None):
             if method == "sendMessage":
                 raise OSError("ambiguous delivery")
             offsets.append(data["offset"])
@@ -235,7 +236,7 @@ def test_checkpoint_survives_failed_delivery_and_restart(tmp_path, binding, monk
             raise tg.BotError(401)
         await tg.poll(tmp_path, state, None, None, failed)
         assert offsets == [0, 6]
-        async def restarted(method, data):
+        async def restarted(method, data, *, expires_at=None):
             if method == "getUpdates":
                 if data["offset"] == 6:
                     return [incoming(5, "5"), incoming(6, "6"), incoming(6, "6")]
@@ -263,11 +264,22 @@ def test_failed_checkpoint_never_dispatches_and_poll_backoff(tmp_path, binding, 
     assert "authentication failed" in caplog.text and "fixture" not in caplog.text
 
 
+def test_first_message_without_connection_asks_to_reconnect_and_resend(tmp_path, server, monkeypatch):
+    router, history = server
+    monkeypatch.setattr(tg.ai_connections, "load", lambda: {"default": "", "connections": []})
+    state = tg.State(42, 1)
+    api = AsyncMock()
+    asyncio.run(tg.process(incoming(1), state, tmp_path, router, history, api))
+    assert history.read(state.item) == []
+    assert api.await_args.args[1]["text"] == "Reconnect in Settings → AI connections and resend your message."
+
+
 def test_error_hides_partial_text_and_diagnostics():
     async def run():
         router = Mock()
         router.active_items.return_value = []
         router.approval_in_progress.return_value = False
+        router.conversation_history.return_value = [{"role": "user", "text": "hello"}]
         queue = asyncio.Queue()
         router.start_turn.return_value.events = queue
         queue.put_nowait({"kind": "text", "text": "partial"})
@@ -378,6 +390,36 @@ def test_stale_offset_accepts_new_telegram_sequence(tmp_path, binding, monkeypat
     process.assert_awaited_once()
 
 
+def test_sleep_before_request_write_preserves_fresh_low_id(tmp_path, binding, monkeypatch):
+    state, _ = binding
+    clock = Mock()
+    clock.time.return_value = state.claimed_at = 1_000_000
+    state.offset = 100
+    monkeypatch.setattr(tg, "time", clock)
+    process = AsyncMock()
+    monkeypatch.setattr(tg, "process", process)
+    pending = []
+    offsets = []
+
+    class Transport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            if clock.time.return_value == state.claimed_at:
+                clock.time.return_value += 8 * 86400
+                pending.append(incoming(3))
+            offset = json.loads(await request.aread())["offset"]
+            offsets.append(offset)
+            pending[:] = [update for update in pending if update["update_id"] >= offset]
+            if not pending:
+                return httpx.Response(401)
+            return httpx.Response(200, json={"ok": True, "result": pending})
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", Transport)
+    asyncio.run(tg.run(tmp_path, state, None, None))
+    assert offsets == [0, 4]
+    process.assert_awaited_once()
+    assert process.await_args.args[0]["update_id"] == 3
+
+
 def test_poll_spanning_expiry_discards_batch_before_checkpoint(tmp_path, binding, monkeypatch):
     state, _ = binding
     clock = Mock()
@@ -390,7 +432,7 @@ def test_poll_spanning_expiry_discards_batch_before_checkpoint(tmp_path, binding
     monkeypatch.setattr(tg, "process", process)
     offsets = []
 
-    async def api(method, data):
+    async def api(method, data, *, expires_at=None):
         offsets.append(data["offset"])
         if len(offsets) == 1:
             batch = [incoming(100)]

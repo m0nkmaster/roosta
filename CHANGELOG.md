@@ -2,7 +2,7 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
-## 0.24.1 - 2026-11-28
+## 0.25.0 - 2026-11-28
 
 - Connect a Telegram bot to chat privately with your Roosta workspace. Conversations also appear in Chats, where you can review and approve actions.
 
