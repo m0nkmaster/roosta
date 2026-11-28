@@ -458,8 +458,8 @@ class ConversationHistoryStore:
             files = self._normalise_attachments(entry.get("attachments")) if entry["role"] == "user" else []
             if text or files:
                 item = {"role": entry["role"], "text": text}
-                if entry["role"] == "user" and type(entry.get("telegram_update_id")) is int:
-                    item["telegram_update_id"] = entry["telegram_update_id"]
+                if entry["role"] == "user" and isinstance(entry.get("telegram_message_key"), str):
+                    item["telegram_message_key"] = entry["telegram_message_key"]
                 if files:
                     item["attachments"] = files
                 if isinstance(entry.get("at"), str) and entry["at"]:
@@ -513,7 +513,7 @@ class ConversationHistoryStore:
         return self._read_all()
 
     def append(self, item_id: str, role: str, text: str, attachments: list[dict] | None = None,
-               *, telegram_update_id: int | None = None) -> None:
+               *, telegram_message_key: str | None = None) -> None:
         clean = str(text).strip()
         files = self._normalise_attachments(attachments) if role == "user" else []
         if not item_id or role not in self._ROLES or not (clean or files):
@@ -521,10 +521,10 @@ class ConversationHistoryStore:
         histories = self._read_all(strict=True)
         history = histories.get(item_id, [])
         entry = {"role": role, "text": clean, "at": datetime.now(timezone.utc).isoformat()}
-        if telegram_update_id is not None:
-            if any(row.get("telegram_update_id") == telegram_update_id for row in history):
+        if telegram_message_key is not None:
+            if any(row.get("telegram_message_key") == telegram_message_key for row in history):
                 return
-            entry["telegram_update_id"] = telegram_update_id
+            entry["telegram_message_key"] = telegram_message_key
         if files:
             entry["attachments"] = files
         history.append(entry)
@@ -1026,7 +1026,7 @@ class ChatRouter:
                     self._persistent_history.append(item_id, "user", message, [
                         {key: upload.get(key) for key in ("id", "name", "size", "image")}
                         for upload in uploads],
-                        telegram_update_id=item.get("telegram_update_id") if is_general_chat_id(item_id) else None)
+                        telegram_message_key=item.get("telegram_message_key") if is_general_chat_id(item_id) else None)
                 sid = await self._ensure_session(item_id, item, record, connection_id)
             except ValueError as exc:  # e.g. Cursor could not create a chat for this account
                 yield {"kind": "error", "payload": {"reason": str(exc)}, "run_id": run_id}

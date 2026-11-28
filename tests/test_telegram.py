@@ -16,8 +16,9 @@ from roosta import app, chat, cli, paths, telegram as tg
 from roosta.chat_items import chat_list
 
 
-def incoming(uid, text="hello"):
+def incoming(uid, text="hello", *, message_id=None):
     return {"update_id": uid, "message": {"date": int(time.time()), "text": text,
+            "message_id": uid + 100 if message_id is None else message_id,
             "from": {"id": 42, "is_bot": False}, "chat": {"id": 42, "type": "private"}}}
 
 
@@ -109,7 +110,7 @@ def test_disconnect_preserves_pending_message_if_history_needs_repair(tmp_path, 
     state, store = binding
     item = "chat:123456789abc"
     state.offset, state.claimed_at = 10, int(time.time())
-    state.pending = {"item": item, "text": "recover me"}
+    state.pending = {"item": item, "text": "recover me", "message_id": 109}
     path = tmp_path / tg.STATE
     paths.write_json(path, asdict(state))
     transcript = tmp_path / ".roosta/state/assistant/chat-history.json"
@@ -121,7 +122,7 @@ def test_disconnect_preserves_pending_message_if_history_needs_repair(tmp_path, 
     transcript.write_text("{}")
     assert tg.command("disconnect", tmp_path, None) == 0
     entry, = chat.ConversationHistoryStore(transcript).read(item)
-    assert (entry["text"], entry["telegram_update_id"]) == ("recover me", 9)
+    assert (entry["text"], entry["telegram_message_key"]) == ("recover me", "42:109")
     assert not path.exists()
 
 
@@ -158,7 +159,7 @@ def test_unconfigured_and_unsafe_state_start_no_task(tmp_path, monkeypatch):
     ("chat", {"id": -42, "type": "group"}), ("chat", {"id": 42, "type": "supergroup"}),
     ("chat", {"id": 41, "type": "private"}), ("sender_chat", {}), ("via_bot", {}),
     ("message_thread_id", 10), ("message_thread_id", 20), ("is_topic_message", True),
-    ("edit_date", 10), ("date", 1),
+    ("edit_date", 10), ("date", 1), ("message_id", None), ("message_id", True), ("message_id", 0),
 ])
 def test_private_auth_fails_closed(tmp_path, field, value):
     update = incoming(1)
@@ -215,7 +216,7 @@ def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch
     async def turn(item_id, item, message, run_id):
         assert item["persistent"] and item_id == item["id"]
         starts.append((item_id, message))
-        history.append(item_id, "user", message, telegram_update_id=item["telegram_update_id"])
+        history.append(item_id, "user", message, telegram_message_key=item["telegram_message_key"])
         yield {"kind": "progress", "label": "internal tool"}
         yield {"kind": "text", "text": "<b>draft</b>"}
         yield {"kind": "text", "text": '<<<PAUSE>>>{"summary":"internal action"}'}
@@ -285,6 +286,49 @@ def test_interrupted_new_routes_waiting_follow_up_to_claimed_chat(tmp_path, serv
     assert [entry["text"] for entry in history.read(item)] == [tg.NEW_CHAT]
     restored = tg.State.load(path)
     assert restored.item == item and restored.offset == 10 and restored.pending is None
+
+
+@pytest.mark.parametrize("after_opening", [False, True])
+def test_restart_new_with_setup_unavailable(tmp_path, server, monkeypatch, after_opening):
+    router, history = server
+    old = "chat:123456789abc"
+    state = tg.State(42, 1, item=old)
+    with monkeypatch.context() as interrupt:
+        interrupt.setattr(tg, "ai_setup_item", lambda: None)
+        if after_opening:
+            interrupt.setattr(tg.State, "finish", Mock(side_effect=asyncio.CancelledError))
+        else:
+            interrupt.setattr(tg, "ai_setup_item", Mock(side_effect=asyncio.CancelledError))
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(tg.poll(tmp_path, state, router, history, AsyncMock(return_value=[incoming_command(8, "/new")])))
+
+    path = tmp_path / tg.STATE
+    proposed = tg.State.load(path).pending["new_item"]
+    setup = Mock(return_value={"title": "Connect your AI"})
+    monkeypatch.setattr(tg, "ai_setup_item", setup)
+    monkeypatch.setattr(tg, "call", AsyncMock(side_effect=tg.BotError(401)))
+    async def restart():
+        await tg.start(tmp_path, router, history)
+    asyncio.run(restart())
+
+    restored = tg.State.load(path)
+    assert restored.item == (proposed if after_opening else old)
+    assert restored.offset == 9 and restored.pending is None
+    assert setup.call_count == int(not after_opening)
+    assert [row["text"] for row in history.read(proposed)] == ([tg.NEW_CHAT] if after_opening else [])
+
+
+def test_recovery_requires_the_new_chat_opening(tmp_path):
+    old, proposed = "chat:123456789abc", "chat:000000000001"
+    path = tmp_path / tg.STATE
+    state = tg.State(42, 1, 2, 1, old, {"new_item": proposed})
+    paths.write_json(path, asdict(state))
+    history = chat.ConversationHistoryStore(tmp_path / "history.json")
+    history.append(proposed, "user", "existing conversation")
+    with pytest.raises(ValueError, match="missing its opening"):
+        asyncio.run(state.recover(history, path))
+    assert tg.State.load(path) == state and state.item == old
+    assert [row["text"] for row in history.read(proposed)] == ["existing conversation"]
 
 
 def test_new_preserves_binding_when_history_write_fails(tmp_path, ready_chat):
@@ -434,6 +478,8 @@ def test_new_chat_requires_ready_account_before_binding(tmp_path, server, monkey
     start = Mock()
     monkeypatch.setattr(router, "start_turn", start)
     api = AsyncMock()
+    if update["message"]["text"] == "/new":
+        state.pending = {"new_item": "chat:000000000001"}
     asyncio.run(process(update, state, tmp_path, router, history, api))
     start.assert_not_called()
     assert state.item == tg.State.load(tmp_path / tg.STATE).item == ""
@@ -456,7 +502,7 @@ def test_rejected_new_keeps_existing_chat_after_failed_notice(tmp_path, server, 
 
     path = tmp_path / tg.STATE
     saved = tg.State.load(path)
-    saved.recover(history, path)
+    asyncio.run(saved.recover(history, path))
     restored = tg.State.load(path)
     assert restored.item == item and restored.offset == 10 and restored.pending is None
     assert history.read_all() == original
@@ -470,7 +516,7 @@ def test_existing_chat_saves_update_on_account_error(tmp_path, server, monkeypat
     monkeypatch.setattr(tg.ai_connections, "load", lambda: {
         "default": account["id"], "connections": [] if missing else [account]})
     router.sessions.bind(item, account["id"])
-    history.append(item, "user", "hello", telegram_update_id=3)
+    history.append(item, "user", "hello", telegram_message_key="42:103")
     path = tmp_path / tg.STATE
     state = tg.State(42, 1, item=item)
     start = Mock(wraps=router.start_turn)
@@ -480,13 +526,13 @@ def test_existing_chat_saves_update_on_account_error(tmp_path, server, monkeypat
         asyncio.run(tg.poll(tmp_path, state, router, history, api))
     notice = api.await_args.args[1]["text"].lower()
     assert "reconnect" in notice and "resend" in notice
-    assert [row["telegram_update_id"] for row in history.read(item)] == [3, 9]
+    assert [row["telegram_message_key"] for row in history.read(item)] == ["42:103", "42:109"]
     saved = tg.State.load(path)
     assert saved.offset == 10 and saved.item == item
     retry = AsyncMock(side_effect=[[incoming(9)], tg.BotError(401)])
     asyncio.run(tg.poll(tmp_path, saved, router, history, retry))
     assert tg.State.load(path).pending is None
-    assert [row["telegram_update_id"] for row in history.read(item)] == [3, 9]
+    assert [row["telegram_message_key"] for row in history.read(item)] == ["42:103", "42:109"]
     start.assert_called_once()
 
 
@@ -528,11 +574,11 @@ def test_rejection_notice_checkpoint(tmp_path, server, monkeypatch, reason, deli
         assert history.read_all() == {}
     else:
         entry, = history.read(restored.item)
-        assert (entry["role"], entry["text"], entry["telegram_update_id"]) == ("user", "hello", 9)
+        assert (entry["role"], entry["text"], entry["telegram_message_key"]) == ("user", "hello", "42:109")
     start.assert_not_called()
 
 
-@pytest.mark.parametrize("history", [[], [{"role": "user", "text": "hello", "telegram_update_id": 1}]])
+@pytest.mark.parametrize("history", [[], [{"role": "user", "text": "hello", "telegram_message_key": "42:101"}]])
 def test_error_hides_partial_text_and_diagnostics(history):
     async def run():
         router = Mock()
@@ -544,7 +590,7 @@ def test_error_hides_partial_text_and_diagnostics(history):
         router.start_turn.return_value.events = queue
         queue.put_nowait({"kind": "text", "text": "partial"})
         queue.put_nowait({"kind": "error", "payload": {"reason": "sensitive diagnostic"}})
-        result = await tg.reply(router, tg.State(42, 1, offset=2, item="chat:123456789abc"), "hello", store)
+        result = await tg.reply(router, tg.State(42, 1, pending={"message_id": 101}, item="chat:123456789abc"), "hello", store)
         assert ("Check the chat" if history else "resend your message") in result
         assert "partial" not in result and "sensitive" not in result
     asyncio.run(run())
@@ -711,7 +757,7 @@ def test_restart_recovers_claim_in_chats_without_replaying(tmp_path, server, mon
     assert start.call_count == int(after_actor)
     assert [row["id"] for row in chat_list(history.read_all(), {})] == [item]
     entry, = history.read(item)
-    assert (entry["role"], entry["text"], entry["telegram_update_id"]) == ("user", "hello", 9)
+    assert (entry["role"], entry["text"], entry["telegram_message_key"]) == ("user", "hello", "42:109")
     restored = tg.State.load(tmp_path / tg.STATE)
     assert restored.pending is None and restored.item == item
     monkeypatch.setattr(tg, "ai_setup_item", lambda: None)
@@ -720,7 +766,32 @@ def test_restart_recovers_claim_in_chats_without_replaying(tmp_path, server, mon
     asyncio.run(tg.poll(tmp_path, restored, router, history, follow_up))
     assert item in follow_up.await_args_list[1].args[1]["text"]
     assert start.call_args.args[0] == item
-    assert [row["telegram_update_id"] for row in history.read(item)] == [9, 11]
+    assert [row["telegram_message_key"] for row in history.read(item)] == ["42:109", "42:111"]
+
+
+@pytest.mark.parametrize("after_append", [False, True])
+def test_expired_offset_reused_update_keeps_both_messages(tmp_path, server, monkeypatch, ready_chat, after_append):
+    router, history = server
+    path = tmp_path / tg.STATE
+    monkeypatch.setattr(router.sessions, "connection", Mock(return_value="test"))
+    monkeypatch.setattr(router, "_ensure_session", AsyncMock(side_effect=ValueError("offline")))
+    first = AsyncMock(side_effect=[[incoming(9, "first", message_id=70)], None, tg.BotError(401)])
+    asyncio.run(tg.poll(tmp_path, tg.State.load(path), router, history, first))
+    state = tg.State.load(path)
+    state.claimed_at -= 8 * 86400
+    paths.write_json(path, asdict(state))
+
+    second = AsyncMock(side_effect=[[incoming(9, "second", message_id=71)], asyncio.CancelledError])
+    if not after_append:
+        monkeypatch.setattr(tg, "process", AsyncMock(side_effect=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(tg.poll(tmp_path, tg.State.load(path), router, history, second))
+    assert second.await_args_list[0].args[1]["offset"] == 0
+    assert [row["text"] for row in history.read(state.item)] == (["first", "second"] if after_append else ["first"])
+    asyncio.run(tg.poll(tmp_path, tg.State.load(path), router, history, AsyncMock(side_effect=tg.BotError(401))))
+    assert [(row["text"], row["telegram_message_key"]) for row in history.read(state.item)] == [
+        ("first", "42:70"), ("second", "42:71")]
+    assert tg.State.load(path).pending is None
 
 
 def test_stale_offset_accepts_new_telegram_sequence(tmp_path, binding, monkeypatch):
@@ -759,7 +830,7 @@ def test_sleep_before_request_write_preserves_fresh_low_id(tmp_path, binding, mo
             return httpx.Response(200, json={"ok": True, "result": pending})
 
     monkeypatch.setattr(httpx, "AsyncHTTPTransport", Transport)
-    asyncio.run(tg.run(tmp_path, state, None, None))
+    asyncio.run(tg.run(tmp_path, state, Mock(shutdown_requested=False), None))
     assert offsets == [0, 4]
     process.assert_awaited_once()
     assert process.await_args.args[1].offset == 4

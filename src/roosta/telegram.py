@@ -58,7 +58,8 @@ class State:
             if (state.offset and isinstance(pending, dict) and set(pending) == {"new_item"}
                     and is_general_chat_id(pending["new_item"])):
                 return state
-            if (not state.offset or not isinstance(pending, dict) or set(pending) != {"item", "text"}
+            if (not state.offset or not isinstance(pending, dict) or set(pending) != {"item", "text", "message_id"}
+                    or type(pending["message_id"]) is not int or pending["message_id"] <= 0
                     or not is_general_chat_id(pending["item"]) or not isinstance(pending["text"], str)
                     or not pending["text"].strip() or len(pending["text"]) > 4096):
                 raise ValueError("Invalid pending Telegram message")
@@ -70,12 +71,22 @@ class State:
         self.item = finished.item
         self.pending = None
 
-    def open_new(self, history, path):
+    @property
+    def message_key(self):
+        return f"{self.user}:{self.pending['message_id']}"
+
+    async def open_new(self, history, path):
         item = self.pending["new_item"]
-        if history.read(item):
+        entries = history.read(item)
+        if entries:
+            if not any(row["role"] == "assistant" and row["text"] == NEW_CHAT for row in entries):
+                raise ValueError("Proposed Telegram chat is missing its opening")
             # The opening survived an interruption before the binding write.
             self.finish(path, item=item)
             return
+        if setup := await asyncio.to_thread(ai_setup_item):
+            self.finish(path)
+            return setup
         history.append(item, "assistant", NEW_CHAT)
         try:
             self.finish(path, item=item)
@@ -83,11 +94,11 @@ class State:
             history.clear(item)
             raise
 
-    def recover(self, history, path):
+    async def recover(self, history, path):
         if self.pending is not None and "new_item" in self.pending:
-            self.open_new(history, path)
+            await self.open_new(history, path)
         elif self.pending is not None:
-            history.append(self.pending["item"], "user", self.pending["text"], telegram_update_id=self.offset - 1)
+            history.append(self.pending["item"], "user", self.pending["text"], telegram_message_key=self.message_key)
             self.finish(path, item=self.item or self.pending["item"])
 
 
@@ -123,7 +134,7 @@ def command(action, workspace: Path, user: int | None):
                     if record.get("pending") is not None:
                         history_path = skills.local(workspace, ".roosta/state/assistant/chat-history.json")
                         history = ConversationHistoryStore(history_path)
-                        State.load(path).recover(history, path)
+                        asyncio.run(State.load(path).recover(history, path))
                     store = ai_connections._keyring()
                     key = account(workspace, user)
                     if store.get_password(SERVICE, key):
@@ -218,7 +229,6 @@ def chunks(text):
 
 async def reply(router, state, message, history):
     item = state.item
-    update_id = state.offset - 1
     location = f"Open /assistant?item={item} on your Roosta server."
     approval = "Review the pending action in Roosta. " + location
     if router.approval_in_progress(item):
@@ -227,7 +237,8 @@ async def reply(router, state, message, history):
         return "The approved action is still running. Send your message again when it finishes. " + location
     if item in router.active_items():
         return "This conversation is busy. Send your message again when the reply finishes. " + location
-    handle = router.start_turn(item, {**GENERAL_CHAT_ITEM, "id": item, "telegram_update_id": update_id}, message)
+    message_key = state.message_key
+    handle = router.start_turn(item, {**GENERAL_CHAT_ITEM, "id": item, "telegram_message_key": message_key}, message)
     parts = []
     while True:
         event = await handle.events.get()
@@ -241,8 +252,8 @@ async def reply(router, state, message, history):
                 return (visible + "\n\n" + approval).strip()
             return visible or "Turn finished. " + location
         elif kind in {"error", "_close"}:
-            if not any(row.get("telegram_update_id") == update_id for row in history.read(item)):
-                history.append(item, "user", message, telegram_update_id=update_id)
+            if not any(row.get("telegram_message_key") == message_key for row in history.read(item)):
+                history.append(item, "user", message, telegram_message_key=message_key)
                 return "Reconnect your AI account in Settings → AI connections and resend your message. " + location
             return "Roosta could not finish the reply. Check the chat and your AI connection. " + location
 
@@ -255,6 +266,7 @@ def private_message(update, state):
     if (not isinstance(sender, dict) or not isinstance(chat, dict)
             or sender.get("is_bot") is not False or chat.get("type") != "private"
             or any(type(n) is not int or n != state.user for n in (sender.get("id"), chat.get("id")))
+            or type(message.get("message_id")) is not int or message["message_id"] <= 0
             or type(message.get("date")) is not int or message["date"] <= state.since
             or "message_thread_id" in message or "is_topic_message" in message
             or "sender_chat" in message or "via_bot" in message or "edit_date" in message):
@@ -284,14 +296,12 @@ async def process(message, state, workspace, router, history, api):
         answer = HELP
     elif command_text == "/status":
         answer = f"Open /assistant?item={state.item} on your Roosta server." if state.item else "No current Telegram chat."
-    elif ((new or not state.item or not router.sessions.has_item(state.item))
-          and (setup := await asyncio.to_thread(ai_setup_item))):
-        if new:
-            state.finish(skills.local(workspace, STATE))
-        answer = f"{setup['title']} in Settings → AI connections and resend your message."
     elif new:
-        state.open_new(history, skills.local(workspace, STATE))
-        answer = NEW_CHAT
+        setup = await state.open_new(history, skills.local(workspace, STATE))
+        answer = f"{setup['title']} in Settings → AI connections and resend your message." if setup else NEW_CHAT
+    elif ((not state.item or not router.sessions.has_item(state.item))
+          and (setup := await asyncio.to_thread(ai_setup_item))):
+        answer = f"{setup['title']} in Settings → AI connections and resend your message."
     else:
         if not state.item:
             item = state.pending["item"] if state.pending else "chat:" + uuid.uuid4().hex[:12]
@@ -316,7 +326,7 @@ async def poll(workspace, state, router, history, api):
     delay = 1
     while True:
         try:
-            state.recover(history, skills.local(workspace, STATE))
+            await state.recover(history, skills.local(workspace, STATE))
             # Telegram expires updates after 24h and may randomise IDs after a week idle.
             poll_started = time.time()
             offset = state.offset if poll_started - state.claimed_at < OFFSET_EXPIRY else 0
@@ -336,7 +346,8 @@ async def poll(workspace, state, router, history, api):
                     if cmd == "/new":
                         claimed.pending = {"new_item": "chat:" + uuid.uuid4().hex[:12]}
                     elif isinstance(text, str) and text.strip() and not cmd:
-                        claimed.pending = {"item": state.item or "chat:" + uuid.uuid4().hex[:12], "text": text}
+                        claimed.pending = {"item": state.item or "chat:" + uuid.uuid4().hex[:12], "text": text,
+                                           "message_id": update["message"]["message_id"]}
                 if router is not None and router.shutdown_requested:
                     return
                 paths.write_json(skills.local(workspace, STATE), asdict(claimed))
@@ -375,6 +386,9 @@ async def run(workspace, state, router, history):
                 credential.set_exception(exc)
 
     try:
+        await state.recover(history, skills.local(workspace, STATE))
+        if router is None:
+            raise ValueError
         threading.Thread(target=lookup, name="telegram-keyring", daemon=True).start()
         token = await asyncio.wrap_future(credential)
         if not token or not TOKEN.fullmatch(token):
@@ -394,9 +408,6 @@ def start(workspace, router, history):
         if not path.exists():
             return None
         state = State.load(path)
-        state.recover(history, path)
-        if router is None:
-            raise ValueError
     except Exception:
         log.warning("Telegram disabled. Check the workspace settings and chat setup.")
         return None
