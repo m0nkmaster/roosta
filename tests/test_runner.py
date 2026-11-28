@@ -938,11 +938,16 @@ def test_settings_clearing_description_uses_the_skill_in_a_later_hired_workers_d
     assert "description" not in tasks_file.read_text()
 
 
-def test_settings_description_with_invalid_neighbour(tmp_path, monkeypatch):
+@pytest.mark.parametrize("neighbour", [
+    "  - id: other\n    skill: other\n    idle_timeout: bad\n",
+    "  - id: other\n",
+    "  - malformed entry\n",
+], ids=["bad-timeout", "missing-skill", "non-mapping"])
+def test_settings_description_with_invalid_neighbour(tmp_path, monkeypatch, neighbour):
     from roosta import paths
 
     path = tmp_path / "tasks.yaml"
-    path.write_text("tasks:\n  - id: local\n    skill: skill\n  - id: other\n    skill: other\n    idle_timeout: bad\n")
+    path.write_text("tasks:\n" + neighbour + "  - id: local\n    skill: skill\n")
     monkeypatch.setattr(paths, "TASKS_FILE", path)
     task = task_config.TaskConfig(id="local", skill="skill")
     runner = make_runner(tmp_path, [task], lambda _: None, task_loader=task_config.load_tasks)
@@ -951,11 +956,10 @@ def test_settings_description_with_invalid_neighbour(tmp_path, monkeypatch):
     state = asyncio.run(runner.set_settings("local", {"description": "New words"}))
     assert state["custom_description"] == state["description"] == "New words"
     assert "    description: New words" in path.read_text()
-    before = path.read_bytes()
-    with pytest.raises(ValueError):
-        asyncio.run(runner.set_settings("local", {"description": "", "name": "Pending"}))
-    assert path.read_bytes() == before
-    assert runner.get_state("local") == state
+    state = asyncio.run(runner.set_settings("local", {"description": "", "name": "Renamed"}))
+    assert state["custom_description"] == state["description"] == ""
+    assert state["name"] == "Renamed"
+    assert path.read_text() == "tasks:\n" + neighbour + "  - id: local\n    skill: skill\n    name: Renamed\n"
 
 
 def test_settings_write_failure_preserves_description_and_name(tmp_path, monkeypatch):

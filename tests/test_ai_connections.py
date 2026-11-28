@@ -1195,6 +1195,20 @@ def settings_worker(tmp_path):
     return runner, path
 
 
+def test_remote_model_only_settings_rejected_before_catalogue_or_save(accounts, settings_worker, monkeypatch):
+    account = accounts[0]()
+    connections.set_default(account['id'])
+    runner, path = settings_worker
+    monkeypatch.setattr(app, 'runner', runner)
+    monkeypatch.setattr(ai_runtime, 'model_catalog', lambda _: pytest.fail('remote catalogue access'))
+    before = path.read_bytes(), runner.get_state('local')
+
+    client = TestClient(app.app, base_url='http://localhost', client=('192.0.2.10', 1234))
+    response = client.post('/api/tasks/local/settings', json={'connection_model': 'gpt-new'})
+    assert response.status_code == 403
+    assert (path.read_bytes(), runner.get_state('local')) == before
+
+
 @pytest.mark.parametrize('change', ['disconnect', 'repin', 'default', 'unpin'])
 def test_worker_model_rechecks_account_before_save(accounts, settings_worker, monkeypatch, change):
     create, _ = accounts
@@ -1241,9 +1255,10 @@ def test_worker_model_rejects_direct_yaml_repin_during_catalogue_lookup(accounts
         return ['gpt-new']
 
     monkeypatch.setattr(ai_runtime, 'model_catalog', catalogue)
-    response = asyncio.run(app.api_task_settings('local', {'connection_model': 'gpt-new', 'name': 'Pending'}, None))
+    client = TestClient(app.app, base_url='http://localhost', client=('127.0.0.1', 1234))
+    response = client.post('/api/tasks/local/settings', json={'connection_model': 'gpt-new', 'name': 'Pending'})
     assert response.status_code == 400
-    assert 'connection changed' in json.loads(response.body)['error']
+    assert 'connection changed' in response.json()['error']
     assert path.read_bytes() == repinned
     assert runner.get_state('local') == memory
 
@@ -1260,9 +1275,10 @@ def test_worker_catalogue_failure_rejects_new_model(accounts, settings_worker, m
 
     monkeypatch.setattr(ai_runtime, 'model_catalog', unavailable)
     before = path.read_bytes(), runner.get_state('local')
-    response = asyncio.run(app.api_task_settings('local', {'connection_model': 'gpt-new', 'name': 'Pending'}, None))
+    client = TestClient(app.app, base_url='http://localhost', client=('127.0.0.1', 1234))
+    response = client.post('/api/tasks/local/settings', json={'connection_model': 'gpt-new', 'name': 'Pending'})
     assert response.status_code == 400
-    assert 'catalogue' in json.loads(response.body)['error']
+    assert 'catalogue' in response.json()['error']
     assert (path.read_bytes(), runner.get_state('local')) == before
     state = asyncio.run(runner.set_settings('local', {'connection_model': 'gpt-stored'}))
     assert state['model'] == 'gpt-stored'

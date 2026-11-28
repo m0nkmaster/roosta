@@ -6,7 +6,7 @@ import json
 import logging
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import yaml
@@ -70,6 +70,12 @@ class TaskState:
     run_count: int = 0
     last_error: str = ""
     retry_at: str = ""  # ISO time a run lost to the network/sleep is retried
+    dir: str = str(paths.WORKSPACE)
+
+    def snapshot(self) -> dict:
+        data = asdict(self)
+        del data["dir"]  # The working directory is internal to the runner.
+        return data
 
 
 # --- Config loading ---
@@ -309,7 +315,7 @@ def update_task_fields(
     updated = "".join(lines)
     parsed = yaml.safe_load(updated)
     task = next(
-        (item for item in parsed.get("tasks", []) if item.get("id") == task_id),
+        (item for item in parsed.get("tasks", []) if isinstance(item, dict) and item.get("id") == task_id),
         None,
     )
     if (

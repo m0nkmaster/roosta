@@ -11,7 +11,7 @@ import shutil
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
-from dataclasses import asdict, fields, replace
+from dataclasses import fields, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -423,10 +423,7 @@ class TaskRunner:
             raise RuntimeError("AI connection cannot change while the worker is running or queued")
         description = values.get("description")
         if "description" in remove:
-            task = self._load_tasks_map().get(task_id)
-            if task is None:
-                return None
-            description = skill_description(task.skill, task.dir)
+            description = skill_description(state.skill, state.dir)
         if values or remove:
             try:
                 update_task_fields(self._tasks_file, task_id, values, remove,
@@ -514,7 +511,7 @@ class TaskRunner:
         return (self._writer_holder or "") if task_id in self._writer_waiting else ""
 
     def _view(self, s: TaskState) -> dict:
-        return {**asdict(s), "queued": self.is_queued(s.id), "waiting_behind": self.waiting_behind(s.id)}
+        return {**s.snapshot(), "queued": self.is_queued(s.id), "waiting_behind": self.waiting_behind(s.id)}
 
     def get_states(self) -> list[dict]:
         return [self._view(s) for s in self._states.values()]
@@ -553,7 +550,7 @@ class TaskRunner:
         return state
 
     def _save_state(self, state: TaskState) -> None:
-        paths.write_json(self._cache_dir / f"{state.id}.json", asdict(state))
+        paths.write_json(self._cache_dir / f"{state.id}.json", state.snapshot())
 
     async def _poll_loop(self, task_id: str) -> None:
         # Stagger start by a few seconds per task

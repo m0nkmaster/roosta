@@ -683,7 +683,7 @@ async def api_task_settings(task_id: str, body: dict, request: Request):
     """Persist changes from the worker settings form."""
     if not isinstance(body, dict):
         return JSONResponse({"error": "invalid request"}, status_code=400)
-    if "connection" in body or "unrestricted" in body:
+    if {"connection", "connection_model", "unrestricted"}.intersection(body):
         local_ai_settings(request)
     try:
         state = await runner.set_settings(task_id, body)
