@@ -23,6 +23,7 @@ from roosta.chat_items import GENERAL_CHAT_ITEM
 log = logging.getLogger(__name__)
 STATE = ".roosta/state/ai-connections/telegram.json"
 SERVICE = "Roosta Telegram"
+OFFSET_EXPIRY = 2 * 86400
 HELP = ("Send private text to chat with your Roosta workspace. /new starts a new conversation "
         "in Chats. Review and approve actions in the Roosta app. Attachments are unsupported.")
 TOKEN = re.compile(r"[1-9][0-9]*:[A-Za-z0-9_-]+")
@@ -228,15 +229,17 @@ async def poll(workspace, state, router, history, api):
     while True:
         try:
             # Telegram expires updates after 24h and may randomise IDs after a week idle.
-            offset = state.offset if time.time() - state.claimed_at < 2 * 86400 else 0
+            poll_started = time.time()
+            offset = state.offset if poll_started - state.claimed_at < OFFSET_EXPIRY else 0
             updates = await api("getUpdates", {"timeout": 6, "offset": offset, "allowed_updates": ["message"]})
-            received_at = int(time.time())
+            if time.time() - poll_started >= OFFSET_EXPIRY:
+                continue
             for update in updates:
                 uid = update["update_id"]
                 if type(uid) is not int or uid < offset:
                     continue
                 offset = uid + 1
-                claimed = State(state.user, state.since, offset, received_at, state.item)
+                claimed = State(state.user, state.since, offset, int(poll_started), state.item)
                 paths.write_json(skills.local(workspace, STATE), asdict(claimed))
                 state = claimed
                 await process(update, state, workspace, router, history, api)

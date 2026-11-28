@@ -378,6 +378,37 @@ def test_stale_offset_accepts_new_telegram_sequence(tmp_path, binding, monkeypat
     process.assert_awaited_once()
 
 
+def test_poll_spanning_expiry_discards_batch_before_checkpoint(tmp_path, binding, monkeypatch):
+    state, _ = binding
+    clock = Mock()
+    clock.time.return_value = state.claimed_at = 1_000_000
+    state.offset = 100
+    monkeypatch.setattr(tg, "time", clock)
+    write = Mock(wraps=paths.write_json)
+    monkeypatch.setattr(paths, "write_json", write)
+    process = AsyncMock()
+    monkeypatch.setattr(tg, "process", process)
+    offsets = []
+
+    async def api(method, data):
+        offsets.append(data["offset"])
+        if len(offsets) == 1:
+            batch = [incoming(100)]
+            await asyncio.sleep(0)
+            clock.time.return_value += 2 * 86400
+            return batch
+        if len(offsets) == 2:
+            return [incoming(3)]
+        raise tg.BotError(401)
+
+    asyncio.run(tg.poll(tmp_path, state, None, None, api))
+    assert offsets == [100, 0, 4]
+    write.assert_called_once()
+    assert write.call_args.args[1]["offset"] == 4
+    process.assert_awaited_once()
+    assert process.await_args.args[0]["update_id"] == 3
+
+
 def test_slow_first_update_does_not_refresh_batch_checkpoint(tmp_path, binding, monkeypatch):
     state, _ = binding
     clock = Mock()
