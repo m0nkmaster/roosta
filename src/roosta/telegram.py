@@ -71,9 +71,16 @@ def command(action, workspace: Path, user: int | None):
         with skills.ownership_lock(workspace, "skill-runner", wait=False):
             if action == "disconnect":
                 if path.exists():
-                    state = State.load(path)
+                    try:
+                        user = json.loads(skills.read_small(path, 4096))["user"]
+                        if type(user) is not int or user <= 0:
+                            raise ValueError
+                    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                        print(f"Could not read the Telegram user ID. Revoke the token via BotFather, "
+                              f"remove the old Roosta Telegram entry from your OS keyring, then remove {path}.")
+                        return 1
                     store = ai_connections._keyring()
-                    key = account(workspace, state.user)
+                    key = account(workspace, user)
                     if store.get_password(SERVICE, key):
                         store.delete_password(SERVICE, key)
                     else:
@@ -203,8 +210,15 @@ async def process(update, state, workspace, router, history, api):
         else:
             answer = await reply(router, state.item, text)
     for part in chunks(answer):
-        await api("sendMessage", {"chat_id": state.user, "text": part,
-                                  "link_preview_options": {"is_disabled": True}})
+        payload = {"chat_id": state.user, "text": part, "link_preview_options": {"is_disabled": True}}
+        while True:
+            try:
+                await api("sendMessage", payload)
+                break
+            except BotError as exc:
+                if exc.code != 429 or not exc.retry_after:
+                    raise
+                await asyncio.sleep(exc.retry_after)
 
 
 async def poll(workspace, state, router, history, api):

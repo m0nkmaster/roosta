@@ -771,7 +771,6 @@ class TurnHandle:
     events: asyncio.Queue | None = None
     queued: bool = False
     position: int = 0
-    task: asyncio.Task | None = None
 
 
 class ChatRouter:
@@ -927,10 +926,10 @@ class ChatRouter:
             queue.append((item, message))
             return TurnHandle(queued=True, position=len(queue))
         events = asyncio.Queue()
-        task = self._launch_turn(item_id, item, message, events)
-        return TurnHandle(events=events, task=task)
+        self._launch_turn(item_id, item, message, events)
+        return TurnHandle(events=events)
 
-    def _launch_turn(self, item_id: str, item: dict, message: str, events: asyncio.Queue | None = None) -> asyncio.Task:
+    def _launch_turn(self, item_id: str, item: dict, message: str, events: asyncio.Queue | None = None) -> None:
         """Queued turns update the same board snapshot without buffering an unread stream."""
         run_id = uuid.uuid4().hex[:12]
 
@@ -978,7 +977,6 @@ class ChatRouter:
         task = asyncio.create_task(produce(), name=f"chat-{item_id[:80]}")
         self._active_runs[item_id] = task
         task.add_done_callback(finished)
-        return task
 
     async def _ensure_session(self, item_id: str, item: dict, record: dict | None = None,
                               connection: str = "") -> str:

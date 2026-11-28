@@ -53,6 +53,27 @@ def test_cli_binding_secret_and_runner_lock(tmp_path, monkeypatch, capsys):
     assert "configured for user 42" in output and "fixture" not in output
 
 
+def test_disconnect_only_needs_user_id(tmp_path, binding):
+    _, store = binding
+    path = tmp_path / tg.STATE
+    path.write_text('{"user": 42}')
+    assert tg.command("disconnect", tmp_path, None) == 0
+    store.delete_password.assert_called_once_with(tg.SERVICE, tg.account(tmp_path, 42))
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("record", ['{"user": true}', '{}', '{'])
+def test_disconnect_explains_how_to_recover_unknown_user(tmp_path, binding, capsys, record):
+    _, store = binding
+    path = tmp_path / tg.STATE
+    path.write_text(record)
+    assert tg.command("disconnect", tmp_path, None) == 1
+    message = capsys.readouterr().out
+    assert str(path) in message and "BotFather" in message
+    assert path.read_text() == record
+    store.get_password.assert_not_called()
+
+
 def test_unconfigured_and_unsafe_state_start_no_task(tmp_path, monkeypatch):
     keyring = Mock()
     monkeypatch.setattr(tg.ai_connections, "_keyring", keyring)
@@ -164,6 +185,20 @@ def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch
     assert {row["id"] for row in chat_list(history.read_all(), {})} == {item, current.item}
 
 
+def test_rate_limit_retries_only_rejected_chunk(tmp_path, binding, monkeypatch):
+    state, _ = binding
+    parts = ["a" * 4096, "b" * 4096, "c"]
+    reply = AsyncMock(return_value="".join(parts))
+    monkeypatch.setattr(tg, "reply", reply)
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    api = AsyncMock(side_effect=[None, tg.BotError(429, 3), None, None])
+    asyncio.run(tg.process(incoming(1), state, tmp_path, None, None, api))
+    reply.assert_awaited_once()
+    sleep.assert_awaited_once_with(3)
+    assert [c.args[1]["text"] for c in api.await_args_list] == [parts[0], parts[1], parts[1], parts[2]]
+
+
 def test_checkpoint_survives_failed_delivery_and_restart(tmp_path, binding, monkeypatch):
     state, _ = binding
     path = tmp_path / tg.STATE
@@ -247,7 +282,8 @@ def test_server_shutdown_stops_active_turns_and_discards_queue(server, monkeypat
             await asyncio.wait_for(running.wait(), 2)
             item, = router.active_items()
             assert router.start_turn(item, {}, "queued from desktop").queued
-            desktop = router.start_turn("other", {}, "other desktop turn").task
+            router.start_turn("other", {}, "other desktop turn")
+            desktop = router._active_runs["other"]
             await asyncio.sleep(0)
         assert desktop.cancelled() and not router.active_items()
         assert started == ["hello", "other desktop turn"]
