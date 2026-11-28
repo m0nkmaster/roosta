@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 
+import uvicorn
 from fastapi import FastAPI, Request, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -101,6 +102,8 @@ ARCHIVED_CHATS_FILE = ASSISTANT_DIR / "archived-chats.json"
 CHAT_IDEAS_FILE = ASSISTANT_DIR / "chat-ideas.json"
 
 chat_router: ChatRouter | None = None  # set in lifespan once the AI backend is available
+telegram_task: asyncio.Task | None = None
+shutting_down = False
 
 
 # One activity log sees every AI spawn; the runner records into it.
@@ -130,7 +133,7 @@ def chat_unavailable() -> JSONResponse:
 async def _start_chat_router() -> None:
     """Create the chat router once the selected AI backend is usable."""
     global chat_router
-    if chat_router is not None:
+    if chat_router is not None or shutting_down:
         return
     try:
         # History and per-chat connections remain available even when the default is disconnected.
@@ -146,6 +149,28 @@ async def _start_chat_router() -> None:
         log.warning("%s unavailable: %s (chats disabled)", ai_backend.label(), e)
 
 
+def begin_shutdown() -> list[asyncio.Task]:
+    global shutting_down
+    if not shutting_down and telegram_task is not None:
+        telegram_task.cancel()
+    shutting_down = True
+    return chat_router.begin_shutdown() if chat_router is not None else []
+
+
+class RoostaServer(uvicorn.Server):
+    def handle_exit(self, sig, frame):
+        # Process the exit request between tasks, outside the reentrant Python signal handler.
+        asyncio.get_running_loop().call_soon_threadsafe(self._request_exit, sig, frame)
+
+    def _request_exit(self, sig, frame):
+        begin_shutdown()
+        super().handle_exit(sig, frame)
+
+    async def shutdown(self, sockets=None):
+        begin_shutdown()
+        await super().shutdown(sockets=sockets)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     with skills.ownership_lock(paths.WORKSPACE, "skill-runner", wait=True):
@@ -155,7 +180,7 @@ async def lifespan(app: FastAPI):
 
 @asynccontextmanager
 async def running_app(app: FastAPI):
-    global chat_router
+    global chat_router, telegram_task, shutting_down
     for move in await asyncio.to_thread(skills.migrate, paths.CORE_SKILLS_DIR, paths.WORKSPACE):
         log.info("Skill migration: %s", move)
     activity.compact()  # before runner.start(), so no spawn is appending
@@ -168,24 +193,25 @@ async def running_app(app: FastAPI):
     await _start_chat_router()
     app.state.release_checks = updates.ReleaseChecks()
     update_task = asyncio.create_task(app.state.release_checks.run())
-    telegram_task = telegram.start(paths.WORKSPACE, chat_router, ConversationHistoryStore(CHAT_HISTORY_FILE))
+    if not shutting_down:
+        telegram_task = telegram.start(paths.WORKSPACE, chat_router, ConversationHistoryStore(CHAT_HISTORY_FILE))
     try:
         yield
     finally:
-        jobs = [task for task in ai_settings.job_tasks.values() if not task.done()]
-        if chat_router is not None:
-            jobs.extend(chat_router.begin_shutdown())
+        jobs = begin_shutdown()
+        jobs.extend(task for task in ai_settings.job_tasks.values() if not task.done())
         jobs.append(update_task)
-        if telegram_task is not None:
-            jobs.append(telegram_task)
         for task in jobs:
             task.cancel()
+        if telegram_task is not None:
+            jobs.append(telegram_task)
         try:
             await runner.stop()
         finally:
             await asyncio.gather(*jobs, return_exceptions=True)
             await ai_backend.stop_all()
-            chat_router = None
+            chat_router = telegram_task = None
+            shutting_down = False
 
 
 app = FastAPI(title="Skill Runner", lifespan=lifespan)

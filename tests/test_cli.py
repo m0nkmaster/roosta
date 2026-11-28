@@ -317,13 +317,17 @@ def test_start_binds_workspace_and_port_before_loading_paths(tmp_path):
     check = """
 import sys
 from pathlib import Path
-from types import SimpleNamespace
+from unittest.mock import patch
 from roosta import cli
-def run(*args, **kwargs):
+def run(server):
     from roosta import paths
+    from roosta.app import RoostaServer
+    assert isinstance(server, RoostaServer)
     assert paths.WORKSPACE == Path(sys.argv[1]) and paths.PORT == 8777
-sys.modules["uvicorn"] = SimpleNamespace(run=run)
-raise SystemExit(cli.main(["start", "--workspace", sys.argv[1], "--port", "8777"]))
+    assert server.config.port == 8777 and 0 < server.config.timeout_graceful_shutdown < 5
+    server.started = True
+with patch("uvicorn.Server.run", run):
+    raise SystemExit(cli.main(["start", "--workspace", sys.argv[1], "--port", "8777"]))
 """
     subprocess.run([sys.executable, "-c", check, str(workspace)], check=True)
 

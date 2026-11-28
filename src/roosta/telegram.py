@@ -234,7 +234,12 @@ async def process(update, state, workspace, router, history, api):
             item = "chat:" + uuid.uuid4().hex[:12]
             if new:
                 history.append(item, "assistant", NEW_CHAT)
-            paths.write_json(skills.local(workspace, STATE), {**asdict(state), "item": item})
+            try:
+                paths.write_json(skills.local(workspace, STATE), {**asdict(state), "item": item})
+            except (OSError, ValueError):
+                if new:
+                    history.clear(item)
+                raise
             state.item = item
         if new:
             answer = NEW_CHAT

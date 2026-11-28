@@ -191,9 +191,18 @@ def start(workspace: Path, host: str, port: int) -> int:
     os.environ["ROOSTA_HOST"] = host
     os.chdir(workspace)
     import uvicorn
+    from roosta.app import RoostaServer, app
 
     print(f"Roosta {__version__}: http://{host}:{port}/assistant  (workspace {workspace})")
-    uvicorn.run("roosta.app:app", host=host, port=port, log_level="info")
+    # Leave lifespan cleanup time before the desktop kills its child at five seconds.
+    config = uvicorn.Config(app, host=host, port=port, log_level="info", timeout_graceful_shutdown=1)
+    server = RoostaServer(config)
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    if not server.started:
+        return 3  # Uvicorn startup failure
     return 0
 
 

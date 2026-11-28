@@ -1,12 +1,16 @@
 import asyncio
+from contextlib import nullcontext
 from dataclasses import asdict
 import json
+import signal
+import socket
 import threading
 import time
 from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+import uvicorn
 
 from roosta import app, chat, cli, paths, telegram as tg
 from roosta.chat_items import chat_list
@@ -237,6 +241,29 @@ def test_new_preserves_binding_when_history_write_fails(tmp_path, ready_chat):
     api.assert_not_awaited()
 
 
+def test_new_rolls_back_opening_when_binding_write_fails(tmp_path, ready_chat, monkeypatch):
+    path = tmp_path / tg.STATE
+    state = tg.State(42, 1, item="chat:123456789abc")
+    paths.write_json(path, asdict(state))
+    history = chat.ConversationHistoryStore(tmp_path / "history.json")
+    history.append(state.item, "user", "keep me")
+    before = history.read_all()
+    write_json = paths.write_json
+
+    def fail_binding(target, data):
+        if target == path:
+            raise OSError("disk full")
+        write_json(target, data)
+
+    monkeypatch.setattr(paths, "write_json", fail_binding)
+    api = AsyncMock()
+    with pytest.raises(OSError, match="disk full"):
+        asyncio.run(tg.process(incoming_command(1, "/new"), state, tmp_path, None, history, api))
+    assert history.read_all() == before
+    assert state.item == tg.State.load(path).item == "chat:123456789abc"
+    api.assert_not_awaited()
+
+
 def test_blocked_readiness_check_allows_other_coroutines(tmp_path, monkeypatch):
     async def run():
         loop = asyncio.get_running_loop()
@@ -397,6 +424,62 @@ def test_server_shutdown_stops_active_turns_and_discards_queue(server, monkeypat
         with pytest.raises(RuntimeError, match="shutting down"):
             router.start_turn("other", {}, "late")
         assert asyncio.all_tasks() == {asyncio.current_task()}
+    asyncio.run(run())
+
+
+def test_shutdown_with_open_activity_stream_leaves_late_update_unclaimed(tmp_path, server, monkeypatch, ready_chat):
+    router, _ = server
+    launch = Mock()
+    monkeypatch.setattr(router, "_launch_turn", launch)
+
+    async def run():
+        polling, release_update, stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def api(transport, token, method, data, **kwargs):
+            assert method == "getUpdates"
+            polling.set()
+            try:
+                await release_update.wait()
+                if not data["offset"]:
+                    return [incoming(9)]
+                await asyncio.Future()
+            finally:
+                stopped.set()
+
+        monkeypatch.setattr(tg, "call", api)
+        config = uvicorn.Config(app.app, http="h11", timeout_graceful_shutdown=1, log_config=None)
+        backend = app.RoostaServer(config)
+        monkeypatch.setattr(backend, "capture_signals", nullcontext)
+        serving = asyncio.create_task(backend.serve(sockets=[]))
+        async with asyncio.timeout(4):
+            await polling.wait()
+            # Feed a real Uvicorn HTTP connection without binding a listening port.
+            client, accepted = socket.socketpair()
+            reader, writer = await asyncio.open_connection(sock=client)
+            try:
+                await asyncio.get_running_loop().connect_accepted_socket(
+                    lambda: config.http_protocol_class(config, backend.server_state, backend.lifespan.state),
+                    accepted)
+                writer.write(b"GET /api/activity/stream HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                headers = await reader.readuntil(b"\r\n\r\n")
+                assert b"200 OK" in headers and b"text/event-stream" in headers
+
+                backend.handle_exit(signal.SIGTERM, None)
+                release_update.set()
+                await stopped.wait()
+                assert tg.State.load(tmp_path / tg.STATE).offset == 0
+                app.runner.stop.assert_not_awaited()
+                assert backend.server_state.connections
+                with pytest.raises(RuntimeError, match="shutting down"):
+                    router.start_turn("other", {}, "late")
+                await serving
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        launch.assert_not_called()
+        app.runner.stop.assert_awaited_once()
+        app.ai_backend.stop_all.assert_awaited_once()
+
     asyncio.run(run())
 
 
