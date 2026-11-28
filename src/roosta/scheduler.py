@@ -24,6 +24,7 @@ from roosta.ai_settings import check_task_runtime, runtime_unavailable_message, 
 from roosta.board import reconcile_board_output
 from roosta.task_config import (
     TASK_SETTING_FLAGS,
+    ModelConnectionError,
     TaskConfig,
     TaskState,
     connection_task_model,
@@ -426,13 +427,12 @@ class TaskRunner:
             if task is None:
                 return None
             description = skill_description(task.skill, task.dir)
-        if "model" in values:
-            target = ai_connections.get(body.get("connection", state.connection))
-            if target["id"] != connection["id"]:
-                raise ValueError("The worker's AI connection changed while checking models. Choose its model again.")
         if values or remove:
             try:
-                update_task_fields(self._tasks_file, task_id, values, remove)
+                update_task_fields(self._tasks_file, task_id, values, remove,
+                                   validated_connection=connection["id"] if "model" in values else None)
+            except ModelConnectionError:
+                raise
             except (OSError, ValueError) as exc:
                 raise RuntimeError(str(exc)) from exc
         for key in ("connection", "model"):

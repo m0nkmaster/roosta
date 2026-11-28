@@ -245,8 +245,13 @@ def remove_task(path: Path, task_id: str) -> None:
     paths.write_atomic(destination, updated)
 
 
+class ModelConnectionError(ValueError):
+    """The edited worker no longer uses the connected account that validated its model."""
+
+
 def update_task_fields(
     path: Path, task_id: str, values: dict, remove: Iterable[str] = (),
+    *, validated_connection: str | None = None,
 ) -> None:
     """Set or remove top-level fields of one task, keeping every other line and comment.
 
@@ -313,6 +318,13 @@ def update_task_fields(
         or any(key in task for key in remove)
     ):
         raise ValueError("updated tasks.yaml did not validate")
+    if validated_connection is not None:
+        try:
+            target = ai_connections.get(str(task.get("connection") or ""))
+        except ValueError as exc:
+            raise ModelConnectionError(str(exc)) from exc
+        if target["id"] != validated_connection:
+            raise ModelConnectionError("The worker's AI connection changed while checking models. Choose its model again.")
     paths.write_atomic(destination, updated)
 
 

@@ -1226,6 +1226,28 @@ def test_worker_model_rechecks_account_before_save(accounts, settings_worker, mo
     assert (path.read_bytes(), runner.get_state('local')) == (disk, memory)
 
 
+def test_worker_model_rejects_direct_yaml_repin_during_catalogue_lookup(accounts, settings_worker, monkeypatch):
+    create, _ = accounts
+    first, second = create(), create('cursor')
+    connections.set_default(first['id'])
+    runner, path = settings_worker
+    monkeypatch.setattr(app, 'runner', runner)
+    memory = runner.get_state('local')
+    repinned = path.read_bytes() + f"    connection: {second['id']}  # manual pin\n".encode()
+
+    def catalogue(provider):
+        assert provider == 'openai'
+        path.write_bytes(repinned)
+        return ['gpt-new']
+
+    monkeypatch.setattr(ai_runtime, 'model_catalog', catalogue)
+    response = asyncio.run(app.api_task_settings('local', {'connection_model': 'gpt-new', 'name': 'Pending'}, None))
+    assert response.status_code == 400
+    assert 'connection changed' in json.loads(response.body)['error']
+    assert path.read_bytes() == repinned
+    assert runner.get_state('local') == memory
+
+
 @pytest.mark.parametrize('error', [OSError(), ValueError(), subprocess.TimeoutExpired('pi', 20)])
 def test_worker_catalogue_failure_rejects_new_model(accounts, settings_worker, monkeypatch, error):
     account = accounts[0]()
