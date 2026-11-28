@@ -405,12 +405,13 @@ class TaskRunner:
         if connection_model is not None:
             if not isinstance(connection_model, str):
                 raise ValueError("Choose a model")
-            current = values.get("connection", "" if "connection" in remove else state.connection)
+            current = body.get("connection", state.connection)
             if not (current or ai_backend.default_connection()):
                 raise ValueError("Choose an AI connection before choosing its model")
             connection = ai_connections.get(current, connected=False)  # "" is the default
             if connection_model.strip():
-                await validate_model(connection["provider"], connection_model.strip(), connection["id"], state.model)
+                await validate_model(connection["provider"], connection_model.strip(), connection["id"], state.model,
+                                     require_catalogue=True)
                 values["model"] = connection_model.strip()
             elif state.model:
                 remove.add("model")
@@ -419,6 +420,16 @@ class TaskRunner:
             return None
         if "connection" in body and (state.status == "running" or self.is_queued(task_id)):
             raise RuntimeError("AI connection cannot change while the worker is running or queued")
+        description = values.get("description")
+        if "description" in remove:
+            task = self._load_tasks_map().get(task_id)
+            if task is None:
+                return None
+            description = skill_description(task.skill, task.dir)
+        if "model" in values:
+            target = ai_connections.get(body.get("connection", state.connection))
+            if target["id"] != connection["id"]:
+                raise ValueError("The worker's AI connection changed while checking models. Choose its model again.")
         if values or remove:
             try:
                 update_task_fields(self._tasks_file, task_id, values, remove)
@@ -431,12 +442,9 @@ class TaskRunner:
         for key in ("name", "nickname"):
             if key in values or key in remove:
                 setattr(state, key, values.get(key, ""))
-        if "description" in values or "description" in remove:
+        if description is not None:
             state.custom_description = values.get("description", "")
-            task = self._load_tasks_map().get(task_id)  # current config: a worker hired after start is not in self._tasks
-            state.description = state.custom_description or skill_description(
-                state.skill, task.dir if task else paths.WORKSPACE,
-            )
+            state.description = description
         for key in ("interval", "run_at", "weekdays_only", "days_of_week"):
             if key in values:
                 setattr(state, key, values[key])

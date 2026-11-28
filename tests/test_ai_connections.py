@@ -1138,7 +1138,7 @@ def test_worker_settings_write_the_connection_model_field(accounts, tmp_path, mo
     runner._triggers[task.id] = asyncio.Event()
     offered = {'openai': {'gpt-5-mini'}, 'anthropic': {'haiku'}}
     checked = []
-    async def validate(provider, model, key='', current=''):
+    async def validate(provider, model, key='', current='', **kwargs):
         checked.append((provider, model, key, current))
         connections.runtime(provider, model)
         if model != current and model not in offered[provider]:
@@ -1176,12 +1176,97 @@ def test_worker_connection_change_refused_once_a_run_starts_during_model_check(a
     runner = make_runner(tmp_path, [task], lambda _task: None)
     runner._states[task.id] = runner._load_state(task)
     runner._triggers[task.id] = asyncio.Event()
-    async def validate(provider, model, key='', current=''):
+    async def validate(provider, model, key='', current='', **kwargs):
         runner._states['local'].status = 'running'  # the worker starts while the harness lists models
     monkeypatch.setattr(scheduler, 'validate_model', validate)
     with pytest.raises(RuntimeError):
         asyncio.run(runner.set_settings('local', {'connection': pi['id'], 'connection_model': 'gpt-5-mini'}))
     assert tasks_file.read_text() == 'tasks:\n  - id: local\n    skill: skill\n'
+
+
+@pytest.fixture
+def settings_worker(tmp_path):
+    from test_runner import make_runner
+    task = task_config.TaskConfig(id='local', skill='skill', model='gpt-stored')
+    path = tmp_path / 'tasks.yaml'
+    path.write_text('tasks:\n  - id: local\n    skill: skill\n    model: gpt-stored\n')
+    runner = make_runner(tmp_path, [task], lambda _: None)
+    runner._states[task.id] = runner._load_state(task)
+    return runner, path
+
+
+@pytest.mark.parametrize('change', ['disconnect', 'repin', 'default', 'unpin'])
+def test_worker_model_rechecks_account_before_save(accounts, settings_worker, monkeypatch, change):
+    create, _ = accounts
+    first, second = create(), create()
+    connections.set_default(first['id'])
+    runner, path = settings_worker
+    body = {'connection_model': 'gpt-new', 'name': 'Pending'}
+    if change == 'disconnect':
+        body['connection'] = first['id']
+    elif change == 'unpin':
+        asyncio.run(runner.set_settings('local', {'connection': second['id']}))
+        body['connection'] = ''
+
+    async def validate(provider, model, key, current, **kwargs):
+        nonlocal disk, memory
+        assert key == first['id']
+        if change == 'disconnect':
+            connections.update(key, connected=False)
+        elif change == 'repin':
+            await runner.set_settings('local', {'connection': second['id']})
+        else:
+            connections.set_default(second['id'])
+        disk, memory = path.read_bytes(), runner.get_state('local')
+
+    disk, memory = None, None
+    monkeypatch.setattr(scheduler, 'validate_model', validate)
+    with pytest.raises(ValueError, match='disconnected|connection changed'):
+        asyncio.run(runner.set_settings('local', body))
+    assert (path.read_bytes(), runner.get_state('local')) == (disk, memory)
+
+
+@pytest.mark.parametrize('error', [OSError(), ValueError(), subprocess.TimeoutExpired('pi', 20)])
+def test_worker_catalogue_failure_rejects_new_model(accounts, settings_worker, monkeypatch, error):
+    account = accounts[0]()
+    connections.set_default(account['id'])
+    runner, path = settings_worker
+    monkeypatch.setattr(app, 'runner', runner)
+
+    def unavailable(provider):
+        raise error
+
+    monkeypatch.setattr(ai_runtime, 'model_catalog', unavailable)
+    before = path.read_bytes(), runner.get_state('local')
+    response = asyncio.run(app.api_task_settings('local', {'connection_model': 'gpt-new', 'name': 'Pending'}, None))
+    assert response.status_code == 400
+    assert 'catalogue' in json.loads(response.body)['error']
+    assert (path.read_bytes(), runner.get_state('local')) == before
+    state = asyncio.run(runner.set_settings('local', {'connection_model': 'gpt-stored'}))
+    assert state['model'] == 'gpt-stored'
+
+
+def test_worker_cursor_checks_format_without_a_catalogue(accounts, settings_worker):
+    account = accounts[0]('cursor')
+    connections.set_default(account['id'])
+    runner, path = settings_worker
+    state = asyncio.run(runner.set_settings('local', {'connection_model': 'composer-2-fast'}))
+    assert state['model'] == 'composer-2-fast'
+    disk = path.read_bytes()
+    with pytest.raises(ValueError):
+        asyncio.run(runner.set_settings('local', {'connection_model': 'bad model;'}))
+    assert (path.read_bytes(), runner.get_state('local')) == (disk, state)
+
+
+def test_worker_rejects_new_claude_model_from_fallback(accounts, settings_worker, monkeypatch):
+    account = accounts[0]('anthropic', auth='system')
+    connections.set_default(account['id'])
+    fake_claude(monkeypatch, fail=True)
+    runner, path = settings_worker
+    before = path.read_bytes(), runner.get_state('local')
+    with pytest.raises(ValueError, match="couldn't list models"):
+        asyncio.run(runner.set_settings('local', {'connection_model': 'haiku'}))
+    assert (path.read_bytes(), runner.get_state('local')) == before
 
 
 def test_providers_hardcode_no_models():

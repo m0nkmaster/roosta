@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import ssl
+import subprocess
 import urllib.error
 
 from roosta import ai_backend, ai_connections, ai_runtime
@@ -103,25 +104,38 @@ async def provider_models(provider: str, general: bool = False, key: str = "", r
     return {"default": default, "default_label": default, "models": models}
 
 
-async def validate_model(provider: str, model: str, key: str = "", current: str = "") -> None:
+async def validate_model(provider: str, model: str, key: str = "", current: str = "",
+                         *, require_catalogue: bool = False) -> None:
     """A new model choice must be in the harness's own list; an already-stored valid one stays accepted."""
     if not model:
         return
     ai_connections.runtime(provider, model)
     if model == current or provider == "cursor":  # Cursor's list needs the account's key; its id format was checked
         return
+    try:
+        if provider == "anthropic":
+            listing = await ai_backend.claude_models(key)
+        elif provider == "ollama":
+            available = await ollama_model_ids()
+        else:
+            available = await asyncio.to_thread(ai_runtime.model_catalog, provider)
+    except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+        if require_catalogue:
+            raise ValueError("Could not load the model catalogue. Check the runtime in Settings and try again.") from exc
+        if provider == "anthropic" or isinstance(exc, subprocess.TimeoutExpired):
+            raise
+        return
     if provider == "anthropic":
-        listing = await ai_backend.claude_models(key)
+        if require_catalogue and listing.get("fallback"):
+            raise ValueError(listing["error"])
         name, _, effort = model.partition("@")
         if not name and effort:
             return
         if ai_backend.claude_member(listing, model) is None:
             raise ValueError("Claude Code doesn't offer that model; choose one from the list")
         return
-    try:
-        available = await ollama_model_ids() if provider == "ollama" else await asyncio.to_thread(ai_runtime.model_catalog, provider)
-    except (ValueError, OSError):
-        return
+    if require_catalogue and not available:
+        raise ValueError("No models could be listed. Check the runtime in Settings and try again.")
     if model not in available:
         raise ValueError("That model isn't offered by this provider; choose one from the list")
 
