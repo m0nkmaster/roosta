@@ -64,6 +64,30 @@ def test_cli_binding_secret_and_runner_lock(tmp_path, monkeypatch, capsys):
     assert "configured for user 42" in output and "fixture" not in output
 
 
+@pytest.mark.parametrize("override", [False, True], ids=["saved", "explicit"])
+def test_cli_disconnect_targets_same_workspace_as_start(tmp_path, monkeypatch, capsys, override):
+    saved, running, explicit = (tmp_path / name for name in ("saved", "running", "explicit"))
+    for root in (saved, running, explicit):
+        paths.write_json(root / tg.STATE, {"user": 42})
+    monkeypatch.setattr(cli, "CONFIG_FILE", tmp_path / "config.json")
+    cli.remember_workspace(saved)
+    monkeypatch.setenv("ROOSTA_WORKSPACE", str(running))
+    start = Mock(return_value=0)
+    monkeypatch.setattr(cli, "start", start)
+    store = Mock()
+    monkeypatch.setattr(tg.ai_connections, "_keyring", lambda: store)
+
+    args = ["--workspace", str(explicit)] if override else []
+    target = explicit if override else saved
+    assert cli.main(["start", *args]) == 0
+    assert start.call_args.args[0] == target
+    assert cli.main(["telegram", "disconnect", *args]) == 0
+    store.delete_password.assert_called_once_with(tg.SERVICE, tg.account(target, 42))
+    for root in (saved, running, explicit):
+        assert (root / tg.STATE).exists() == (root != target)
+    assert str(target.resolve()) in capsys.readouterr().out
+
+
 def test_disconnect_only_needs_user_id(tmp_path, binding):
     _, store = binding
     path = tmp_path / tg.STATE

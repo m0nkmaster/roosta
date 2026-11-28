@@ -89,7 +89,7 @@ def command(action, workspace: Path, user: int | None):
                         print("No token found for this workspace path. Revoke the token via BotFather "
                               "or remove the old Roosta Telegram entry from your OS keyring.")
                     path.unlink()
-                print("Telegram disconnected. Chat history is available in Roosta.")
+                print(f"Telegram disconnected in {workspace}. Chat history is available in Roosta.")
             else:
                 if path.exists() or type(user) is not int or user <= 0:
                     print("Disconnect an existing bot first and supply a positive numeric user ID.")

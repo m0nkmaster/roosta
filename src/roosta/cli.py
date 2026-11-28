@@ -422,7 +422,7 @@ def main(argv: list[str] | None = None) -> int:
         return start(Path(args.workspace or default_workspace()), args.host or saved_host, args.port or saved_port)
     if args.command == "telegram":
         from roosta.telegram import command
-        workspace = args.workspace or Path(os.environ.get("ROOSTA_WORKSPACE") or default_workspace())
+        workspace = args.workspace or Path(default_workspace())
         return command(args.action, workspace, getattr(args, "user_id", None))
     if args.command == "service":
         return service_install(Path(args.workspace), args.port)
