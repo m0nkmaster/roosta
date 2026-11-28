@@ -172,7 +172,8 @@ Pulse counts the same installed and workspace skill names as Workers, once per n
   the profile reviewer and renews the verification window. Status changes date the update.
   The drawer, `?focus=` and the detail/review API all use the same star id. A review reads and
   saves through `document_editor.edit_document`, so it applies only to the revision it read and has
-  the same [manual editing](#workspace-and-documents) save guarantees and refusals.
+  the same [manual editing](#workspace-and-documents) save guarantees and refusals. A failed save
+  stays with its page until retried, even after Skip, and the end-of-review summary lists it as not saved.
 
 - **Ring radii scale with occupancy, and labels are rationed.** A busy "today" would otherwise
   collapse into a few pixels at the centre, so band edges are part evenly spaced and part

@@ -5,6 +5,7 @@ Record each release newest first. Bump minor for features and visible behaviour,
 ## 0.23.3 - 2026-11-28
 
 - Weekly review decisions in Pulse now save pages the way the document editor does. A crash or force-quit can no longer leave a page empty or half-written, and the page keeps its owner, permissions and extended attributes. Pulse checks for concurrent edits while saving your decision. Read-only and hard-linked pages are refused instead of replaced.
+- A weekly review decision that fails to save after you skip ahead is no longer reported as done. The review summary lists each unsaved page with its error, and opening it shows the error again. If a save is interrupted while its folder is moved, Roosta no longer points you to the old folder for the recovery copy.
 
 ## 0.23.1 - 2026-11-27
 

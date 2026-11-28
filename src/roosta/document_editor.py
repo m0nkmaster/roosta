@@ -102,6 +102,18 @@ def matches(parent, name, fd, info, data):
             and live.st_size == len(data) and os.pread(fd, len(data) + 1, 0) == data)
 
 
+def retained_location(root, path, parent, name):
+    # Name the path only while it still leads to the folder that holds the retained file.
+    try:
+        with parent_directory(root, path) as live:
+            if os.path.samestat(os.fstat(live), os.fstat(parent)):
+                return f"inspect {path.parent / name} beside the document."
+    except OSError:
+        pass
+    return (f"look for {name} in the document's folder. The folder was moved or replaced "
+            "during the save, so it is no longer at this path.")
+
+
 def replace_document(root, path, parent, source, info, original, content):
     temporary = ".roosta-edit-" + secrets.token_hex(16)
     fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600, dir_fd=parent)
@@ -136,8 +148,8 @@ def replace_document(root, path, parent, source, info, original, content):
                             cleanup = matches(parent, temporary, fd, candidate, content)
                     finally:
                         if not cleanup:
-                            raise EditError(409, f"Another writer interrupted recovery. Copy your draft and "
-                                                f"inspect {path.parent / temporary} beside the document.")
+                            raise EditError(409, "Another writer interrupted recovery. Copy your draft and "
+                                                 + retained_location(root, path, parent, temporary))
             raise RevisionConflict()
     finally:
         if cleanup:

@@ -243,9 +243,9 @@
         const briefs = new Map();          // slug -> briefing from /api/projects/<slug>
         const briefErrors = new Map();
         const expanded = new Set();        // slugs whose Current state is unclamped
-        let review = null;                 // { queue: [slug], index, done } while reviewing
+        let review = null;                 // { queue: [slug], index, decided: Set, done } while reviewing
         let reviewBusy = false;
-        let reviewError = '';
+        const reviewErrors = new Map();    // slug -> unsaved decision error, kept with its page until retried
         let pendingFocus = new URLSearchParams(location.search).get('focus');
         const MOON_SCALE = 1.8;            // zoom at which a project's pages appear as moons
         let moons = [];                    // screen-stable moon positions from the last frame
@@ -1130,7 +1130,7 @@
                 ${reason ? `<div class="review-reason">${esc(reason)}</div>` : ''}
                 <div class="review-buttons"><button type="button" class="btn btn-sm btn-success" data-review-action="confirm" ${reviewBusy ? 'disabled' : ''} title="Records your verification today and moves stale_after (c)">I've read it, it's right</button></div>
                 <div class="review-buttons" role="group" aria-label="Set status">${statuses}</div>
-                ${reviewError ? `<div class="review-error">${esc(reviewError)}</div>` : ''}
+                ${reviewErrors.has(node.name) ? `<div class="review-error">${esc(reviewErrors.get(node.name))}</div>` : ''}
                 <div class="detail-hint">Writes only the page frontmatter. Read the current state before confirming.</div>
             </div>`;
         }
@@ -1189,8 +1189,12 @@
         }
 
         function reviewDoneSummary() {
-            return `<div class="detail-title">Review done</div>
-                <div class="detail-row">${fmt(review.decided)} decided, ${fmt(review.queue.length - review.decided)} skipped.</div>
+            // A save can fail after Skip moved on, so unsaved pages are listed here, never counted as done.
+            const unsaved = review.queue.filter(name => reviewErrors.has(name));
+            const skipped = review.queue.length - review.decided.size - unsaved.length;
+            return `<div class="detail-title">${unsaved.length ? `Review finished, ${fmt(unsaved.length)} not saved` : 'Review done'}</div>
+                <div class="detail-row">${fmt(review.decided.size)} decided, ${unsaved.length ? `${fmt(unsaved.length)} not saved, ` : ''}${fmt(skipped)} skipped.</div>
+                ${unsaved.map(name => `<div class="review-error"><button type="button" class="btn btn-link p-0" data-project="${esc(name)}">${esc(nodes.find(node => node.name === name)?.title || name)}</button>: ${esc(reviewErrors.get(name))}</div>`).join('')}
                 <div class="review-buttons"><button type="button" class="btn btn-sm" data-review-nav="restart">Start again</button><button type="button" class="btn btn-sm" data-review-nav="exit">Close</button></div>`;
         }
 
@@ -1229,7 +1233,7 @@
 
         function selectProject(name) {
             selectedName = nodes.some(node => node.name === name) ? name : null;
-            reviewError = '';
+            if (review?.done) review = null;
             if (selectedName) loadBrief(selectedName);
             const url = new URL(location.href);
             selectedName ? url.searchParams.set('focus', selectedName) : url.searchParams.delete('focus');
@@ -1246,7 +1250,7 @@
         function startReview() {
             const queue = reviewQueue();
             if (!queue.length) return;
-            review = { queue, index: 0, decided: 0, done: false };
+            review = { queue, index: 0, decided: new Set(), done: false };
             document.getElementById('constellation-panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             selectProject(queue[0]);
         }
@@ -1272,7 +1276,7 @@
             if (!selectedName || reviewBusy) return;
             const name = selectedName;
             reviewBusy = true;
-            reviewError = '';
+            reviewErrors.delete(name);
             renderDetail();
             try {
                 const res = await fetch(`/api/projects/${encodeURIComponent(name)}/review`, {
@@ -1284,14 +1288,13 @@
                 if (!res.ok) throw new Error(data.error || res.statusText);
                 briefs.set(name, data);
                 reviewBusy = false;
-                if (review && !review.done && review.queue[review.index] === name) {
-                    review.decided += 1;
-                    reviewNav('next');
-                }
+                if (review?.queue.includes(name)) review.decided.add(name);
+                if (review && !review.done && review.queue[review.index] === name) reviewNav('next');
                 await refresh();
             } catch (err) {
                 reviewBusy = false;
-                reviewError = `Not saved: ${err.message || err}`;
+                review?.decided.delete(name);
+                reviewErrors.set(name, `Not saved: ${err.message || err}`);
                 renderDetail();
             }
         }

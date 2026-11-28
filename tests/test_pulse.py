@@ -476,6 +476,51 @@ def test_review_queue_orders_board_then_drift_then_unverified():
     assert reasons[5] == "verification expired"
 
 
+def test_save_failing_after_skip_is_reported_with_its_page_not_as_done():
+    import json, re, shutil, subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "pulse.html").read_text()
+    state = re.search(r"        let review = null;.*?const reviewErrors = .*?\n", html, re.S).group(0)
+    apply_review = re.search(r"        async function applyReview\(.*?\n        }\n", html, re.S).group(0)
+    js = (state + _pulse_functions("esc", "fmt", "reviewReason", "reviewBox", "reviewDoneSummary", "renderDetail",
+                                   "selectProject", "fullToggleHref", "startReview", "reviewNav") + apply_review + """
+        const panel = { dataset: {}, innerHTML: '', scrollTop: 0, scrollIntoView() {} };
+        globalThis.document = { getElementById: () => panel };
+        globalThis.location = { href: 'http://localhost/pulse' };
+        globalThis.history = { replaceState() {} };
+        let selectedName = null;
+        const FULL = false, briefs = new Map();
+        const nodes = [{ name: 'alpha', title: 'Alpha' }, { name: 'beta', title: 'Beta' }];
+        const reviewQueue = () => ['alpha', 'beta'], loadBrief = () => {}, refresh = async () => {};
+        const detailSummary = () => 'SUMMARY', detailForNode = node => `NODE ${node.name} ${reviewBox(node)}`;
+        let fail;
+        globalThis.fetch = () => new Promise(resolve => { fail = () => resolve(
+            { ok: false, statusText: 'Conflict', json: async () => ({ error: 'inspect projects/beta/.roosta-edit-1' }) }); });
+        (async () => {
+            startReview();
+            reviewNav('next');                       // Skip alpha
+            const saving = applyReview('confirm', '');  // decide beta, then Skip before the save answers
+            reviewNav('next');
+            const doneBefore = panel.innerHTML;
+            fail();
+            await saving;
+            const doneAfter = panel.innerHTML;
+            selectProject('beta');                   // opening the unsaved page leaves the summary
+            process.stdout.write(JSON.stringify([doneBefore, doneAfter, panel.innerHTML, review]));
+        })();
+    """)
+    before, after, page, review = json.loads(
+        subprocess.run([node, "-e", js], capture_output=True, text=True, check=True).stdout)
+    assert "Review done" in before
+    assert "Review done" not in after and "Review finished, 1 not saved" in after
+    assert "0 decided, 1 not saved, 1 skipped." in after
+    assert 'data-project="beta"' in after and "inspect projects/beta/.roosta-edit-1" in after
+    assert page.startswith("NODE beta") and "Not saved: inspect projects/beta/.roosta-edit-1" in page
+    assert review is None
+
+
 def test_full_screen_toggle_links_back_to_pulse_before_any_selection():
     import json, re, shutil, subprocess
     html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "pulse.html").read_text()

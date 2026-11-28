@@ -184,6 +184,33 @@ def test_change_at_atomic_exchange(tmp_path, monkeypatch, race):
     assert not list(tmp_path.rglob('.roosta-edit-*'))
 
 
+@pytest.mark.parametrize('moved', [False, True])
+def test_interrupted_recovery_names_only_a_retained_file_it_can_find(tmp_path, monkeypatch, moved):
+    folder = tmp_path / 'docs'
+    folder.mkdir()
+    (folder / 'a.md').write_bytes(RAW)
+    rev = editor.edit_document(tmp_path, 'docs/a.md')['revision']
+    exchange = editor.exchange
+    home = tmp_path / ('moved' if moved else 'docs')
+
+    def racing_exchange(parent, temporary, name):
+        (folder / name).write_bytes(b'first writer')
+        exchange(parent, temporary, name)
+        if moved:
+            folder.rename(home)
+        (home / name).write_bytes(b'second writer')
+
+    monkeypatch.setattr(editor, 'exchange', racing_exchange)
+    with pytest.raises(editor.EditError) as caught:
+        editor.edit_document(tmp_path, 'docs/a.md', rev, b'local')
+    retained, = home.glob('.roosta-edit-*')
+    assert caught.value.status == 409 and retained.read_bytes() == b'first writer'
+    message = str(caught.value)
+    assert retained.name in message
+    # A moved folder must not be reported at its old path, where nothing was retained.
+    assert ('docs/' + retained.name in message) is not moved
+
+
 def test_edit_source_and_draft_preview():
     import subprocess
 
