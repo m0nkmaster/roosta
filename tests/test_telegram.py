@@ -120,7 +120,7 @@ def test_commands_media_edits_and_chunks(tmp_path):
     state = tg.State(42, 1)
     api = AsyncMock()
     async def run():
-        for text in ("/start", "/help", "/status", "/approve now"):
+        for text in ("/start", "/help", "/status"):
             await tg.process(incoming_command(1, text), state, tmp_path, None, None, api)
         update = incoming(2)
         del update["message"]["text"]
@@ -130,7 +130,7 @@ def test_commands_media_edits_and_chunks(tmp_path):
                          state, tmp_path, None, None, api)
     asyncio.run(run())
     assert [c.args[1]["text"] for c in api.await_args_list] == [
-        tg.HELP, tg.HELP, "No current Telegram chat.", "Unknown command. " + tg.HELP, "Send plain text. Roosta does not download Telegram media."]
+        tg.HELP, tg.HELP, "No current Telegram chat.", "Send plain text. Roosta does not download Telegram media."]
     assert all(c.args[0] == "sendMessage" for c in api.await_args_list)
     message = "a" * 4095 + "🚀" * 2049 + "<&>"
     parts = list(tg.chunks(message))
@@ -154,8 +154,10 @@ def server(tmp_path, binding, monkeypatch):
     return router, history
 
 
-@pytest.mark.parametrize("path_message", ["/tmp", "/Applications", "/Users/rob/Documents is the folder I meant", "/new"])
-def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch, ready_chat, path_message):
+@pytest.mark.parametrize("update", [incoming_command(2, "/tmp"), incoming_command(2, "/approve now"),
+                                    incoming(2, "/Applications"), incoming(2, "/Users/rob/Documents is the folder I meant"),
+                                    incoming(2, "/new")])
+def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch, ready_chat, update):
     router, history = server
     starts = []
     async def turn(item_id, item, message, run_id):
@@ -174,7 +176,7 @@ def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch
         async def api(transport, token, method, data, *, expires_at=None):
             if method == "getUpdates":
                 if data["offset"] == 0:
-                    return [incoming_command(1, "/new"), incoming(2, path_message), incoming(3, "approve"), incoming_command(4, "/new")]
+                    return [incoming_command(1, "/new"), update, incoming(3, "approve"), incoming_command(4, "/new")]
                 assert data["offset"] == 5
                 idle.set()
                 await asyncio.Future()
@@ -186,7 +188,7 @@ def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch
         assert poller.cancelled()
     asyncio.run(run())
     item, message = starts[0]
-    assert len(starts) == 1 and message == path_message and item in router.pending_approvals()
+    assert len(starts) == 1 and message == update["message"]["text"] and item in router.pending_approvals()
     assert all(set(d) == {"chat_id", "text", "link_preview_options"} and d["chat_id"] == 42
                and d["link_preview_options"] == {"is_disabled": True} for d in sent)
     assert [d["text"] for d in sent] == [
@@ -196,6 +198,39 @@ def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch
     current = tg.State.load(tmp_path / tg.STATE)
     assert current.item != item
     assert {row["id"] for row in chat_list(history.read_all(), {})} == {item, current.item}
+
+
+def test_new_preserves_binding_when_history_write_fails(tmp_path, ready_chat):
+    state = tg.State(42, 1, item="chat:123456789abc")
+    path = tmp_path / tg.STATE
+    paths.write_json(path, asdict(state))
+    history = Mock()
+    history.append.side_effect = OSError("disk full")
+    api = AsyncMock()
+    with pytest.raises(OSError, match="disk full"):
+        asyncio.run(tg.process(incoming_command(1, "/new"), state, tmp_path, None, history, api))
+    assert state.item == tg.State.load(path).item == "chat:123456789abc"
+    api.assert_not_awaited()
+
+
+def test_blocked_readiness_check_allows_other_coroutines(tmp_path, monkeypatch):
+    async def run():
+        loop = asyncio.get_running_loop()
+        entered, release = asyncio.Event(), threading.Event()
+
+        def probe():
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(2)
+            return {"title": "Connect your AI"}
+
+        monkeypatch.setattr(tg, "ai_setup_item", probe)
+        task = asyncio.create_task(tg.process(incoming(1), tg.State(42, 1), tmp_path, None, None, AsyncMock()))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+        finally:
+            release.set()
+            await task
+    asyncio.run(run())
 
 
 def test_follow_up_during_approved_send(server, monkeypatch):
@@ -213,7 +248,7 @@ def test_follow_up_during_approved_send(server, monkeypatch):
 def test_rate_limit_retries_only_rejected_chunk(tmp_path, binding, monkeypatch, ready_chat):
     state, _ = binding
     parts = ["a" * 4096, "b" * 4096, "c"]
-    reply = AsyncMock(return_value="".join(parts))
+    reply = AsyncMock(return_value=parts[0] + " \n" * 2048 + parts[1] + parts[2])
     monkeypatch.setattr(tg, "reply", reply)
     sleep = AsyncMock()
     monkeypatch.setattr(asyncio, "sleep", sleep)
