@@ -1,4 +1,5 @@
 import os
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -247,6 +248,163 @@ def test_save_keeps_extended_metadata(tmp_path, kind):
     rev = editor.edit_document(tmp_path, 'a.md')['revision']
     assert editor.edit_document(tmp_path, 'a.md', rev, b'local') == {'saved': True}
     assert read_metadata(target) == before and target.read_bytes() == b'local'
+
+
+@pytest.mark.parametrize('kind', METADATA)
+def test_metadata_change_on_either_exchanged_file_keeps_both(tmp_path, monkeypatch, kind):
+    target = tmp_path / 'a.md'
+    target.write_bytes(RAW)
+    first, racing = METADATA[kind]
+    set_metadata(target, kind, first)
+    rev = editor.edit_document(tmp_path, 'a.md')['revision']
+    exchange = editor.exchange
+    expected = []
+
+    def race_once(parent, temporary, name):
+        monkeypatch.setattr(editor, 'exchange', exchange)
+        exchange(parent, temporary, name)
+        # Both files change metadata: recovery must neither swap back over the new one nor delete it.
+        set_metadata(tmp_path / temporary, kind, racing)
+        set_metadata(target, kind, racing)
+        expected.append(read_metadata(target))
+
+    monkeypatch.setattr(editor, 'exchange', race_once)
+    with pytest.raises(editor.EditError) as caught:
+        editor.edit_document(tmp_path, 'a.md', rev, b'local')
+    retained, = tmp_path.glob('.roosta-edit-*')
+    assert caught.value.status == 409 and retained.name in str(caught.value)
+    assert target.read_bytes() == b'local' and read_metadata(target) == expected[0]
+    assert retained.read_bytes() == RAW
+
+
+@pytest.mark.parametrize('kind', METADATA)
+def test_save_refuses_when_metadata_copy_silently_fails(tmp_path, monkeypatch, kind):
+    target = tmp_path / 'a.md'
+    target.write_bytes(RAW)
+    set_metadata(target, kind, METADATA[kind][0])
+    before = read_metadata(target)
+    rev = editor.edit_document(tmp_path, 'a.md')['revision']
+    # Simulates fcopyfile reporting success without copying anything.
+    monkeypatch.setattr(editor, 'preserve_permissions', lambda source, fd, info: None)
+    with pytest.raises(editor.EditError) as caught:
+        editor.edit_document(tmp_path, 'a.md', rev, b'local')
+    assert caught.value.status == 503
+    assert target.read_bytes() == RAW and read_metadata(target) == before
+    assert not list(tmp_path.glob('.roosta-edit-*'))
+
+
+def darwin_xattr(fd, name, value=None):
+    import ctypes
+    call = (editor.LIBC.fremovexattr(fd, name, 0) if value is None
+            else editor.LIBC.fsetxattr(fd, name, value, ctypes.c_size_t(len(value)), 0, 0))
+    assert call == 0, ctypes.get_errno()
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='macOS xattr copy policy')
+@pytest.mark.parametrize('source', [b'source', None])
+def test_save_keeps_attributes_the_kernel_will_not_copy(tmp_path, monkeypatch, source):
+    import ctypes
+    import errno
+    import subprocess
+    managed = b'com.roosta.managed'
+    target = tmp_path / 'a.md'
+    target.write_bytes(RAW)
+    set_metadata(target, 'xattr', 'original')
+    if source:
+        subprocess.run(['xattr', '-w', managed, source, str(target)], check=True)
+    rev = editor.edit_document(tmp_path, 'a.md')['revision']
+    preserve, write, remove = editor.preserve_permissions, editor.LIBC.fsetxattr, editor.LIBC.fremovexattr
+
+    def stage(source_fd, fd, info):
+        preserve(source_fd, fd, info)
+        # Stands in for the kernel attaching its own value to a new file, as with com.apple.provenance.
+        assert write(fd, managed, b'kernel', ctypes.c_size_t(6), 0, 0) == 0
+
+    def refuse(call):
+        # Users cannot create a kernel-managed attribute, so the test supplies the kernel's EPERM refusal.
+        def guarded(fd, name, *rest):
+            if name == managed:
+                ctypes.set_errno(errno.EPERM)
+                return -1
+            return call(fd, name, *rest)
+        return guarded
+
+    monkeypatch.setattr(editor, 'preserve_permissions', stage)
+    monkeypatch.setattr(editor.LIBC, 'fsetxattr', refuse(write))
+    monkeypatch.setattr(editor.LIBC, 'fremovexattr', refuse(remove))
+    assert editor.edit_document(tmp_path, 'a.md', rev, b'local') == {'saved': True}
+    attrs = read_metadata(target)[0]
+    assert attrs[b'com.roosta.test'] == b'original' and attrs[managed] == b'kernel'
+    assert target.read_bytes() == b'local' and not list(tmp_path.glob('.roosta-edit-*'))
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='macOS xattr copy policy')
+def test_save_skips_attributes_the_copy_policy_never_preserves(tmp_path, monkeypatch):
+    never = b'com.roosta.test#N'  # The N flag suffix means XATTR_FLAG_NEVER_PRESERVE.
+    target = tmp_path / 'a.md'
+    target.write_bytes(RAW)
+    set_metadata(target, 'xattr', 'original')
+    fd = os.open(target, os.O_RDWR)
+    try:
+        darwin_xattr(fd, never, b'skip')
+    finally:
+        os.close(fd)
+    rev = editor.edit_document(tmp_path, 'a.md')['revision']
+    preserve = editor.preserve_permissions
+
+    def stage(source, fd, info):
+        preserve(source, fd, info)
+        if never in editor.metadata(fd)[0]:
+            darwin_xattr(fd, never)  # As fcopyfile does when it honours the copy intent.
+
+    monkeypatch.setattr(editor, 'preserve_permissions', stage)
+    assert editor.edit_document(tmp_path, 'a.md', rev, b'local') == {'saved': True}
+    attrs = read_metadata(target)[0]
+    assert never not in attrs and attrs[b'com.roosta.test'] == b'original' and target.read_bytes() == b'local'
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='macOS ACL API')
+def test_acl_read_error_is_not_an_absent_acl(tmp_path, monkeypatch):
+    import ctypes
+    import errno
+    target = tmp_path / 'a.md'
+    target.write_bytes(RAW)
+    assert read_metadata(target)[1] is None  # genuinely absent
+    rev = editor.edit_document(tmp_path, 'a.md')['revision']
+
+    def failing(fd, kind):
+        ctypes.set_errno(errno.EIO)  # EACCES would surface as a 403 permission error instead
+        return None
+
+    monkeypatch.setattr(editor.LIBC, 'acl_get_fd_np', failing)
+    with pytest.raises(OSError) as caught:
+        read_metadata(target)
+    assert caught.value.errno == errno.EIO
+    with pytest.raises(editor.EditError) as failed:
+        editor.edit_document(tmp_path, 'a.md', rev, b'local')
+    assert failed.value.status == 503 and target.read_bytes() == RAW
+    assert not list(tmp_path.glob('.roosta-edit-*'))
+
+
+@pytest.mark.parametrize('before', [b'', b'abc'])
+def test_darwin_read_retries_when_a_value_outgrows_its_buffer(before):
+    import ctypes
+    import errno
+    value = [before]
+
+    def call(buffer, size):
+        # Kernel semantics: a NULL or zero-size read reports the size; a short buffer fails with ERANGE.
+        current = value[0]
+        if buffer is None or size == 0:
+            value[0] = b'grown value'  # grows after the size query
+            return len(current)
+        if len(current) > size:
+            ctypes.set_errno(errno.ERANGE)
+            return -1
+        ctypes.memmove(buffer, current, len(current))
+        return len(current)
+
+    assert editor.darwin_read(call) == b'grown value'
 
 
 @pytest.mark.parametrize('moved', [False, True])

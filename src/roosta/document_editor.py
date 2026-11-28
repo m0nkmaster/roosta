@@ -84,14 +84,17 @@ def preserve_permissions(source, fd, info):
 
 
 def darwin_read(call):
-    # Size, then read; retry if the value grew in between.
+    # Size, then read into one spare byte; retry if the value grew in between (even from empty,
+    # where a zero-size read would only report the size).
     while True:
         size = call(None, 0)
         if size >= 0:
-            buffer = ctypes.create_string_buffer(size)
-            got = call(buffer, size)
-            if got >= 0:
+            buffer = ctypes.create_string_buffer(size + 1)
+            got = call(buffer, size + 1)
+            if 0 <= got <= size:
                 return buffer.raw[:got]
+            if got > size:
+                continue
         code = ctypes.get_errno()
         if code != errno.ERANGE:
             raise OSError(code, os.strerror(code))
@@ -106,9 +109,13 @@ def metadata(fd):
         names = darwin_read(lambda buf, size: LIBC.flistxattr(fd, buf, ctypes.c_size_t(size), 0))
         attrs = {key: darwin_read(lambda buf, size: LIBC.fgetxattr(fd, key, buf, ctypes.c_size_t(size), 0, 0))
                  for key in names.split(b"\0") if key}
-        acl = LIBC.acl_get_fd_np(fd, 0x100)  # ACL_TYPE_EXTENDED; NULL when the file has none
+        ctypes.set_errno(0)
+        acl = LIBC.acl_get_fd_np(fd, 0x100)  # ACL_TYPE_EXTENDED
         if not acl:
-            return attrs, None
+            code = ctypes.get_errno()
+            if code == errno.ENOENT:  # The file has no ACL; any other failure is a read error.
+                return attrs, None
+            raise OSError(code, os.strerror(code))
         try:
             text = LIBC.acl_to_text(ctypes.c_void_p(acl), None)
             if not text:
@@ -125,6 +132,32 @@ def metadata(fd):
     return None
 
 
+def copied(fd, preserved):
+    """The staged file's metadata, once every attribute a copy may carry matches the source's."""
+    staged = metadata(fd)
+    if staged == preserved:
+        return staged
+    if sys.platform == "darwin" and staged[1] == preserved[1]:  # ACLs must match exactly.
+        source, copy = preserved[0], staged[0]
+        if not any(uncopied(fd, name, source.get(name)) for name in source.keys() | copy.keys()
+                   if source.get(name) != copy.get(name)):
+            return staged
+    # fcopyfile can report success without carrying every attribute or ACL entry over.
+    raise EditError(503, "The document's extended attributes or access list could not be "
+                         "copied, so it was not saved. Copy your draft, then retry.")
+
+
+def uncopied(fd, name, value):
+    # Copying skips names the system's xattr policy never preserves (XATTR_OPERATION_INTENT_COPY).
+    if not LIBC.xattr_preserve_for_intent(name, ctypes.c_uint64(1)):
+        return False
+    # The kernel refuses writes to attributes it manages, such as com.apple.provenance on a new file.
+    # Anything this process may write, fcopyfile should have copied.
+    failed = (LIBC.fremovexattr(fd, name, 0) if value is None
+              else LIBC.fsetxattr(fd, name, value, ctypes.c_size_t(len(value)), 0, 0))
+    return not failed or ctypes.get_errno() not in (errno.EPERM, errno.EACCES)
+
+
 def exchange(parent, first, second):
     # Both kernels use flag 2 for atomic exchange. Both names must still exist.
     rename = getattr(LIBC, "renameatx_np" if sys.platform == "darwin" else "renameat2", None)
@@ -137,11 +170,11 @@ def exchange(parent, first, second):
         raise OSError(code, os.strerror(code))
 
 
-def matches(parent, name, fd, info, data):
+def matches(parent, name, fd, info, data, meta):
     live = os.stat(name, dir_fd=parent, follow_symlinks=False)
     return (os.path.samestat(live, info) and live.st_nlink == 1 and live.st_mode == info.st_mode
             and live.st_uid == info.st_uid and live.st_gid == info.st_gid and live.st_mtime_ns == info.st_mtime_ns
-            and live.st_size == len(data) and os.pread(fd, len(data) + 1, 0) == data)
+            and live.st_size == len(data) and os.pread(fd, len(data) + 1, 0) == data and metadata(fd) == meta)
 
 
 def retained_location(root, path, parent, name):
@@ -176,23 +209,25 @@ def replace_document(root, path, parent, source, info, original, content):
                 if (not os.path.samestat(os.fstat(live), os.fstat(parent))
                         or not os.path.samestat(current, info) or current.st_ctime_ns != info.st_ctime_ns):
                     raise RevisionConflict()
+            # The new file keeps attributes the kernel gave it, so later checks compare it with itself.
+            staged = copied(fd, preserved)
             exchange(parent, temporary, path.name)
             # The former target is now at temporary. Never unlink it until verified.
             cleanup = False
             try:
                 with parent_directory(root, path) as live:
                     if (os.path.samestat(os.fstat(parent), os.fstat(live))
-                            and matches(parent, temporary, source, info, original)
-                            and metadata(source) == preserved
-                            and matches(parent, path.name, fd, candidate, content)):
+                            and matches(parent, temporary, source, info, original, preserved)
+                            and matches(parent, path.name, fd, candidate, content, staged)):
                         cleanup = True
                         return
             finally:
                 if not cleanup:
                     try:
-                        if matches(parent, path.name, fd, candidate, content):
+                        # A metadata change on either file is another writer's update: keep both copies.
+                        if matches(parent, path.name, fd, candidate, content, staged):
                             exchange(parent, temporary, path.name)
-                            cleanup = matches(parent, temporary, fd, candidate, content)
+                            cleanup = matches(parent, temporary, fd, candidate, content, staged)
                     finally:
                         if not cleanup:
                             raise EditError(409, "Another writer interrupted recovery. Copy your draft and "
