@@ -61,14 +61,16 @@ class State:
                 raise ValueError("Invalid pending Telegram message")
         return state
 
-    def finish(self, path):
-        paths.write_json(path, asdict(replace(self, pending=None)))
+    def finish(self, path, *, item=None):
+        finished = replace(self, item=self.item if item is None else item, pending=None)
+        paths.write_json(path, asdict(finished))
+        self.item = finished.item
         self.pending = None
 
     def recover(self, history, path):
         if self.pending is not None:
             history.append(self.pending["item"], "user", self.pending["text"], telegram_update_id=self.offset - 1)
-            self.finish(path)
+            self.finish(path, item=self.item or self.pending["item"])
 
 
 def account(workspace, user):
@@ -196,14 +198,18 @@ def chunks(text):
         yield text[start:]
 
 
-async def reply(router, item, message, update_id=None):
+async def reply(router, state, message, history, path):
+    item = state.item
+    update_id = state.offset - 1
     location = f"Open /assistant?item={item} on your Roosta server."
     approval = "Review the pending action in Roosta. " + location
     if router.approval_in_progress(item):
+        state.finish(path)
         if item in router.pending_approvals():
             return approval + " Send your message again after you cancel the action or the approved action finishes."
         return "The approved action is still running. Send your message again when it finishes. " + location
     if item in router.active_items():
+        state.finish(path)
         return "This conversation is busy. Send your message again when the reply finishes. " + location
     handle = router.start_turn(item, {**GENERAL_CHAT_ITEM, "id": item, "telegram_update_id": update_id}, message)
     parts = []
@@ -219,8 +225,9 @@ async def reply(router, item, message, update_id=None):
                 return (visible + "\n\n" + approval).strip()
             return visible or "Turn finished. " + location
         elif kind in {"error", "_close"}:
-            if not router.conversation_history(item):
-                return "Roosta could not start the reply. Please resend your message."
+            if not any(row.get("telegram_update_id") == update_id for row in history.read(item)):
+                history.append(item, "user", message, telegram_update_id=update_id)
+                return "Reconnect your AI account in Settings → AI connections and resend your message. " + location
             return "Roosta could not finish the reply. Check the chat and your AI connection. " + location
 
 
@@ -263,6 +270,8 @@ async def process(message, state, workspace, router, history, api):
         answer = f"Open /assistant?item={state.item} on your Roosta server." if state.item else "No current Telegram chat."
     elif ((new or not state.item or not router.sessions.has_item(state.item))
           and (setup := await asyncio.to_thread(ai_setup_item))):
+        if state.pending is not None:
+            state.finish(skills.local(workspace, STATE))
         answer = f"{setup['title']} in Settings → AI connections and resend your message."
     else:
         if new or not state.item:
@@ -279,7 +288,7 @@ async def process(message, state, workspace, router, history, api):
         if new:
             answer = NEW_CHAT
         else:
-            answer = await reply(router, state.item, text, state.offset - 1)
+            answer = await reply(router, state, text, history, skills.local(workspace, STATE))
     for part in chunks(answer):
         if not part.strip():
             continue
