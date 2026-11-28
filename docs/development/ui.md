@@ -174,6 +174,7 @@ Pulse counts the same installed and workspace skill names as Workers, once per n
   saves through `document_editor.edit_document`, so it applies only to the revision it read and has
   the same [manual editing](#workspace-and-documents) save guarantees and refusals. A failed save
   stays with its page until retried, even after Skip, and the end-of-review summary lists it as not saved.
+  A save still in flight shows as saving, never done. A decision counts only in the review it was made in.
 
 - **Ring radii scale with occupancy, and labels are rationed.** A busy "today" would otherwise
   collapse into a few pixels at the centre, so band edges are part evenly spaced and part

@@ -414,6 +414,24 @@ def test_review_never_overwrites_a_page_changed_mid_review(tmp_path, monkeypatch
     assert readme.read_text() == "---\ntitle: Demo\nstatus: blocked\n---\n"
 
 
+def test_review_hands_the_configured_root_to_the_document_editor(tmp_path, monkeypatch):
+    # The editor guards the root it is given; resolving it first would pin a since-replaced symlink target.
+    _readme(tmp_path, "demo", "---\ntitle: Demo\nstatus: active\n---\n")
+    link = tmp_path.parent / f"{tmp_path.name}-link"
+    link.symlink_to(tmp_path)
+    calls, revision = [], "a" * 64
+
+    def recording(root, path, *save):
+        # Fake the editor: the real one rightly refuses a symlinked root, which is not under test here.
+        calls.append((root, path, *save))
+        return {"saved": True} if save else {"content": "---\ntitle: Demo\nstatus: active\n---\n", "revision": revision}
+
+    monkeypatch.setattr(pulse, "edit_document", recording)
+    review_project(link, "demo", "status", "paused", now=NOW)
+    page = "projects/demo/README.md"
+    assert [call[:3] for call in calls] == [(link, page), (link, page, revision)]
+
+
 def test_review_names_retained_file_when_recovery_is_interrupted(tmp_path, monkeypatch):
     readme = _readme(tmp_path, "demo", "---\nstatus: active\n---\n")
     exchange = document_editor.exchange
@@ -476,7 +494,8 @@ def test_review_queue_orders_board_then_drift_then_unverified():
     assert reasons[5] == "verification expired"
 
 
-def test_save_failing_after_skip_is_reported_with_its_page_not_as_done():
+def _review_harness(scenario):
+    """Run the Pulse review flow under Node; `answer(ok)` settles the pending save."""
     import json, re, shutil, subprocess
     node = shutil.which("node")
     if not node:
@@ -495,30 +514,65 @@ def test_save_failing_after_skip_is_reported_with_its_page_not_as_done():
         const nodes = [{ name: 'alpha', title: 'Alpha' }, { name: 'beta', title: 'Beta' }];
         const reviewQueue = () => ['alpha', 'beta'], loadBrief = () => {}, refresh = async () => {};
         const detailSummary = () => 'SUMMARY', detailForNode = node => `NODE ${node.name} ${reviewBox(node)}`;
-        let fail;
-        globalThis.fetch = () => new Promise(resolve => { fail = () => resolve(
-            { ok: false, statusText: 'Conflict', json: async () => ({ error: 'inspect projects/beta/.roosta-edit-1' }) }); });
-        (async () => {
+        let answer;
+        globalThis.fetch = () => new Promise(resolve => { answer = ok => resolve(ok
+            ? { ok: true, json: async () => ({}) }
+            : { ok: false, statusText: 'Conflict', json: async () => ({ error: 'inspect projects/beta/.roosta-edit-1' }) }); });
+        (async () => {""" + scenario + """})();
+    """)
+    return json.loads(subprocess.run([node, "-e", js], capture_output=True, text=True, check=True).stdout)
+
+
+def test_save_failing_after_skip_is_reported_with_its_page_not_as_done():
+    before, after, page, review = _review_harness("""
             startReview();
             reviewNav('next');                       // Skip alpha
             const saving = applyReview('confirm', '');  // decide beta, then Skip before the save answers
             reviewNav('next');
             const doneBefore = panel.innerHTML;
-            fail();
+            answer(false);
             await saving;
             const doneAfter = panel.innerHTML;
             selectProject('beta');                   // opening the unsaved page leaves the summary
             process.stdout.write(JSON.stringify([doneBefore, doneAfter, panel.innerHTML, review]));
-        })();
     """)
-    before, after, page, review = json.loads(
-        subprocess.run([node, "-e", js], capture_output=True, text=True, check=True).stdout)
-    assert "Review done" in before
+    # A pending save is neither done nor skipped until it answers.
+    assert "Review done" not in before and "Review finished, 1 still saving" in before
+    assert "0 decided, 1 saving, 1 skipped." in before
     assert "Review done" not in after and "Review finished, 1 not saved" in after
     assert "0 decided, 1 not saved, 1 skipped." in after
     assert 'data-project="beta"' in after and "inspect projects/beta/.roosta-edit-1" in after
     assert page.startswith("NODE beta") and "Not saved: inspect projects/beta/.roosta-edit-1" in page
     assert review is None
+
+
+def test_save_succeeding_after_skip_finishes_the_review_as_done():
+    before, after = _review_harness("""
+            startReview();
+            reviewNav('next');
+            const saving = applyReview('confirm', '');
+            reviewNav('next');
+            const doneBefore = panel.innerHTML;
+            answer(true);
+            await saving;
+            process.stdout.write(JSON.stringify([doneBefore, panel.innerHTML]));
+    """)
+    assert "1 still saving" in before
+    assert "Review done" in after and "1 decided, 1 skipped." in after
+
+
+def test_late_save_is_not_credited_to_a_restarted_review():
+    index, decided, page = _review_harness("""
+            startReview();
+            const saving = applyReview('confirm', '');  // decide alpha, then Start again before it answers
+            reviewNav('restart');
+            answer(true);
+            await saving;
+            process.stdout.write(JSON.stringify([review.index, [...review.decided], panel.innerHTML]));
+    """)
+    # The new review stays on alpha, undecided, with its buttons usable again.
+    assert index == 0 and decided == []
+    assert page.startswith("NODE alpha") and "disabled" not in page
 
 
 def test_full_screen_toggle_links_back_to_pulse_before_any_selection():

@@ -246,7 +246,7 @@ def _review_page(root: Path, slug: str, action: str, status: str,
     page, _, _ = selected_page(root, slug)
     path = page["path"]
     # Read and save through the document editor, so the save applies only to these exact bytes.
-    snapshot = edit_document(root.resolve(), path)
+    snapshot = edit_document(root, path)
     original = snapshot["content"]
     newline = "\r\n" if original.startswith("---\r\n") else "\n"
     header = re.match(r"\A---[ \t]*\r?\n(.*?)^---[ \t]*(?=\r?$)", original, re.M | re.S)
@@ -315,7 +315,7 @@ def _review_page(root: Path, slug: str, action: str, status: str,
         if metadata(updated) != expected:
             raise ValueError("Page has incompatible frontmatter")
         try:
-            edit_document(root.resolve(), path, snapshot["revision"], updated.encode())
+            edit_document(root, path, snapshot["revision"], updated.encode())
         except RevisionConflict as exc:
             raise EditError(409, "The page changed during the review. Reload it and decide again.") from exc
     return project_brief(root, slug, now)
