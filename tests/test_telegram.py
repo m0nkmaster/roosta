@@ -1,9 +1,11 @@
 import asyncio
 from dataclasses import asdict
 import json
+import threading
 import time
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 
 from roosta import app, chat, cli, paths, telegram as tg
@@ -55,14 +57,14 @@ def test_unconfigured_and_unsafe_state_start_no_task(tmp_path, monkeypatch):
     keyring = Mock()
     monkeypatch.setattr(tg.ai_connections, "_keyring", keyring)
     path = tmp_path / tg.STATE
-    assert asyncio.run(tg.start(tmp_path, None, None)) is None
+    assert tg.start(tmp_path, Mock(), None) is None
     assert list(tmp_path.iterdir()) == []
     path.parent.mkdir(parents=True)
     path.write_text('{"user": true, "since": 0}')
-    assert asyncio.run(tg.start(tmp_path, None, None)) is None
+    assert tg.start(tmp_path, Mock(), None) is None
     path.unlink()
     path.symlink_to(tmp_path / "elsewhere")
-    assert asyncio.run(tg.start(tmp_path, None, None)) is None
+    assert tg.start(tmp_path, Mock(), None) is None
     keyring.assert_not_called()
 
 
@@ -71,6 +73,7 @@ def test_unconfigured_and_unsafe_state_start_no_task(tmp_path, monkeypatch):
     ("from", {"id": 42, "is_bot": True}), ("from", {"id": 42.0, "is_bot": False}),
     ("chat", {"id": -42, "type": "group"}), ("chat", {"id": 42, "type": "supergroup"}),
     ("chat", {"id": 41, "type": "private"}), ("sender_chat", {}), ("via_bot", {}),
+    ("message_thread_id", 10), ("message_thread_id", 20), ("is_topic_message", True),
     ("edit_date", 10), ("date", 1),
 ])
 def test_private_auth_fails_closed(tmp_path, field, value):
@@ -102,9 +105,25 @@ def test_commands_media_edits_and_chunks(tmp_path):
     assert parts == ["a" * 4095, "🚀" * 2048, "🚀<&>"]
 
 
-def test_lifespan_uses_desktop_router_and_approval(tmp_path, binding, monkeypatch):
+@pytest.fixture
+def server(tmp_path, binding, monkeypatch):
     history = chat.ConversationHistoryStore(tmp_path / "history.json")
     router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path), persistent_history=history)
+    monkeypatch.setattr(paths, "WORKSPACE", tmp_path)
+    monkeypatch.setattr(app, "chat_router", router)
+    monkeypatch.setattr(app, "CHAT_HISTORY_FILE", tmp_path / "history.json")
+    monkeypatch.setattr(app.skills, "migrate", lambda *_: [])
+    monkeypatch.setattr(app, "prune_cursor_session_stores", Mock())
+    monkeypatch.setattr(app.activity, "compact", Mock())
+    monkeypatch.setattr(app.ai_connections, "offer_system", AsyncMock())
+    monkeypatch.setattr(app.runner, "start", Mock())
+    monkeypatch.setattr(app.runner, "stop", AsyncMock())
+    monkeypatch.setattr(app.ai_backend, "stop_all", AsyncMock())
+    return router, history
+
+
+def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch):
+    router, history = server
     starts = []
     async def turn(item_id, item, message, run_id):
         assert item["persistent"] and item_id == item["id"]
@@ -116,20 +135,10 @@ def test_lifespan_uses_desktop_router_and_approval(tmp_path, binding, monkeypatc
         router._paused[run_id] = {"item_id": item_id, "action": {"summary": "approve in app"}}
         yield {"kind": "pause", "payload": {"instruction": "internal action"}}
     monkeypatch.setattr(router, "run_turn", turn)
-    monkeypatch.setattr(paths, "WORKSPACE", tmp_path)
-    monkeypatch.setattr(app, "chat_router", router)
-    monkeypatch.setattr(app, "CHAT_HISTORY_FILE", tmp_path / "history.json")
-    monkeypatch.setattr(app.skills, "migrate", lambda *_: [])
-    monkeypatch.setattr(app, "prune_cursor_session_stores", Mock())
-    monkeypatch.setattr(app.activity, "compact", Mock())
-    monkeypatch.setattr(app.ai_connections, "offer_system", AsyncMock())
-    monkeypatch.setattr(app.runner, "start", Mock())
-    monkeypatch.setattr(app.runner, "stop", AsyncMock())
-    monkeypatch.setattr(app.ai_backend, "stop_all", AsyncMock())
     sent = []
     async def run():
         idle = asyncio.Event()
-        async def api(token, method, data):
+        async def api(transport, token, method, data):
             if method == "getUpdates":
                 if data["offset"] == 0:
                     return [incoming(1, "/new"), incoming(2), incoming(3, "approve"), incoming(4, "/new")]
@@ -220,25 +229,78 @@ def test_error_hides_partial_text_and_diagnostics():
     asyncio.run(run())
 
 
-def test_server_shutdown_stops_inflight_telegram_turn(tmp_path):
-    router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path))
+def test_server_shutdown_stops_active_turns_and_discards_queue(server, monkeypatch):
+    router, _ = server
+    started = []
+    running = asyncio.Event()
+    async def turn(item_id, item, message, run_id):
+        started.append(message)
+        running.set()
+        yield {"kind": "progress", "label": "working"}
+        await asyncio.Future()
+    monkeypatch.setattr(router, "run_turn", turn)
+    api = AsyncMock(return_value=[incoming(1)])
+    monkeypatch.setattr(tg, "call", api)
+
     async def run():
-        running = asyncio.Event()
-        stopped = asyncio.Event()
-        async def turn(*args):
-            running.set()
+        async with app.lifespan(app.app):
+            await asyncio.wait_for(running.wait(), 2)
+            item, = router.active_items()
+            assert router.start_turn(item, {}, "queued from desktop").queued
+            desktop = router.start_turn("other", {}, "other desktop turn").task
+            await asyncio.sleep(0)
+        assert desktop.cancelled() and not router.active_items()
+        assert started == ["hello", "other desktop turn"]
+        with pytest.raises(RuntimeError, match="shutting down"):
+            router.start_turn("other", {}, "late")
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+    asyncio.run(run())
+
+
+def test_blocked_keyring_allows_startup_and_shutdown(server, binding, monkeypatch):
+    _, store = binding
+    entered, release = threading.Event(), threading.Event()
+    def lookup(*args):
+        assert threading.current_thread().daemon
+        entered.set()
+        release.wait(10)
+        return "123:fixture"
+    store.get_password.side_effect = lookup
+    transport = Mock()
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", transport)
+
+    async def run():
+        async with asyncio.timeout(2):
+            async with app.lifespan(app.app):
+                assert await asyncio.to_thread(entered.wait, 1)
+        assert not release.is_set()
+    try:
+        asyncio.run(run())
+    finally:
+        release.set()
+    transport.assert_not_called()
+
+
+def test_inflight_http_poll_cancelled_and_transport_closed(server, monkeypatch):
+    async def run():
+        entered = asyncio.Event()
+        cancelled = asyncio.Event()
+        async def block(request):
+            assert request.url.path.endswith("/getUpdates")
+            entered.set()
             try:
-                yield {"kind": "progress", "label": "working"}
                 await asyncio.Future()
-            finally:
-                stopped.set()
-        router.run_turn = turn
-        delivery = asyncio.create_task(tg.reply(router, "chat:123456789abc", "hello"))
-        await asyncio.wait_for(running.wait(), 1)
-        delivery.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await delivery
-        assert stopped.is_set() and router.active_items() == []
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        transport = httpx.MockTransport(block)
+        transport.aclose = AsyncMock()
+        monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda: transport)
+        async with asyncio.timeout(2):
+            async with app.lifespan(app.app):
+                await entered.wait()
+        assert cancelled.is_set()
+        transport.aclose.assert_awaited_once()
     asyncio.run(run())
 
 
@@ -276,22 +338,49 @@ def test_missing_checkpoint_fields_fail_closed(tmp_path, binding):
         tg.State.load(path)
 
 
-def test_bot_api_transport_uses_tls_json_and_closes_on_error(monkeypatch):
-    https = Mock()
-    monkeypatch.setattr(tg.http.client, "HTTPSConnection", https)
-    conn = https.return_value
-    response = conn.getresponse.return_value
-    response.status = 200
-    response.read.return_value = b'{"ok":true,"result":[]}'
+def test_bot_api_transport_redacts_token_and_preserves_other_http_logs(caplog):
+    caplog.set_level("DEBUG")
     payload = {"offset": 7, "timeout": 6, "allowed_updates": ["message"]}
-    assert tg.request("123:fixture", "getUpdates", payload) == []
-    https.assert_called_once_with("api.telegram.org", timeout=12)
-    conn.request.assert_called_once_with("POST", "/bot123:fixture/getUpdates", json.dumps(payload),
-                                         {"Content-Type": "application/json"})
-    response.status = 429
-    response.read.return_value = b'{"ok":false,"description":"private","parameters":{"retry_after":9}}'
-    with pytest.raises(tg.BotError) as failure:
-        tg.request("123:fixture", "getUpdates", payload)
-    assert failure.value.retry_after == 9 and failure.value.code == 429
-    assert "private" not in str(failure.value) and "fixture" not in str(failure.value)
-    assert conn.close.call_count == 2
+    responses = [httpx.Response(200, json={"ok": True, "result": []}),
+                 httpx.Response(429, json={"ok": False, "parameters": {"retry_after": 9}})]
+    def respond(request):
+        assert str(request.url) == "https://api.telegram.org/bot123:fixture/getUpdates"
+        assert request.method == "POST" and json.loads(request.content) == payload
+        if responses:
+            return responses.pop(0)
+        raise httpx.ReadError(str(request.url))
+
+    async def run():
+        async with httpx.MockTransport(respond) as transport:
+            async def call():
+                return await tg.call(transport, "123:fixture", "getUpdates", payload)
+            assert await call() == []
+            with pytest.raises(tg.BotError) as failure:
+                await call()
+            assert failure.value.code == 429 and failure.value.retry_after == 9
+            with pytest.raises(RuntimeError) as failure:
+                await call()
+            assert "fixture" not in str(failure.value)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200))) as client:
+            await client.get("https://example.test/unrelated")
+    asyncio.run(run())
+    assert "fixture" not in caplog.text and "https://example.test/unrelated" in caplog.text
+
+
+def test_disconnect_after_workspace_move(tmp_path, monkeypatch, capsys):
+    original, moved = tmp_path / "original", tmp_path / "moved"
+    (original / ".roosta").mkdir(parents=True)
+    entries = {}
+    store = Mock()
+    store.set_password.side_effect = lambda service, key, token: entries.update({(service, key): token})
+    store.get_password.side_effect = lambda service, key: entries.get((service, key))
+    monkeypatch.setattr(tg.ai_connections, "_keyring", lambda: store)
+    monkeypatch.setattr(tg.getpass, "getpass", lambda _: "123:fixture")
+    assert tg.command("configure", original, 42) == 0
+    original.rename(moved)
+    assert tg.command("disconnect", moved, None) == 0
+    assert not (moved / tg.STATE).exists()
+    assert entries == {(tg.SERVICE, tg.account(original, 42)): "123:fixture"}
+    store.delete_password.assert_not_called()
+    output = capsys.readouterr().out
+    assert "No token found" in output and "BotFather" in output and "old Roosta Telegram entry" in output

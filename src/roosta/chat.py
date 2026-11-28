@@ -792,6 +792,7 @@ class ChatRouter:
         self._sending: dict[asyncio.Task, str] = {}
         self.active_progress: dict[str, dict] = {}
         self._active_runs: dict[str, asyncio.Task] = {}
+        self._shutting_down = False
         self._message_queues: dict[str, deque[tuple[dict, str]]] = {}
 
     def forget(self, item_id: str) -> None:
@@ -910,8 +911,16 @@ class ChatRouter:
     def active_items(self) -> list[str]:
         return sorted(self._active_runs)
 
+    def begin_shutdown(self) -> list[asyncio.Task]:
+        """Close admission before the server cancels and joins router-owned tasks."""
+        self._shutting_down = True
+        self._message_queues.clear()
+        return [*self._active_runs.values(), *self._sending]
+
     def start_turn(self, item_id: str, item: dict, message: str) -> TurnHandle:
         """Start a turn immediately, or queue it until the current turn finishes."""
+        if self._shutting_down:
+            raise RuntimeError("Chat router is shutting down")
         active = self._active_runs.get(item_id)
         if active is not None:
             queue = self._message_queues.setdefault(item_id, deque())
@@ -1094,6 +1103,8 @@ class ChatRouter:
             yield term
 
     async def approve(self, run_id: str, approved: bool, edit: str | None):
+        if self._shutting_down:
+            return {"ok": False, "reason": "Chat router is shutting down"}
         paused = self._paused.pop(run_id, None)
         if paused is None:
             return {"ok": False, "reason": "no paused run"}

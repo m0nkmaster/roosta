@@ -155,6 +155,7 @@ async def lifespan(app: FastAPI):
 
 @asynccontextmanager
 async def running_app(app: FastAPI):
+    global chat_router
     for move in await asyncio.to_thread(skills.migrate, paths.CORE_SKILLS_DIR, paths.WORKSPACE):
         log.info("Skill migration: %s", move)
     activity.compact()  # before runner.start(), so no spawn is appending
@@ -167,19 +168,24 @@ async def running_app(app: FastAPI):
     await _start_chat_router()
     app.state.release_checks = updates.ReleaseChecks()
     update_task = asyncio.create_task(app.state.release_checks.run())
-    telegram_task = await telegram.start(paths.WORKSPACE, chat_router, ConversationHistoryStore(CHAT_HISTORY_FILE))
+    telegram_task = telegram.start(paths.WORKSPACE, chat_router, ConversationHistoryStore(CHAT_HISTORY_FILE))
     try:
         yield
     finally:
         jobs = [task for task in ai_settings.job_tasks.values() if not task.done()]
+        if chat_router is not None:
+            jobs.extend(chat_router.begin_shutdown())
         jobs.append(update_task)
         if telegram_task is not None:
             jobs.append(telegram_task)
         for task in jobs:
             task.cancel()
-        await asyncio.gather(*jobs, return_exceptions=True)
-        await ai_backend.stop_all()
-        await runner.stop()
+        try:
+            await runner.stop()
+        finally:
+            await asyncio.gather(*jobs, return_exceptions=True)
+            await ai_backend.stop_all()
+            chat_router = None
 
 
 app = FastAPI(title="Skill Runner", lifespan=lifespan)

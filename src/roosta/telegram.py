@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import Future
 from dataclasses import asdict, dataclass
 import getpass
-import http.client
 import json
 import logging
 from pathlib import Path
 import re
+import threading
 import time
 import uuid
 import warnings
+
+import httpx
 
 from roosta import ai_connections, paths, skills
 from roosta.chat import is_general_chat_id
@@ -73,6 +76,9 @@ def command(action, workspace: Path, user: int | None):
                     key = account(workspace, state.user)
                     if store.get_password(SERVICE, key):
                         store.delete_password(SERVICE, key)
+                    else:
+                        print("No token found for this workspace path. Revoke the token via BotFather "
+                              "or remove the old Roosta Telegram entry from your OS keyring.")
                     path.unlink()
                 print("Telegram disconnected. Chat history is available in Roosta.")
             else:
@@ -110,30 +116,24 @@ class BotError(Exception):
         self.retry_after = retry_after if type(retry_after) is int and retry_after > 0 else 0
 
 
-def request(token, method, payload):
-    # HTTP client logs must never record the bot token embedded in the request path.
-    conn = http.client.HTTPSConnection("api.telegram.org", timeout=12)
+async def call(transport, token, method, payload):
+    # Use the transport directly: AsyncClient logs the full URL, including the token.
+    request = httpx.Request("POST", f"https://api.telegram.org/bot{token}/{method}", json=payload,
+                            extensions={"timeout": httpx.Timeout(12).as_dict()})
     try:
-        conn.request("POST", f"/bot{token}/{method}", json.dumps(payload),
-                     {"Content-Type": "application/json"})
-        response = conn.getresponse()
-        if response.status in (401, 404):
-            raise BotError(response.status)
-        body = json.loads(response.read())
-        if response.status != 200 or body.get("ok") is not True:
-            raise BotError(response.status, body.get("parameters", {}).get("retry_after", 0))
-        return body["result"]
-    finally:
-        conn.close()
-
-
-async def call(token, method, payload):
-    job = asyncio.create_task(asyncio.to_thread(request, token, method, payload))
-    try:
-        return await asyncio.shield(job)
-    except asyncio.CancelledError:
-        await asyncio.gather(job, return_exceptions=True)
-        raise
+        response = await transport.handle_async_request(request)
+        try:
+            code = response.status_code
+            if code in (401, 404):
+                raise BotError(code)
+            body = json.loads(await response.aread())
+            if code != 200 or body.get("ok") is not True:
+                raise BotError(code, body.get("parameters", {}).get("retry_after", 0))
+            return body["result"]
+        finally:
+            await response.aclose()
+    except (httpx.HTTPError, OSError, ValueError, KeyError, AttributeError):
+        raise RuntimeError("Telegram request failed") from None
 
 
 def chunks(text):
@@ -158,13 +158,7 @@ async def reply(router, item, message):
     handle = router.start_turn(item, {**GENERAL_CHAT_ITEM, "id": item}, message)
     parts = []
     while True:
-        try:
-            event = await handle.events.get()
-        except asyncio.CancelledError:
-            # Server shutdown owns this turn. Browser disconnects still leave their turns running.
-            handle.task.cancel()
-            await asyncio.gather(handle.task, return_exceptions=True)
-            raise
+        event = await handle.events.get()
         kind = event["kind"]
         if kind == "text":
             parts.append(event["text"])
@@ -187,6 +181,7 @@ async def process(update, state, workspace, router, history, api):
             or sender.get("is_bot") is not False or chat.get("type") != "private"
             or any(type(n) is not int or n != state.user for n in (sender.get("id"), chat.get("id")))
             or type(message.get("date")) is not int or message["date"] <= state.since
+            or "message_thread_id" in message or "is_topic_message" in message
             or "sender_chat" in message or "via_bot" in message or "edit_date" in message):
         return
     text = message.get("text")
@@ -245,21 +240,40 @@ async def poll(workspace, state, router, history, api):
         delay = min(60, delay * 2)
 
 
-async def start(workspace, router, history):
+async def run(workspace, state, router, history):
+    # Native credential prompts cannot be cancelled. A daemon thread may outlive this task.
+    credential = Future()
+
+    def lookup():
+        if credential.set_running_or_notify_cancel():
+            try:
+                credential.set_result(ai_connections._keyring().get_password(SERVICE, account(workspace, state.user)))
+            except Exception as exc:
+                credential.set_exception(exc)
+
+    try:
+        threading.Thread(target=lookup, name="telegram-keyring", daemon=True).start()
+        token = await asyncio.wrap_future(credential)
+        if not token or not TOKEN.fullmatch(token):
+            raise ValueError
+        async with httpx.AsyncHTTPTransport() as transport:
+            async def api(method, payload):
+                return await call(transport, token, method, payload)
+
+            await poll(workspace, state, router, history, api)
+    except Exception:
+        log.warning("Telegram disabled. Check the workspace settings, OS credential store and chat setup.")
+
+
+def start(workspace, router, history):
     try:
         path = skills.local(workspace, STATE)
         if not path.exists():
             return None
         state = State.load(path)
-        token = await asyncio.to_thread(lambda: ai_connections._keyring().get_password(
-            SERVICE, account(workspace, state.user)))
-        if not token or not TOKEN.fullmatch(token) or router is None:
+        if router is None:
             raise ValueError
     except Exception:
-        log.warning("Telegram disabled. Check the workspace settings, OS credential store and chat setup.")
+        log.warning("Telegram disabled. Check the workspace settings and chat setup.")
         return None
-
-    async def api(method, payload):
-        return await call(token, method, payload)
-
-    return asyncio.create_task(poll(workspace, state, router, history, api), name="telegram")
+    return asyncio.create_task(run(workspace, state, router, history), name="telegram")
