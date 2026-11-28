@@ -22,8 +22,9 @@ class EditError(Exception):
         self.status = status
 
 
-def conflict():
-    return EditError(409, "The document changed or was removed. Copy your draft, then reopen the document.")
+class RevisionConflict(EditError):
+    def __init__(self):
+        super().__init__(409, "The document changed or was removed. Copy your draft, then reopen the document.")
 
 
 @contextmanager
@@ -58,7 +59,7 @@ def snapshot(parent, name):
         revision = hashlib.sha256(repr(identity).encode() + data).hexdigest()
         live = os.stat(name, dir_fd=parent, follow_symlinks=False)
         if not os.path.samestat(info, live) or info.st_ctime_ns != live.st_ctime_ns:
-            raise conflict()
+            raise RevisionConflict()
         yield data, revision, info, source.fileno()
 
 
@@ -116,7 +117,7 @@ def replace_document(root, path, parent, source, info, original, content):
                 current = os.stat(path.name, dir_fd=live, follow_symlinks=False)
                 if (not os.path.samestat(os.fstat(live), os.fstat(parent))
                         or not os.path.samestat(current, info) or current.st_ctime_ns != info.st_ctime_ns):
-                    raise conflict()
+                    raise RevisionConflict()
             exchange(parent, temporary, path.name)
             # The former target is now at temporary. Never unlink it until verified.
             cleanup = False
@@ -137,7 +138,7 @@ def replace_document(root, path, parent, source, info, original, content):
                         if not cleanup:
                             raise EditError(409, f"Another writer interrupted recovery. Copy your draft and "
                                                 f"inspect {path.parent / temporary} beside the document.")
-            raise conflict()
+            raise RevisionConflict()
     finally:
         if cleanup:
             os.unlink(temporary, dir_fd=parent)
@@ -166,12 +167,12 @@ def edit_document(root: Path, raw: str, revision=None, content=None):
                 if not saving:
                     return {"content": original.decode("utf-8"), "revision": current}
                 if current != revision:
-                    raise conflict()
+                    raise RevisionConflict()
                 replace_document(root, path, parent, source, info, original, content)
                 return {"saved": True}
     except FileNotFoundError as exc:
         if saving:
-            raise conflict() from exc
+            raise RevisionConflict() from exc
         raise EditError(404, "The document no longer exists.") from exc
     except UnicodeError as exc:
         raise EditError(415, "Only UTF-8 Markdown can be edited.") from exc

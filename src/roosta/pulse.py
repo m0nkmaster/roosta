@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
 
-from roosta.document_editor import EditError, edit_document
+from roosta.document_editor import EditError, RevisionConflict, edit_document
 from roosta.task_config import workspace_skills
 from roosta.workspace import (catalogue_files, index_links, index_members, metadata,
                               selected_collections)
@@ -316,10 +316,8 @@ def _review_page(root: Path, slug: str, action: str, status: str,
             raise ValueError("Page has incompatible frontmatter")
         try:
             edit_document(root.resolve(), path, snapshot["revision"], updated.encode())
-        except EditError as exc:
-            if exc.status == 409:  # The editor's wording asks for a draft copy; a review has none.
-                raise EditError(409, "The page changed during the review. Reload it and decide again.") from exc
-            raise
+        except RevisionConflict as exc:
+            raise EditError(409, "The page changed during the review. Reload it and decide again.") from exc
     return project_brief(root, slug, now)
 
 

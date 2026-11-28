@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from roosta import app, pulse
+from roosta import app, document_editor, pulse
 from roosta.document_editor import EditError
 
 from roosta.pulse import (
@@ -407,10 +407,30 @@ def test_review_never_overwrites_a_page_changed_mid_review(tmp_path, monkeypatch
         return result
 
     monkeypatch.setattr(pulse, "edit_document", edited_elsewhere)
-    with pytest.raises(EditError) as conflict:
-        review_project(tmp_path, "demo", "status", "paused", now=NOW)
-    assert conflict.value.status == 409 and "Reload it" in str(conflict.value)
+    monkeypatch.setattr(app.paths, "WORKSPACE", tmp_path)
+    response = asyncio.run(app.api_project_review("demo", {"action": "status", "status": "paused"}))
+    assert response.status_code == 409
+    assert "Reload it and decide again." in json.loads(response.body)["error"]
     assert readme.read_text() == "---\ntitle: Demo\nstatus: blocked\n---\n"
+
+
+def test_review_names_retained_file_when_recovery_is_interrupted(tmp_path, monkeypatch):
+    readme = _readme(tmp_path, "demo", "---\nstatus: active\n---\n")
+    exchange = document_editor.exchange
+
+    def racing_exchange(parent, temporary, name):
+        readme.write_text("first worker edit")
+        exchange(parent, temporary, name)
+        readme.write_text("second worker edit")
+
+    monkeypatch.setattr(document_editor, "exchange", racing_exchange)
+    monkeypatch.setattr(app.paths, "WORKSPACE", tmp_path)
+    response = asyncio.run(app.api_project_review("demo", {"action": "status", "status": "paused"}))
+    assert response.status_code == 409
+    retained, = readme.parent.glob(".roosta-edit-*")
+    assert str(retained.relative_to(tmp_path)) in json.loads(response.body)["error"]
+    assert retained.read_text() == "first worker edit"
+    assert readme.read_text() == "second worker edit"
 
 
 def test_build_pulse_lists_board_items_per_project(tmp_path):
