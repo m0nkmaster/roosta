@@ -325,6 +325,10 @@ function run(command) {
 }
 const file = "'" + pkg + "/skills/workspace-learner/sessions.py'";
 const helper = 'python3 ' + file;
+assert.equal(JSON.parse(run('roosta sessions status')).assistant.available, true);
+const [session] = JSON.parse(run('roosta sessions list 0 --source assistant --json'));
+assert.match(run('roosta sessions transcript ' + session.transcript_id), /The engineer runs daily/);
+assert.equal(JSON.parse(run('roosta sync-collections --write --json')).written, true);
 assert.equal(JSON.parse(run(helper + ' status')).assistant.available, true);
 const [row] = JSON.parse(run(helper + ' list 0 --source assistant --newest-first --limit 1 --json'));
 assert.equal(row.id, 'chat:fixture');
@@ -342,6 +346,8 @@ for (const command of [helper + ' status && echo done', helper + ' status > log'
 }
 """
     env = dict(os.environ, HOME=str(tmp_path), ROOSTA_WORKSPACE=str(workspace),
+               PATH=str(paths.APP_ROOT / 'worker-bin') + os.pathsep + os.environ['PATH'],
+               ROOSTA_WORKER_EXECUTABLE=sys.executable, ROOSTA_WORKER_PACKAGE_PARENT=str(paths.APP_ROOT.parent),
                ASSISTANT_HISTORY=str(history), OC_DB=str(tmp_path / 'absent.db'),
                CLAUDE_PROJECTS_DIR=str(tmp_path / 'claude'), CURSOR_PROJECTS_DIR=str(tmp_path / 'cursor'))
     subprocess.run([node, '--input-type=module', '-e', script, str(paths.APP_ROOT / 'pi_guard.mjs'),

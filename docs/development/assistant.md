@@ -18,6 +18,8 @@ starting `assistant/` are under the workspace's `.roosta/state/`. Also see
   and merged card stores and reminders in `.roosta/state/assistant/`. `app.py` builds it at import,
   so closing, snoozing and reminders work even when no AI connection can run. `ChatRouter` gets the
   same instance and only records outcomes (DONE, DEFER, REMIND) through it.
+- Board cards may link Markdown records under `.roosta/engineer/`, including upstream feedback drafts. The viewer validates the resolved target before reading it.
+
 - **Workspace documents stay one click away.** The chat prompt tells the actor to return created or
   referenced Markdown documents as relative Markdown links. As a backstop, the sanitised reply
   renderer turns an inline-code relative `.md` path into an in-app document link. Absolute paths,

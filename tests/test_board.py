@@ -1387,6 +1387,31 @@ console.log(JSON.stringify([link.pathname, link.searchParams.get('path'), link.s
     assert (heading, missing, external) == ("Workspace scope", None, "https://example.com/other.md#section")
 
 
+def test_engineer_draft_survives_board_normalisation_and_opens(monkeypatch, tmp_path):
+    path = ".roosta/engineer/upstream/2026-11-27-example.md"
+    draft = tmp_path / path
+    draft.parent.mkdir(parents=True)
+    draft.write_text("# Feedback draft")
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
+    document = {"path": path, "label": "Open draft"}
+    private = [".roosta/state/notes.md", ".roosta/tasks.yaml", ".roosta/engineer/.hidden.md",
+               ".roosta/engineer/private/notes.md", ".roosta/engineer/upstream/../notes.md"]
+    item = {"id": "feedback", "title": "Review feedback",
+            "documents": [document, *({"path": name} for name in private)]}
+    card = board.normalise_board_doc({"items": [item]})["items"][0]
+    assert card["documents"] == [document]
+    response = asyncio.run(appmod.api_workspace_document(card["documents"][0]["path"]))
+    assert response.status_code == 200
+    assert json.loads(response.body)["content"] == "# Feedback draft"
+    state = tmp_path / ".roosta/state/notes.md"
+    state.parent.mkdir()
+    state.write_text("internal")
+    draft.unlink()
+    draft.symlink_to(state)
+    assert asyncio.run(appmod.api_workspace_document(path)).status_code == 400
+    assert chat_items.document_chat_item("doc:" + path, tmp_path) is None
+
+
 def test_workspace_document_skill_fork_containment(monkeypatch, tmp_path):
     path = ".roosta/skill-forks/roosta-engineer/SKILL.md"
     workspace = tmp_path / "workspace"

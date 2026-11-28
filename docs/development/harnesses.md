@@ -106,6 +106,9 @@ Named Claude and Pi connections deny file-tool reads and writes in the connectio
 managed-runtime directories under every profile. File tools can read installed skills, their
 references and the operating model under `paths.APP_ROOT`. Edits and writes to that package
 are denied unless its resolved path is inside the selected workspace (an editable checkout).
+Workers on every backend use the serving CLI: `roosta sessions` reads history and
+`roosta sync-collections --write` updates indexes from the workspace root. The desktop
+worker launcher runs both through the frozen backend.
 Pi also blocks shell commands that mention an absolute private root or the external package
 root. With the external package, Pi accepts a standalone `python3` invocation of the literal
 absolute path to `skills/workspace-learner/sessions.py` for `status`, `list` and `transcript`.

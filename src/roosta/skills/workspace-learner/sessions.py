@@ -558,6 +558,8 @@ def cmd_transcript(args):
     if ":" not in ident:
         sys.exit("session id must be source-tagged, e.g. cursor:<id> (see `list`)")
     source, sid = ident.split(":", 1)
+    if source in {"cursor", "cc"} and (not sid or sid in {".", ".."} or "/" in sid or "\\" in sid):
+        sys.exit("invalid session id")
     handler = {
         "oc": oc_transcript,
         "cursor": cursor_transcript,
@@ -569,8 +571,8 @@ def cmd_transcript(args):
     handler(sid, tools)
 
 
-def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ("status", "list", "transcript"):
+def main(args):
+    if not args or args[0] not in ("status", "list", "transcript"):
         sys.exit(
             "usage: sessions.py status | list [SINCE] [OPTIONS] | "
             "transcript SOURCE:ID [--tools]"
@@ -579,9 +581,9 @@ def main():
         "status": cmd_status,
         "list": cmd_list,
         "transcript": cmd_transcript,
-    }[sys.argv[1]]
-    handler(sys.argv[2:])
+    }[args[0]]
+    handler(args[1:])
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

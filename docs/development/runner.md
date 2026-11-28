@@ -130,8 +130,7 @@ merges those feeds with the assistant snapshot, and the Electron main process ow
 notifications. Assistant drafts use the board's Send/Cancel flow.
 The default worker profile permits local deletion, `git reset` and `git clean`. Workers already
 marked `unrestricted: true` have broader standing approval in 0.21.0, covering local and external
-actions on manual and scheduled runs. Both profiles retain Roosta’s protected paths. Blockers
-still go to the board in the task output. Legacy push flags and per-connection GitHub issue
+actions on manual and scheduled runs. Both profiles retain Roosta’s protected paths. Workers resolve local problems and continue independent steps. A blocker goes to the board when the user needs to act. Legacy push flags and per-connection GitHub issue
 grants are ignored and never turn on Unrestricted. The loader and `roosta doctor` warn about
 enabled `allow_git_push` and `push_on_schedule` fields in `tasks.yaml`. Doctor does not inspect
 per-connection `issue-grants.json` files.
