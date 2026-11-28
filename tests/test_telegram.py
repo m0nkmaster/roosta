@@ -179,10 +179,23 @@ def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch
                and d["link_preview_options"] == {"is_disabled": True} for d in sent)
     assert [d["text"] for d in sent] == [
         tg.NEW_CHAT, f"<b>draft</b>\n\nReview the pending action in Roosta. Open /assistant?item={item} on your Roosta server.",
-        f"Review the pending action in Roosta. Open /assistant?item={item} on your Roosta server.", tg.NEW_CHAT]
+        f"Review the pending action in Roosta. Open /assistant?item={item} on your Roosta server. "
+        "Send your message again after you cancel the action or the approved action finishes.", tg.NEW_CHAT]
     current = tg.State.load(tmp_path / tg.STATE)
     assert current.item != item
     assert {row["id"] for row in chat_list(history.read_all(), {})} == {item, current.item}
+
+
+def test_follow_up_during_approved_send(server, monkeypatch):
+    router, _ = server
+    item = "chat:123456789abc"
+    router._sending[object()] = item
+    start = Mock()
+    monkeypatch.setattr(router, "start_turn", start)
+    result = asyncio.run(tg.reply(router, item, "follow-up"))
+    assert result == (f"The approved action is still running. Send your message again when it finishes. "
+                      f"Open /assistant?item={item} on your Roosta server.")
+    start.assert_not_called()
 
 
 def test_rate_limit_retries_only_rejected_chunk(tmp_path, binding, monkeypatch):
@@ -363,6 +376,23 @@ def test_stale_offset_accepts_new_telegram_sequence(tmp_path, binding, monkeypat
     asyncio.run(tg.poll(tmp_path, state, None, None, api))
     assert [c.args[1]["offset"] for c in api.await_args_list] == [0, 4]
     process.assert_awaited_once()
+
+
+def test_slow_first_update_does_not_refresh_batch_checkpoint(tmp_path, binding, monkeypatch):
+    state, _ = binding
+    clock = Mock()
+    clock.time.return_value = 1_000_000
+    monkeypatch.setattr(tg, "time", clock)
+    checkpoints = []
+    async def process(update, claimed, *args):
+        checkpoints.append((claimed.offset, claimed.claimed_at))
+        if update["update_id"] == 100:
+            clock.time.return_value += 8 * 86400
+    monkeypatch.setattr(tg, "process", process)
+    api = AsyncMock(side_effect=[[incoming(100), incoming(101)], [incoming(3)], tg.BotError(401)])
+    asyncio.run(tg.poll(tmp_path, state, None, None, api))
+    assert [c.args[1]["offset"] for c in api.await_args_list] == [0, 0, 4]
+    assert checkpoints == [(101, 1_000_000), (102, 1_000_000), (4, clock.time.return_value)]
 
 
 def test_missing_checkpoint_fields_fail_closed(tmp_path, binding):

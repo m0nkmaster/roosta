@@ -159,7 +159,9 @@ async def reply(router, item, message):
     location = f"Open /assistant?item={item} on your Roosta server."
     approval = "Review the pending action in Roosta. " + location
     if router.approval_in_progress(item):
-        return approval
+        if item in router.pending_approvals():
+            return approval + " Send your message again after you cancel the action or the approved action finishes."
+        return "The approved action is still running. Send your message again when it finishes. " + location
     if item in router.active_items():
         return "This conversation is busy. Send your message again when the reply finishes. " + location
     handle = router.start_turn(item, {**GENERAL_CHAT_ITEM, "id": item}, message)
@@ -228,12 +230,13 @@ async def poll(workspace, state, router, history, api):
             # Telegram expires updates after 24h and may randomise IDs after a week idle.
             offset = state.offset if time.time() - state.claimed_at < 2 * 86400 else 0
             updates = await api("getUpdates", {"timeout": 6, "offset": offset, "allowed_updates": ["message"]})
+            received_at = int(time.time())
             for update in updates:
                 uid = update["update_id"]
                 if type(uid) is not int or uid < offset:
                     continue
                 offset = uid + 1
-                claimed = State(state.user, state.since, offset, int(time.time()), state.item)
+                claimed = State(state.user, state.since, offset, received_at, state.item)
                 paths.write_json(skills.local(workspace, STATE), asdict(claimed))
                 state = claimed
                 await process(update, state, workspace, router, history, api)
