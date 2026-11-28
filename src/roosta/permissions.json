@@ -1,0 +1,31 @@
+{
+  "allow": [
+    "Read(**)",
+    "Write(**)"
+  ],
+  "deny": [
+    "Read(.env*)",
+    "Read(**/.env*)",
+    "Read(**/*.key)",
+    "Read(**/*.pem)",
+    "Write(.env*)",
+    "Write(**/.env*)",
+    "Write(**/*.key)",
+    "Write(**/*.pem)",
+    "Shell(git:push*)",
+    "Shell(gh:pr create*)",
+    "Shell(gh:issue create*)",
+    "Shell(gh:workflow run*)",
+    "Shell(gh:release create*)",
+    "Mcp(*:*create*)",
+    "Mcp(*:*update*)",
+    "Mcp(*:*delete*)",
+    "Mcp(*:*move*)",
+    "Mcp(*:*duplicate*)",
+    "Mcp(*:*send*)",
+    "Mcp(*:*post*)",
+    "Mcp(*:*comment*)",
+    "Mcp(*:*trigger*)",
+    "Mcp(*:*deploy*)"
+  ]
+}

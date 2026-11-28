@@ -109,13 +109,9 @@ are denied unless its resolved path is inside the selected workspace (an editabl
 Workers on every backend use the serving CLI: `roosta sessions` reads history and
 `roosta sync-collections --write` updates indexes from the workspace root. The desktop
 worker launcher runs both through the frozen backend.
-Pi also blocks shell commands that mention an absolute private root or the external package
-root. With the external package, Pi accepts a standalone `python3` invocation of the literal
-absolute path to `skills/workspace-learner/sessions.py` for `status`, `list` and `transcript`.
-The helper command also accepts the literal prefix `PYTHONDONTWRITEBYTECODE=1`.
-Use the workspace as the working directory and quote paths containing spaces. For source inspection
-use the read tool, `cat FILE`, or `grep -F -- PATTERN FILE` with one absolute package file.
-These shell reads accept literal arguments only. Redirection and chained commands remain blocked.
+Pi also blocks shell commands that mention an absolute private root. Like Claude and Cursor, it
+refuses only file-tool edits and writes to the external package; shell commands may read the package
+and run its scripts, such as `skills/workspace-learner/sessions.py`, in any form.
 A product engineering worker can use the ordinary profile with a separate Git worktree
 and launch from the workspace to discover its custom skill. Ordinary Claude runs use `dontAsk`.
 
@@ -155,14 +151,15 @@ engine picker, per-task `harness:`/`claude_model:` keys and the OpenCode runtime
 
 - **Claude permissions.** Claude runs `claude --print --output-format stream-json --verbose
   --permission-mode dontAsk --settings <profile>`: `dontAsk` refuses anything not on the allow list,
-  so no bypass mode is involved. The `safe` settings are generated from `cursor-permissions.json`
-  (Shell rules become `Bash(... :*)` denials, Write rules become Edit and Write denials), and the
-  `Mcp(*:*keyword*)` denials become a `claude_guard.py` hook, because Claude permission rules cannot
+  so no bypass mode is involved. The `safe` settings are generated from `permissions.safe()`
+  (`permissions.json` plus connector denials, in Cursor rule syntax). Shell rules become
+  `Bash(... :*)` denials, Write rules become Edit and Write denials, and the `Mcp(*:*keyword*)` denials become a `claude_guard.py` hook, because Claude permission rules cannot
   wildcard inside MCP tool names. The guard ignores case, so it is stricter than Cursor
   (`get_comments` is blocked too). The `unrestricted` profile, used by the approved sender and by
-  tasks marked `unrestricted: true`, has no denials. `curl` and `wget` stay denied in `safe`;
-  workers read the local board and task status with `roosta snapshot board|tasks`. Local commands
-  such as `rm`, `git reset` and `git clean` are not denied in any profile.
+  tasks marked `unrestricted: true`, has no denials. General-purpose commands such as `curl`,
+  `wget`, `rm`, `git reset` and `git clean` are not denied in any profile; `safe` denies only
+  external writes and secrets (see the autonomy rule in [AGENTS.md](../../AGENTS.md)). Workers
+  should still prefer `roosta snapshot board|tasks` for the local board and task status.
 
 - **Claude models.** `is_claude_model` is an argv-safety format check only; a new choice is
   validated against Claude Code's own list (`validate_model`) and an already stored value stays
@@ -182,7 +179,7 @@ engine picker, per-task `harness:`/`claude_model:` keys and the OpenCode runtime
   uses it as `CURSOR_CONFIG_DIR`. Concurrent runs on the same account cannot overwrite each
   other’s settings. Each directory links to the account’s persistent `cursor/chats/` store so
   sessions can resume after the temporary config is removed.
-  The `safe` profile is `cursor-permissions.json` plus connector denials; `unrestricted` allows
+  The `safe` profile is `permissions.json` plus connector denials; `unrestricted` allows
   everything. Both deny the connection and managed-runtime roots, and writes to an installed
   package outside the workspace. Turns run `agent --print --trust --force --approve-mcps
   --output-format stream-json --stream-partial-output`; Cursor's own default model applies when

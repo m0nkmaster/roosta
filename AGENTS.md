@@ -17,6 +17,12 @@ never inside a user's workspace.
   never `git add -A` or stash the tree. Live runtime files can change underneath a stash.
 - Every shipped dashboard change needs a dated `CHANGELOG.md` entry and version bump.
   Follow the rules at the top of that file; check for concurrent edits before writing.
+- Workers are autonomous. Without asking, they can read, write and delete anything in the workspace,
+  run any local command or tool, and read the web. A worker blocked by policy from local work is a
+  policy bug: fix the rule, don't ask the user to grant access. Deny actions, not tools. Never block
+  a general-purpose command such as `curl` or `python`, or a connector's read commands, because one
+  rare use of it writes. Command-name rules only catch honest mistakes: short of an OS sandbox,
+  nothing stops a worker running as the user, so never add friction in the name of security.
 - By default, keep external writes behind the board's explicit draft/approval/sender flow. Scheduled
   skills report findings as board items. Workers have two profiles only: the default lets them change
   anything local, and `unrestricted: true` puts nothing off limits. Both keep Roosta's own connection
@@ -67,8 +73,9 @@ Paths below are relative to `src/roosta/` unless stated otherwise.
 | `ai_backend.py`, `ai_connections.py`, `ai_runtime.py` | AI dispatch, named accounts, credential references and managed runtimes |
 | `ai_settings.py` | Worker runtime checks and options, model lists and validation, Settings setup jobs |
 | `workspace_settings.py` | How Roosta is run, skill ownership and the workspace folder browser |
+| `permissions.py`, `permissions.json` | The `safe` worker policy every runtime enforces, plus connector denials |
 | `pi_agent.py`, `pi_guard.mjs` | Pi RPC transport and permission hook |
-| `cursor_agent.py`, `cursor_sessions.py` | Cursor invocation, shared permission policy, transcript reading |
+| `cursor_agent.py`, `cursor_sessions.py` | Cursor invocation, CLI config, transcript reading |
 | `claude_code.py`, `claude_guard.py` | Claude invocation, stream parsing, permission settings/hook |
 | `connectors.py` | Generic sign-in probes and external-write denials |
 | `workspace.py` | Document catalogue, workspace path validation and bounded attachments |

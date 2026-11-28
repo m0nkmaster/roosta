@@ -112,12 +112,6 @@ def shell_denials(path: Path) -> list[str]:
     return sorted({rule for c in load_connectors(path) for rule in c.deny})
 
 
-def cursor_shell_rule(prefix: str) -> str:
-    """`msteams teams_send_message` -> Cursor `Shell(msteams:teams_send_message*)`."""
-    command, _, rest = prefix.partition(" ")
-    return f"Shell({command}:{rest}*)" if rest else f"Shell({command})"
-
-
 def _lookup(payload, dotted: str):
     value = payload
     for part in dotted.split("."):

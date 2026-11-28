@@ -1262,7 +1262,7 @@ async def api_chats_restore(body: dict):
     return JSONResponse({"restored": True})
 
 
-@app.post("/api/board/chat/{run_id}/approve")
+@app.post("/api/board/chat/{run_id}/approve", dependencies=[Depends(local_ai_settings)])
 async def api_board_approve(run_id: str, body: dict):
     if chat_router is None and not await ensure_chat_router():
         return chat_unavailable()

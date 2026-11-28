@@ -59,8 +59,11 @@ def test_write_config_scrubs_leaked_login_state(tmp_path):
     assert json.loads((directory / "mcp.json").read_text()) == {"mcpServers": {"x": {}}}
 
 
-def test_cursor_permission_profile_allows_local_writes_but_denies_external_actions():
-    permissions = json.loads(camod.SAFE_CONFIG_TEMPLATE.read_text())["permissions"]
+def test_safe_policy_allows_local_writes_but_denies_external_actions():
+    from roosta import permissions as policies
+
+    permissions = json.loads(policies.POLICY_FILE.read_text())
+    assert set(permissions) == {"allow", "deny"}
     assert "Write(**)" in permissions["allow"]
     assert "Read(**/.env*)" in permissions["deny"]
     assert "Shell(gh:pr create*)" in permissions["deny"]
@@ -71,13 +74,16 @@ def test_cursor_permission_profile_allows_local_writes_but_denies_external_actio
 
 def test_connector_write_commands_join_every_policy(tmp_path, monkeypatch):
     """A chat drafting a send could otherwise run the CLI directly and skip the approval card."""
-    from roosta import claude_code, paths
+    from roosta import claude_code, paths, permissions as policies
 
     connectors_file = tmp_path / "connectors.yaml"
     connectors_file.write_text(
         "connectors:\n  - id: teams\n    deny:\n      - msteams teams_send_message\n      - [chat, post]\n")
     monkeypatch.setattr(paths, "CONNECTORS_FILE", connectors_file)
-    merged = camod.merged_permissions({"deny": ["Shell(rm)"]})
+    policy_file = tmp_path / "permissions.json"
+    policy_file.write_text(json.dumps({"allow": ["Read(**)"], "deny": ["Shell(rm)", "Shell(chat:post*)"]}))
+    monkeypatch.setattr(policies, "POLICY_FILE", policy_file)
+    merged = policies.safe()
     assert merged["deny"] == ["Shell(rm)", "Shell(chat:post*)", "Shell(msteams:teams_send_message*)"]
 
     settings = json.loads(claude_code.claude_settings("safe", tmp_path / "claude").read_text())
