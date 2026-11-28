@@ -286,6 +286,8 @@ async def process(message, state, workspace, router, history, api):
         answer = f"Open /assistant?item={state.item} on your Roosta server." if state.item else "No current Telegram chat."
     elif ((new or not state.item or not router.sessions.has_item(state.item))
           and (setup := await asyncio.to_thread(ai_setup_item))):
+        if new:
+            state.finish(skills.local(workspace, STATE))
         answer = f"{setup['title']} in Settings → AI connections and resend your message."
     elif new:
         state.open_new(history, skills.local(workspace, STATE))

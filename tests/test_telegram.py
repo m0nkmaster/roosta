@@ -442,6 +442,26 @@ def test_new_chat_requires_ready_account_before_binding(tmp_path, server, monkey
     assert api.await_args.args[1]["text"] == f"{action} in Settings → AI connections and resend your message."
 
 
+def test_rejected_new_keeps_existing_chat_after_failed_notice(tmp_path, server, monkeypatch):
+    router, history = server
+    item = "chat:123456789abc"
+    state = tg.State(42, 1, item=item)
+    history.append(item, "user", "earlier message")
+    original = history.read_all()
+    monkeypatch.setattr(tg, "ai_setup_item", lambda: {"title": "Connect your AI"})
+    api = AsyncMock(side_effect=[[incoming_command(9, "/new")], tg.BotError(401)])
+    asyncio.run(tg.poll(tmp_path, state, router, history, api))
+    method, payload = api.await_args.args
+    assert method == "sendMessage" and "resend your message" in payload["text"]
+
+    path = tmp_path / tg.STATE
+    saved = tg.State.load(path)
+    saved.recover(history, path)
+    restored = tg.State.load(path)
+    assert restored.item == item and restored.offset == 10 and restored.pending is None
+    assert history.read_all() == original
+
+
 @pytest.mark.parametrize("missing", [False, True], ids=["disconnected", "missing"])
 def test_existing_chat_saves_update_on_account_error(tmp_path, server, monkeypatch, missing):
     router, history = server
