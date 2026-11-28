@@ -7,17 +7,16 @@ Use the independent cursors and gap rules in `checkpoints.md`. Never infer that 
 The bundled helper reads genuine interactive sessions from OpenCode, Cursor, Claude Code and the Assistant's `.roosta/state/assistant/chat-history.json`, while excluding subagents, scheduled Roosta runs (matched by `BG_PHRASES` in `sessions.py`) and trivial sessions:
 
 ```bash
-# Replace the example script path with the absolute path beside this skill’s SKILL.md.
 # Run from the workspace.
-python3 "/absolute/path/to/sessions.py" status
-python3 "/absolute/path/to/sessions.py" list [SINCE] --source SOURCE --before TIME --json
-python3 "/absolute/path/to/sessions.py" transcript SOURCE:ID
-python3 "/absolute/path/to/sessions.py" transcript SOURCE:ID --tools
+roosta sessions status
+roosta sessions list [SINCE] --source SOURCE --before EPOCH_MS --json
+roosta sessions transcript SOURCE:ID
+roosta sessions transcript SOURCE:ID --tools
 ```
 
 In JSON listings, pass the row’s `transcript_id` verbatim as one quoted argument to `transcript`. For example, an Assistant row with `id` of `chat:abc` has `transcript_id` of `assistant:chat:abc`. Add `--tools` when a session suggests a query, path or tool failure.
 
-The Assistant history has no per-message timestamps, so the helper treats every conversation as updated when the file's modification time crosses its checkpoint. Read each returned conversation completely and deduplicate already handled facts.
+Assistant history uses each conversation’s latest message timestamp, falling back to the history file’s modification time for undated conversations. Read each returned conversation completely and deduplicate already handled facts.
 
 **Inline Assistant captures:** when the `actor` skill already promoted a correction in a board chat, it wrote the canonical doc and appended a line to `notes/assistant-captures.jsonl`. Treat matching facts from that conversation as **Already handled**.
 

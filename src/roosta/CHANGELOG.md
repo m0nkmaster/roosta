@@ -2,6 +2,14 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.23.3 - 2026-11-28
+
+- The Open draft button on engineer cards now opens the linked workspace feedback draft.
+
+## 0.23.2 - 2026-11-28
+
+- The gardener can update collection indexes and the learner and engineer can read conversation history through the installed Roosta command, including in the Mac app. Workers continue independent work when one step fails and raise blockers that need your action.
+
 ## 0.23.1 - 2026-11-27
 
 - Worker runs on your own Claude Code sign-in show their transcript again when you open them in AI Activity, and Cursor worker runs in another folder find theirs.

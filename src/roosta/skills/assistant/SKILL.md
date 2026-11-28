@@ -49,6 +49,8 @@ Same project, person or system is not the same topic: merge only one reason for 
 
 ## Judge
 
+Before raising a worker blocker, check its latest output for completed work, remaining gaps and any recovery. Name the affected operation and the action the user needs to take.
+
 Bring what genuinely needs the user now, to act on or to know. Rank by judgement: someone blocked on them, a hard deadline or promise, something they were watching that changed, a commitment rotting in silence, then recency and impact.
 
 **No fixed size.** Show everything they need and nothing else. A busy day can mean a longer board; a quiet day can be empty. Noise is the failure, not the count.
