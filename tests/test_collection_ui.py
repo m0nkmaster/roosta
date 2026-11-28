@@ -19,7 +19,8 @@ def fixture_page(directory, name):
     client = pulse.entity_id(CLIENT)
     snapshot = pulse.build_pulse(root, [], {}, 0, 0, {})
     briefs = {s["name"]: pulse.project_brief(root, s["name"]) for s in snapshot["workspace"]["project_signals"]}
-    verified = pulse.review_project(root, client, "confirm", reviewer="human:owner")
+    verified = pulse.review_project(root, client, "confirm", reviewer="human:owner",
+                                    revision=briefs[client]["revision"])
     data = {"catalogue": catalogue, "pulse": snapshot, "briefs": briefs, "verified": verified,
             "after": pulse.build_pulse(root, [], {}, 0, 0, {}), "client": client,
             "path": CLIENT, "project": PROJECT, "other": OTHER}
@@ -38,7 +39,8 @@ window.fetch = async (url, options) => {
     const id=url.split('/').pop(); value=confirmed && id===sample.client ? sample.verified : sample.briefs[id];
   }
   else if (url === '/api/projects/'+sample.client+'/review' && options.method==='POST'
-           && JSON.parse(options.body).action==='confirm') { confirmed=true;value=sample.verified; }
+           && JSON.parse(options.body).action==='confirm'
+           && JSON.parse(options.body).revision===sample.briefs[sample.client].revision) { confirmed=true;value=sample.verified; }
   else throw Error('Unexpected fixture request '+url);
   return {ok:true,json:async()=>value};
 };

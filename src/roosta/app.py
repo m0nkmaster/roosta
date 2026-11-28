@@ -1481,7 +1481,7 @@ async def api_project_review(slug: str, body: dict):
         brief = await asyncio.to_thread(
             review_project, paths.WORKSPACE, slug,
             str(body.get("action", "")), str(body.get("status", "")),
-            reviewer=profile.load().reviewer,
+            reviewer=profile.load().reviewer, revision=str(body.get("revision", "")),
         )
     except document_editor.EditError as exc:
         return JSONResponse({"error": str(exc)}, status_code=exc.status)

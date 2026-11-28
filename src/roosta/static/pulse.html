@@ -1124,11 +1124,11 @@
                 : '<div class="review-head"><span>Decide</span></div>';
             const reason = reviewReason(node);
             const statuses = ['active', 'paused', 'blocked', 'completed'].map(value =>
-                `<button type="button" class="btn btn-sm ${value === status ? 'current' : ''}" data-review-action="status" data-status="${value}" ${value === status || reviewBusy ? 'disabled' : ''}>${value[0].toUpperCase() + value.slice(1)}</button>`
+                `<button type="button" class="btn btn-sm ${value === status ? 'current' : ''}" data-review-action="status" data-status="${value}" ${value === status || reviewBusy || !briefs.has(node.name) ? 'disabled' : ''}>${value[0].toUpperCase() + value.slice(1)}</button>`
             ).join('');
             return `<div class="review-box ${inReview ? 'reviewing' : ''}">${head}
                 ${reason ? `<div class="review-reason">${esc(reason)}</div>` : ''}
-                <div class="review-buttons"><button type="button" class="btn btn-sm btn-success" data-review-action="confirm" ${reviewBusy ? 'disabled' : ''} title="Records your verification today and moves stale_after (c)">I've read it, it's right</button></div>
+                <div class="review-buttons"><button type="button" class="btn btn-sm btn-success" data-review-action="confirm" ${reviewBusy || !briefs.has(node.name) ? 'disabled' : ''} title="Records your verification today and moves stale_after (c)">I've read it, it's right</button></div>
                 <div class="review-buttons" role="group" aria-label="Set status">${statuses}</div>
                 ${reviewErrors.has(node.name) ? `<div class="review-error">${esc(reviewErrors.get(node.name))}</div>` : ''}
                 <div class="detail-hint">Writes only the page frontmatter. Read the current state before confirming.</div>
@@ -1277,7 +1277,9 @@
         }
 
         async function applyReview(action, status) {
-            if (!selectedName || reviewBusy) return;
+            // A decision applies only to the brief on screen; none is loaded while it reloads.
+            const revision = briefs.get(selectedName)?.revision;
+            if (!selectedName || reviewBusy || !revision) return;
             const name = selectedName;
             // Credit only the review this decision was made in; Start again makes a new one.
             const session = review;
@@ -1294,9 +1296,14 @@
                 const res = await fetch(`/api/projects/${encodeURIComponent(name)}/review`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ action, status }),
+                    body: JSON.stringify({ action, status, revision }),
                 });
                 const data = await res.json();
+                if (res.status === 409) {
+                    // The page changed since it was shown: show the current version before another decision.
+                    briefs.delete(name);
+                    loadBrief(name, true);
+                }
                 if (!res.ok) throw new Error(data.error || res.statusText);
                 briefs.set(name, data);
                 reviewBusy = '';

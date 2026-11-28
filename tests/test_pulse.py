@@ -338,24 +338,33 @@ def test_project_brief_rejects_bad_slugs(tmp_path, slug):
         project_brief(tmp_path, slug)
 
 
+def _shown(root, slug="demo"):
+    return project_brief(root, slug, NOW)["revision"]
+
+
+def _review(root, slug, *args, **kwargs):
+    # Decide on the version a fresh brief shows, as the Pulse page does.
+    return review_project(root, slug, *args, revision=_shown(root, slug), **kwargs)
+
+
 def test_review_status_change_only_touches_frontmatter(tmp_path):
     body = "\n# Demo\n\nstatus: active is body text, not a key\n"
     readme = _readme(tmp_path, "demo", f"---\ntitle: Demo\nstatus: active\nlast_updated: 2026-01-01\nstale_after: 2026-02-01\n---\n{body}")
-    brief = review_project(tmp_path, "demo", "status", "completed", now=NOW)
+    brief = _review(tmp_path, "demo", "status", "completed", now=NOW)
     text = readme.read_text()
     assert brief["status"] == "completed"
     assert "status: completed" in text and f"last_updated: {TODAY}" in text
     assert "stale_after" not in text.split("---")[1]
     assert text.endswith(body)
     with pytest.raises(ValueError):
-        review_project(tmp_path, "demo", "status", "deleted", now=NOW)
+        _review(tmp_path, "demo", "status", "deleted", now=NOW)
 
 
 def test_review_confirm_adds_newest_human_entry_once(tmp_path):
     readme = _readme(tmp_path, "demo", "---\ntitle: Demo\nstatus: paused\nverified:\n"
                      "  - { by: workspace-gardener/claude-opus-5-5, at: 2026-01-01 }\nowner: Sam\n---\n\n# Demo\n")
-    review_project(tmp_path, "demo", "confirm", now=NOW, reviewer="human:sam-example")
-    brief = review_project(tmp_path, "demo", "confirm", now=NOW, reviewer="human:sam-example")
+    _review(tmp_path, "demo", "confirm", now=NOW, reviewer="human:sam-example")
+    brief = _review(tmp_path, "demo", "confirm", now=NOW, reviewer="human:sam-example")
     prov = brief["provenance"]
     assert [entry["by"] for entry in prov["verified"]] == ["human:sam-example", "workspace-gardener/claude-opus-5-5"]
     assert prov["stale_after"] == (NOW + timedelta(days=90)).date().isoformat()
@@ -365,33 +374,33 @@ def test_review_confirm_adds_newest_human_entry_once(tmp_path):
 
 def test_review_confirm_creates_block_and_reviews_plain_markdown(tmp_path):
     readme = _readme(tmp_path, "demo", "---\ntitle: Demo\nstatus: active\n---\n")
-    review_project(tmp_path, "demo", "confirm", now=NOW)
+    _review(tmp_path, "demo", "confirm", now=NOW)
     text = readme.read_text()
     assert f"verified:\n  - {{ by: human:user, at: {TODAY} }}" in text
     assert f"stale_after: {(NOW + timedelta(days=30)).date().isoformat()}" in text
     _readme(tmp_path, "bare", "# No frontmatter\n")
-    assert review_project(tmp_path, "bare", "confirm", now=NOW)["provenance"]["state"] == "human"
+    assert _review(tmp_path, "bare", "confirm", now=NOW)["provenance"]["state"] == "human"
     with pytest.raises(ValueError):
-        review_project(tmp_path, "demo", "delete", now=NOW)
+        _review(tmp_path, "demo", "delete", now=NOW)
 
 
 def test_review_saves_like_the_document_editor(tmp_path, monkeypatch):
     readme = _readme(tmp_path, "demo", "---\ntitle: Demo\nstatus: active\n---\n")
     readme.chmod(0o640)
-    review_project(tmp_path, "demo", "confirm", now=NOW)
+    _review(tmp_path, "demo", "confirm", now=NOW)
     before = readme.read_text()
     assert "verified:" in before and readme.stat().st_mode & 0o777 == 0o640
     # A hard-linked or read-only page is refused untouched, never replaced behind the other name.
     twin = tmp_path / "twin.md"
     os.link(readme, twin)
     with pytest.raises(EditError) as refused:
-        review_project(tmp_path, "demo", "status", "paused", now=NOW)
+        _review(tmp_path, "demo", "status", "paused", now=NOW)
     assert refused.value.status == 403 and readme.read_text() == twin.read_text() == before
     twin.unlink()
     readme.chmod(0o440)
     monkeypatch.setattr(app.paths, "WORKSPACE", tmp_path)
     monkeypatch.setattr(app.profile, "load", lambda: type("Profile", (), {"reviewer": "human:owner"})())
-    response = asyncio.run(app.api_project_review("demo", {"action": "status", "status": "paused"}))
+    response = asyncio.run(app.api_project_review("demo", {"action": "status", "status": "paused", "revision": _shown(tmp_path)}))
     assert response.status_code == 403 and "write permissions" in json.loads(response.body)["error"]
     assert readme.read_text() == before
 
@@ -408,10 +417,26 @@ def test_review_never_overwrites_a_page_changed_mid_review(tmp_path, monkeypatch
 
     monkeypatch.setattr(pulse, "edit_document", edited_elsewhere)
     monkeypatch.setattr(app.paths, "WORKSPACE", tmp_path)
-    response = asyncio.run(app.api_project_review("demo", {"action": "status", "status": "paused"}))
+    response = asyncio.run(app.api_project_review("demo", {"action": "status", "status": "paused", "revision": _shown(tmp_path)}))
     assert response.status_code == 409
     assert "Reload it and decide again." in json.loads(response.body)["error"]
     assert readme.read_text() == "---\ntitle: Demo\nstatus: blocked\n---\n"
+
+
+def test_review_refuses_a_version_the_person_did_not_read(tmp_path, monkeypatch):
+    readme = _readme(tmp_path, "demo", "---\ntitle: Demo\nstatus: active\n---\n")
+    shown = _shown(tmp_path)
+    changed = "---\ntitle: Demo\nstatus: active\nowner: Sam\n---\n\nNew facts.\n"
+    readme.write_text(changed)
+    monkeypatch.setattr(app.paths, "WORKSPACE", tmp_path)
+    for body in ({"action": "confirm", "revision": shown}, {"action": "confirm"}):
+        response = asyncio.run(app.api_project_review("demo", body))
+        assert response.status_code == 409 and "Reload it" in json.loads(response.body)["error"]
+        assert readme.read_text() == changed
+    # A no-op status decision is checked too, before it can report success.
+    with pytest.raises(EditError):
+        review_project(tmp_path, "demo", "status", "active", now=NOW, revision=shown)
+    assert _review(tmp_path, "demo", "confirm", now=NOW)["revision"] == _shown(tmp_path) != shown
 
 
 def test_review_hands_the_configured_root_to_the_document_editor(tmp_path, monkeypatch):
@@ -427,7 +452,7 @@ def test_review_hands_the_configured_root_to_the_document_editor(tmp_path, monke
         return {"saved": True} if save else {"content": "---\ntitle: Demo\nstatus: active\n---\n", "revision": revision}
 
     monkeypatch.setattr(pulse, "edit_document", recording)
-    review_project(link, "demo", "status", "paused", now=NOW)
+    _review(link, "demo", "status", "paused", now=NOW)
     page = "projects/demo/README.md"
     assert [call[:3] for call in calls] == [(link, page), (link, page, revision)]
 
@@ -443,7 +468,7 @@ def test_review_names_retained_file_when_recovery_is_interrupted(tmp_path, monke
 
     monkeypatch.setattr(document_editor, "exchange", racing_exchange)
     monkeypatch.setattr(app.paths, "WORKSPACE", tmp_path)
-    response = asyncio.run(app.api_project_review("demo", {"action": "status", "status": "paused"}))
+    response = asyncio.run(app.api_project_review("demo", {"action": "status", "status": "paused", "revision": _shown(tmp_path)}))
     assert response.status_code == 409
     retained, = readme.parent.glob(".roosta-edit-*")
     assert str(retained.relative_to(tmp_path)) in json.loads(response.body)["error"]
@@ -510,14 +535,15 @@ def _review_harness(scenario):
         globalThis.location = { href: 'http://localhost/pulse' };
         globalThis.history = { replaceState() {} };
         let selectedName = null;
-        const FULL = false, briefs = new Map();
+        const FULL = false, briefs = new Map([['alpha', { revision: 'r-alpha' }], ['beta', { revision: 'r-beta' }]]);
         const nodes = [{ name: 'alpha', title: 'Alpha' }, { name: 'beta', title: 'Beta' }];
-        const reviewQueue = () => ['alpha', 'beta'], loadBrief = () => {}, refresh = async () => {};
+        const reviewQueue = () => ['alpha', 'beta'], loads = [], loadBrief = (...args) => loads.push(args), refresh = async () => {};
         const detailSummary = () => 'SUMMARY', detailForNode = node => `NODE ${node.name} ${reviewBox(node)}`;
         let answer;
-        globalThis.fetch = () => new Promise(resolve => { answer = ok => resolve(ok
-            ? { ok: true, json: async () => ({}) }
-            : { ok: false, statusText: 'Conflict', json: async () => ({ error: 'inspect projects/beta/.roosta-edit-1' }) }); });
+        const sent = [];
+        globalThis.fetch = (url, options) => new Promise(resolve => { sent.push(JSON.parse(options.body)); answer = (ok, status = 500) => resolve(ok
+            ? { ok: true, json: async () => ({ revision: 'r-saved' }) }
+            : { ok: false, status, statusText: 'Conflict', json: async () => ({ error: 'inspect projects/beta/.roosta-edit-1' }) }); });
         (async () => {""" + scenario + """})();
     """)
     return json.loads(subprocess.run([node, "-e", js], capture_output=True, text=True, check=True).stdout)
@@ -544,6 +570,21 @@ def test_save_failing_after_skip_is_reported_with_its_page_not_as_done():
     assert 'data-project="beta"' in after and "inspect projects/beta/.roosta-edit-1" in after
     assert page.startswith("NODE beta") and "Not saved: inspect projects/beta/.roosta-edit-1" in page
     assert review is None
+
+
+def test_changed_page_reloads_its_brief_before_another_decision():
+    sent, loads, page, retried = _review_harness("""
+            selectProject('alpha');
+            const saving = applyReview('confirm', '');
+            answer(false, 409);
+            await saving;
+            const page = panel.innerHTML;
+            await applyReview('confirm', '');        // ignored until the brief reloads
+            process.stdout.write(JSON.stringify([sent, loads, page, sent.length]));
+    """)
+    assert sent == [{"action": "confirm", "status": "", "revision": "r-alpha"}]
+    assert ["alpha", True] in loads and retried == 1
+    assert 'data-review-action="confirm" disabled' in page
 
 
 def test_save_succeeding_after_skip_finishes_the_review_as_done():

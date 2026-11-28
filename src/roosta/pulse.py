@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -196,6 +197,8 @@ def project_brief(root: Path, slug: str, now: datetime | None = None) -> dict:
     paths = [page["path"], *supporting_paths(page, known, entities)]
     return {
         "name": slug, "path": page["path"], "title": page["title"],
+        # The decision carries this back, so it applies only to the version the person read.
+        "revision": hashlib.sha256(content.encode()).hexdigest(),
         "status": page["status"] or "unknown",
         "last_updated": iso_day(metadata(content).get("last_updated")),
         "overview": (markdown_section(content, "Overview").split("\n\n")[0] or page["summary"])[:900],
@@ -228,13 +231,13 @@ _review_lock = Lock()
 
 
 def review_project(root: Path, slug: str, action: str, status: str = "",
-                   now: datetime | None = None, reviewer: str = REVIEWER) -> dict:
+                   now: datetime | None = None, reviewer: str = REVIEWER, *, revision: str) -> dict:
     with _review_lock:
-        return _review_page(root, slug, action, status, now, reviewer)
+        return _review_page(root, slug, action, status, now, reviewer, revision)
 
 
 def _review_page(root: Path, slug: str, action: str, status: str,
-                 now: datetime | None, reviewer: str) -> dict:
+                 now: datetime | None, reviewer: str, revision: str) -> dict:
     """Apply one review decision to a selected page's frontmatter.
 
     `status` changes the lifecycle state (an edit, so `last_updated` moves);
@@ -248,6 +251,8 @@ def _review_page(root: Path, slug: str, action: str, status: str,
     # Read and save through the document editor, so the save applies only to these exact bytes.
     snapshot = edit_document(root, path)
     original = snapshot["content"]
+    if hashlib.sha256(original.encode()).hexdigest() != revision:
+        raise EditError(409, "The page changed since it was shown. Reload it and decide again.")
     newline = "\r\n" if original.startswith("---\r\n") else "\n"
     header = re.match(r"\A---[ \t]*\r?\n(.*?)^---[ \t]*(?=\r?$)", original, re.M | re.S)
     if not header and re.match(r"\A---[ \t]*(?:\r?\n|$)", original):

@@ -83,7 +83,7 @@ def test_fallback_and_empty_index(tmp_path):
     put(tmp_path, "WORKSPACE.md", "# Nothing selected")
     assert pulse.scan_workspace(tmp_path)["project_signals"] == []
     with pytest.raises(FileNotFoundError):
-        pulse.review_project(tmp_path, "launch", "confirm")
+        pulse.review_project(tmp_path, "launch", "confirm", revision="")
 
 
 def test_attention_and_review_use_selected_page_only(tmp_path, monkeypatch):
@@ -106,7 +106,8 @@ def test_attention_and_review_use_selected_page_only(tmp_path, monkeypatch):
     assert pulse.scan_workspace(tmp_path)["project_signals"][0]["last_activity"] == star["last_activity"]
     page = tmp_path / CLIENT
     body = page.read_bytes().partition(b"\n---\n")[2]
-    response = asyncio.run(api.api_project_review(star["name"], {"action": "confirm"}))
+    shown = pulse.project_brief(tmp_path, star["name"])["revision"]
+    response = asyncio.run(api.api_project_review(star["name"], {"action": "confirm", "revision": shown}))
     assert response.status_code == 200
     detail = json.loads(response.body)
     assert detail["path"] == CLIENT and detail["provenance"]["verified"][0]["by"] == "human:owner"
@@ -114,10 +115,11 @@ def test_attention_and_review_use_selected_page_only(tmp_path, monkeypatch):
     fresh = pulse.scan_workspace(tmp_path)["project_signals"][0]
     assert fresh["attention_basis"] == "verified" and fresh["age_days"] == 0.5
     assert not (fresh["stale"] or fresh["expired"] or fresh["verification_due"])
-    assert pulse.review_project(tmp_path, star["name"], "status", "paused")["status"] == "paused"
+    assert pulse.review_project(tmp_path, star["name"], "status", "paused",
+                                revision=detail["revision"])["status"] == "paused"
     page.unlink()
     page.symlink_to(tmp_path / OTHER)
-    assert asyncio.run(api.api_project_review(star["name"], {"action": "confirm"})).status_code == 404
+    assert asyncio.run(api.api_project_review(star["name"], {"action": "confirm", "revision": shown})).status_code == 404
     assert (tmp_path / OTHER).read_text() == "# Partner account"
 
 
@@ -136,12 +138,12 @@ def test_review_preserves_flow_verification_and_exact_body(tmp_path):
     page = put(tmp_path, PROJECT, "")
     body = b"\r\n# Notes\r\nAn older line.\n"
     page.write_bytes(b"---\r\nstatus: active\r\nverified: [{by: process:review, at: 2020-01-02}]\r\n---" + body)
-    result = pulse.review_project(tmp_path, "launch", "confirm")
+    result = pulse.review_project(tmp_path, "launch", "confirm", revision=pulse.project_brief(tmp_path, "launch")["revision"])
     assert [entry["by"] for entry in result["provenance"]["verified"]] == ["human:user", "process:review"]
     assert page.read_bytes().split(b"\r\n---", 1)[1] == body
     page.write_text("---\nverified: [broken\n---\n# Notes")
     with pytest.raises(ValueError):
-        pulse.review_project(tmp_path, "launch", "confirm")
+        pulse.review_project(tmp_path, "launch", "confirm", revision=pulse.project_brief(tmp_path, "launch")["revision"])
     assert page.read_text().startswith("---\nverified: [broken")
 
 

@@ -132,6 +132,8 @@ See [Assistant contracts](assistant.md) and [Office rendering](office.md) for pa
   directory against other editor saves, stage in that directory, and recheck the live directory,
   file identity and bytes. Atomic exchange requires both names to exist and retains the displaced file
   for verification, including its extended attributes and ACL against the staged copy's source.
+  Only `document_editor.KERNEL_MANAGED` attributes may differ after the copy; any other mismatch
+  refuses the save. Metadata snapshots stop at `MAX_METADATA_BYTES` cumulative, before allocating.
   A racing change rolls back. If another writer also interrupts rollback, the error
   identifies the retained file for recovery. The lock is advisory for external writers.
   Drafts live in the page until Save or confirmed discard. Copy draft includes frontmatter.
@@ -172,8 +174,9 @@ Pulse counts the same installed and workspace skill names as Workers, once per n
   Review prioritises board attention, drift and verification. Confirmation records
   the profile reviewer and renews the verification window. Status changes date the update.
   The drawer, `?focus=` and the detail/review API all use the same star id. A review reads and
-  saves through `document_editor.edit_document`, so it applies only to the revision it read and has
-  the same [manual editing](#workspace-and-documents) save guarantees and refusals. A failed save
+  saves through `document_editor.edit_document`, so it applies only to the revision it read. The
+  decision carries the brief's `revision` (a hash of the page text shown); a mismatch gets 409 and
+  Pulse reloads the brief before allowing another decision. Reviews have the same [manual editing](#workspace-and-documents) save guarantees and refusals. A failed save
   stays with its page until retried, even after Skip, and the end-of-review summary lists it as not saved.
   A save still in flight shows as saving, never done. A decision counts only in the review it was made in.
 

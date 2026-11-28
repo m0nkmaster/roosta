@@ -329,6 +329,7 @@ def test_save_keeps_attributes_the_kernel_will_not_copy(tmp_path, monkeypatch, s
             return call(fd, name, *rest)
         return guarded
 
+    monkeypatch.setattr(editor, 'KERNEL_MANAGED', editor.KERNEL_MANAGED | {managed})
     monkeypatch.setattr(editor, 'preserve_permissions', stage)
     monkeypatch.setattr(editor.LIBC, 'fsetxattr', refuse(write))
     monkeypatch.setattr(editor.LIBC, 'fremovexattr', refuse(remove))
@@ -336,6 +337,67 @@ def test_save_keeps_attributes_the_kernel_will_not_copy(tmp_path, monkeypatch, s
     attrs = read_metadata(target)[0]
     assert attrs[b'com.roosta.test'] == b'original' and attrs[managed] == b'kernel'
     assert target.read_bytes() == b'local' and not list(tmp_path.glob('.roosta-edit-*'))
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='macOS xattr copy policy')
+def test_ordinary_attribute_refused_by_an_acl_fails_the_save(tmp_path, monkeypatch):
+    import ctypes
+    import errno
+    target = tmp_path / 'a.md'
+    target.write_bytes(RAW)
+    set_metadata(target, 'xattr', 'original')
+    before = read_metadata(target)
+    rev = editor.edit_document(tmp_path, 'a.md')['revision']
+    preserve, write = editor.preserve_permissions, editor.LIBC.fsetxattr
+
+    def stage(source, fd, info):
+        preserve(source, fd, info)
+        darwin_xattr(fd, b'com.roosta.test')  # The copy dropped an ordinary attribute.
+
+    def denied(fd, name, *rest):
+        if name == b'com.roosta.test':  # As an ACL denying writeextattr would.
+            ctypes.set_errno(errno.EACCES)
+            return -1
+        return write(fd, name, *rest)
+
+    monkeypatch.setattr(editor, 'preserve_permissions', stage)
+    monkeypatch.setattr(editor.LIBC, 'fsetxattr', denied)
+    with pytest.raises(editor.EditError) as caught:
+        editor.edit_document(tmp_path, 'a.md', rev, b'local')
+    assert caught.value.status == 503
+    assert target.read_bytes() == RAW and read_metadata(target) == before
+    assert not list(tmp_path.glob('.roosta-edit-*'))
+
+
+def test_darwin_read_refuses_an_oversized_length_before_allocating(monkeypatch):
+    def unexpected(*args):
+        raise AssertionError('allocated a buffer for an oversized attribute')
+
+    monkeypatch.setattr(editor.ctypes, 'create_string_buffer', unexpected)
+    with pytest.raises(editor.EditError) as caught:
+        editor.darwin_read(lambda buffer, size: 1 << 40, limit=10)
+    assert caught.value.status == 413
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='macOS xattr API')
+def test_save_refuses_oversized_metadata_and_keeps_the_original(tmp_path, monkeypatch):
+    target = tmp_path / 'a.md'
+    target.write_bytes(RAW)
+    set_metadata(target, 'xattr', 'original')
+    rev = editor.edit_document(tmp_path, 'a.md')['revision']
+    read = editor.LIBC.fgetxattr
+
+    def huge(fd, name, buffer, size, *rest):
+        # Reports a resource-fork-sized value: the cumulative limit must refuse it unread.
+        return editor.MAX_METADATA_BYTES if buffer is None and name == b'com.roosta.test' else read(fd, name, buffer, size, *rest)
+
+    monkeypatch.setattr(editor.LIBC, 'fgetxattr', huge)
+    with pytest.raises(editor.EditError) as caught:
+        editor.edit_document(tmp_path, 'a.md', rev, b'local')
+    assert caught.value.status == 413
+    monkeypatch.undo()
+    assert target.read_bytes() == RAW and read_metadata(target)[0][b'com.roosta.test'] == b'original'
+    assert not list(tmp_path.glob('.roosta-edit-*'))
 
 
 @pytest.mark.skipif(sys.platform != 'darwin', reason='macOS xattr copy policy')

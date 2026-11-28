@@ -14,6 +14,10 @@ from roosta.workspace import MAX_DOCUMENT_BYTES, visible_path
 
 
 LIBC = ctypes.CDLL(None, use_errno=True) if os.name == "posix" else None
+# Cumulative extended-attribute bytes (names, values, resource fork) a save will snapshot.
+MAX_METADATA_BYTES = 1 << 20
+# Attributes the kernel assigns and refuses to let this process copy; any other mismatch fails the save.
+KERNEL_MANAGED = frozenset({b"com.apple.provenance", b"com.apple.macl"})
 
 
 class EditError(Exception):
@@ -83,11 +87,18 @@ def preserve_permissions(source, fd, info):
                 os.setxattr(fd, key, value)
 
 
-def darwin_read(call):
+def too_large():
+    return EditError(413, "The document's extended attributes are too large to preserve, so it was "
+                          "not saved. Copy your draft, then retry.")
+
+
+def darwin_read(call, limit=MAX_METADATA_BYTES):
     # Size, then read into one spare byte; retry if the value grew in between (even from empty,
     # where a zero-size read would only report the size).
     while True:
         size = call(None, 0)
+        if size > limit:  # Refuse before allocating a buffer of the reported size.
+            raise too_large()
         if size >= 0:
             buffer = ctypes.create_string_buffer(size + 1)
             got = call(buffer, size + 1)
@@ -107,8 +118,10 @@ def metadata(fd):
                            ("acl_get_fd_np", ctypes.c_void_p), ("acl_to_text", ctypes.c_void_p)):
             getattr(LIBC, name).restype = kind
         names = darwin_read(lambda buf, size: LIBC.flistxattr(fd, buf, ctypes.c_size_t(size), 0))
-        attrs = {key: darwin_read(lambda buf, size: LIBC.fgetxattr(fd, key, buf, ctypes.c_size_t(size), 0, 0))
-                 for key in names.split(b"\0") if key}
+        left, attrs = MAX_METADATA_BYTES - len(names), {}
+        for key in filter(None, names.split(b"\0")):
+            attrs[key] = darwin_read(lambda buf, size: LIBC.fgetxattr(fd, key, buf, ctypes.c_size_t(size), 0, 0), left)
+            left -= len(attrs[key])
         ctypes.set_errno(0)
         acl = LIBC.acl_get_fd_np(fd, 0x100)  # ACL_TYPE_EXTENDED
         if not acl:
@@ -128,7 +141,14 @@ def metadata(fd):
         finally:
             LIBC.acl_free(ctypes.c_void_p(acl))
     if hasattr(os, "listxattr"):  # Linux ACLs are extended attributes.
-        return {key: os.getxattr(fd, key) for key in os.listxattr(fd)}
+        # Linux caps each list and value at 64 KiB, so checking after each read bounds the total.
+        left, attrs = MAX_METADATA_BYTES, {}
+        for key in os.listxattr(fd):
+            attrs[key] = os.getxattr(fd, key)
+            left -= len(key) + len(attrs[key])
+            if left < 0:
+                raise too_large()
+        return attrs
     return None
 
 
@@ -152,6 +172,9 @@ def uncopied(fd, name, value):
     if not LIBC.xattr_preserve_for_intent(name, ctypes.c_uint64(1)):
         return False
     # The kernel refuses writes to attributes it manages, such as com.apple.provenance on a new file.
+    # Any other refusal (an ACL denying writeextattr, say) would silently lose the attribute.
+    if name not in KERNEL_MANAGED:
+        return True
     # Anything this process may write, fcopyfile should have copied.
     failed = (LIBC.fremovexattr(fd, name, 0) if value is None
               else LIBC.fsetxattr(fd, name, value, ctypes.c_size_t(len(value)), 0, 0))
