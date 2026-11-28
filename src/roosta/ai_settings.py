@@ -9,7 +9,8 @@ import ssl
 import urllib.error
 
 from roosta import ai_backend, ai_connections, ai_runtime
-from roosta.cursor_agent import agent_path, parse_cursor_models
+from roosta.ai_runtime import agent_path
+from roosta.cursor_agent import parse_cursor_models
 from roosta.task_config import TaskConfig
 
 log = logging.getLogger(__name__)

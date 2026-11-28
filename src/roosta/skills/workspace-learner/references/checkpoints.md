@@ -32,7 +32,7 @@ the current live or backfill millisecond.
 
 For each local AI source:
 
-1. Run `python3 sessions.py status`. A missing store is unavailable, not an empty
+1. Run `roosta sessions status`. A missing store is unavailable, not an empty
    result.
 2. List from `checkpoint_ms - 1` through `scan_end_ms` for that source. Skip IDs
    already recorded at the checkpoint millisecond.
@@ -43,7 +43,7 @@ For each local AI source:
 Use:
 
 ```bash
-python3 sessions.py list <checkpoint-minus-1> \
+roosta sessions list <checkpoint-minus-1> \
   --source <source> --before <scan-end-plus-1> --json
 ```
 
@@ -72,13 +72,11 @@ For local AI history, fetch 20 conversations newest-first from before the
 source's backfill cursor:
 
 ```bash
-python3 sessions.py list 0 --source <source> \
+roosta sessions list 0 --source <source> \
   --before <cursor-plus-1> --newest-first --limit <batch-plus-boundary-count> --json
 ```
 
-`assistant` is the exception: the helper timestamps every conversation at the file's modification
-time, so each live scan already enumerates the whole store and there is no older history to reach.
-Its backfill is complete by construction - do not spend a rotation on it.
+For Assistant history, use the same timestamp and boundary-ID rules as the live scan.
 
 Skip recorded boundary IDs, read the next 20, then move `cursor_ms` to the oldest
 processed timestamp and retain all processed IDs at that millisecond. Increasing

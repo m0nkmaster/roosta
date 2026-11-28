@@ -98,7 +98,7 @@ def visible(root: Path, path: Path) -> bool:
         rel = path.relative_to(root)
     except ValueError:
         return False
-    return (path.suffix.lower() == ".md" and path.is_file() and not path.is_symlink()
+    return (path.suffix.lower() == ".md" and path.is_file() and path.resolve() == path
             and all(p.lower() not in EXCLUDED and not p.startswith(".") for p in rel.parts))
 
 
@@ -122,7 +122,7 @@ def link_target(index: Path, line: str) -> Path | None:
 
 def collections(root: Path) -> list[Path]:
     ws = root / "WORKSPACE.md"
-    if not ws.is_file():
+    if not visible(root, ws):
         return []
     seen, out = set(), []
     for line in ws.read_text(encoding="utf-8").splitlines():
@@ -196,8 +196,7 @@ def sync(root: Path, index: Path, docs: list[Path], write: bool) -> dict | None:
     return {"index": index.relative_to(root).as_posix(), "added": added, "missing": missing}
 
 
-def main(argv: list[str]) -> int:
-    write, as_json = "--write" in argv, "--json" in argv
+def main(*, write: bool, as_json: bool) -> int:
     root = Path.cwd().resolve()
     docs = markdown_files(root)
     report = [r for i in collections(root) if (r := sync(root, i, docs, write))]
@@ -214,4 +213,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(write="--write" in sys.argv[1:], as_json="--json" in sys.argv[1:]))

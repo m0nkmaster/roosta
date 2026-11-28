@@ -52,11 +52,16 @@ with tempfile.TemporaryDirectory(prefix="roosta-smoke-") as directory:
             obsolete = local_bin / "roosta"
             obsolete.write_text("#!/bin/sh\nexit 42\n")
             obsolete.chmod(0o755)
+            (workspace / "WORKSPACE.md").write_text("- [Collection](collection.md)\n")
+            (workspace / "collection.md").write_text("---\ncollect_path: member.md\n---\n")
+            (workspace / "member.md").write_text("# Member\n")
             claude = local_bin / "claude"
             result = {"type": "result", "result": '<task-output>{"status":"success","summary":"smoke"}</task-output>'}
             claude.write_text(
                 '#!/bin/sh\nset -eu\nif [ "$1" = --version ]; then echo 2.0.0; exit; fi\n'
                 'cat >/dev/null\nroosta snapshot board > "$ROOSTA_WORKSPACE/snapshot.json"\n'
+                'roosta sync-collections --write\n'
+                'roosta sessions status > "$ROOSTA_WORKSPACE/sources.json"\n'
                 f"printf '%s\\n' '{json.dumps(result)}'\n"
             )
             claude.chmod(0o755)
@@ -77,6 +82,8 @@ with tempfile.TemporaryDirectory(prefix="roosta-smoke-") as directory:
                 time.sleep(.25)
             else:
                 raise RuntimeError(f"Worker did not finish: {task['status']}")
+            assert "- [Member](member.md)" in (workspace / "collection.md").read_text()
+            assert "assistant" in json.loads((workspace / "sources.json").read_text())
             assert isinstance(json.loads((workspace / "snapshot.json").read_text())["document"]["items"], list)
         except Exception:
             log.seek(0)

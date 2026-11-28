@@ -2,9 +2,23 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
-## 0.24.0 - 2026-11-28
+## 0.24.1 - 2026-11-28
 
 - Connect a Telegram bot to chat privately with your Roosta workspace. Conversations also appear in Chats, where you can review and approve actions.
+
+## 0.24.0 - 2026-11-28
+
+- Workers can use `curl` and `wget` again, so they can read web pages and Roosta's own board and task status without being blocked. Sending, posting and pushing still wait for your approval.
+- Pi workers can read and run Roosta's bundled scripts with any ordinary shell command, as Claude and Cursor workers already could. Only edits to the installed app stay blocked.
+- Send/Cancel on a draft now accepts only requests from the Roosta dashboard on this computer, not from other websites.
+
+## 0.23.3 - 2026-11-28
+
+- The Open draft button on engineer cards now opens the linked workspace feedback draft.
+
+## 0.23.2 - 2026-11-28
+
+- The gardener can update collection indexes and the learner and engineer can read conversation history through the installed Roosta command, including in the Mac app. Workers continue independent work when one step fails and raise blockers that need your action.
 
 ## 0.23.1 - 2026-11-27
 

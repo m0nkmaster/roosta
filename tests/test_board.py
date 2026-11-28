@@ -59,8 +59,11 @@ def test_write_config_scrubs_leaked_login_state(tmp_path):
     assert json.loads((directory / "mcp.json").read_text()) == {"mcpServers": {"x": {}}}
 
 
-def test_cursor_permission_profile_allows_local_writes_but_denies_external_actions():
-    permissions = json.loads(camod.SAFE_CONFIG_TEMPLATE.read_text())["permissions"]
+def test_safe_policy_allows_local_writes_but_denies_external_actions():
+    from roosta import permissions as policies
+
+    permissions = json.loads(policies.POLICY_FILE.read_text())
+    assert set(permissions) == {"allow", "deny"}
     assert "Write(**)" in permissions["allow"]
     assert "Read(**/.env*)" in permissions["deny"]
     assert "Shell(gh:pr create*)" in permissions["deny"]
@@ -71,13 +74,16 @@ def test_cursor_permission_profile_allows_local_writes_but_denies_external_actio
 
 def test_connector_write_commands_join_every_policy(tmp_path, monkeypatch):
     """A chat drafting a send could otherwise run the CLI directly and skip the approval card."""
-    from roosta import claude_code, paths
+    from roosta import claude_code, paths, permissions as policies
 
     connectors_file = tmp_path / "connectors.yaml"
     connectors_file.write_text(
         "connectors:\n  - id: teams\n    deny:\n      - msteams teams_send_message\n      - [chat, post]\n")
     monkeypatch.setattr(paths, "CONNECTORS_FILE", connectors_file)
-    merged = camod.merged_permissions({"deny": ["Shell(rm)"]})
+    policy_file = tmp_path / "permissions.json"
+    policy_file.write_text(json.dumps({"allow": ["Read(**)"], "deny": ["Shell(rm)", "Shell(chat:post*)"]}))
+    monkeypatch.setattr(policies, "POLICY_FILE", policy_file)
+    merged = policies.safe()
     assert merged["deny"] == ["Shell(rm)", "Shell(chat:post*)", "Shell(msteams:teams_send_message*)"]
 
     settings = json.loads(claude_code.claude_settings("safe", tmp_path / "claude").read_text())
@@ -1385,6 +1391,31 @@ console.log(JSON.stringify([link.pathname, link.searchParams.get('path'), link.s
     assert (text_path, spaced) == ("drafts/notes.txt", "drafts/my notes.md")
     assert (route, requested_path, back) == ("/document", path, "/assistant?item=worker")
     assert (heading, missing, external) == ("Workspace scope", None, "https://example.com/other.md#section")
+
+
+def test_engineer_draft_survives_board_normalisation_and_opens(monkeypatch, tmp_path):
+    path = ".roosta/engineer/upstream/2026-11-27-example.md"
+    draft = tmp_path / path
+    draft.parent.mkdir(parents=True)
+    draft.write_text("# Feedback draft")
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
+    document = {"path": path, "label": "Open draft"}
+    private = [".roosta/state/notes.md", ".roosta/tasks.yaml", ".roosta/engineer/.hidden.md",
+               ".roosta/engineer/private/notes.md", ".roosta/engineer/upstream/../notes.md"]
+    item = {"id": "feedback", "title": "Review feedback",
+            "documents": [document, *({"path": name} for name in private)]}
+    card = board.normalise_board_doc({"items": [item]})["items"][0]
+    assert card["documents"] == [document]
+    response = asyncio.run(appmod.api_workspace_document(card["documents"][0]["path"]))
+    assert response.status_code == 200
+    assert json.loads(response.body)["content"] == "# Feedback draft"
+    state = tmp_path / ".roosta/state/notes.md"
+    state.parent.mkdir()
+    state.write_text("internal")
+    draft.unlink()
+    draft.symlink_to(state)
+    assert asyncio.run(appmod.api_workspace_document(path)).status_code == 400
+    assert chat_items.document_chat_item("doc:" + path, tmp_path) is None
 
 
 def test_workspace_document_skill_fork_containment(monkeypatch, tmp_path):

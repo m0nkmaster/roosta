@@ -2,9 +2,6 @@
 import json
 import subprocess
 import sys
-from pathlib import Path
-
-SCRIPT = Path(__file__).resolve().parents[1] / "src/roosta/skills/workspace-gardener/sync-collections.py"
 
 
 def put(root, path, text):
@@ -15,7 +12,7 @@ def put(root, path, text):
 
 
 def run(root, *args):
-    done = subprocess.run([sys.executable, "-I", str(SCRIPT), *args], cwd=root,
+    done = subprocess.run([sys.executable, "-I", "-m", "roosta.cli", "sync-collections", *args], cwd=root,
                           capture_output=True, text=True, check=True)
     return done.stdout
 
@@ -84,3 +81,14 @@ def test_path_glob_star_stays_in_one_folder(tmp_path):
     put(tmp_path, "projects/mike/reports/README.md", "# Nested\n")
     run(tmp_path, "--write")
     assert "reports" not in (tmp_path / "collections/projects.md").read_text()
+
+
+def test_skips_collection_through_symlinked_parent(tmp_path):
+    root = tmp_path / "workspace"
+    put(root, "WORKSPACE.md", "- [Collection](linked/index.md)\n")
+    put(root, "notes/new.md", "# New\n")
+    outside = put(tmp_path, "outside/index.md", "---\ncollect_path: notes/*.md\n---\n")
+    (root / "linked").symlink_to(outside.parent, target_is_directory=True)
+    original = outside.read_bytes()
+    run(root, "--write")
+    assert outside.read_bytes() == original

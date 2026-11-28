@@ -44,8 +44,7 @@ read once and classified once.
 - Make the smallest change that prevents recurrence or fills the knowledge gap.
 - A failed or partial source scan never advances that source's checkpoint.
 - For a correction to an installed skill, add the workspace-specific rule to
-  `.roosta/skill-extensions/<name>.md`. This is the only exception below.
-- Do not touch editor or tool config (`.obsidian/`, `.cursor/`, `.roosta/`).
+  `.roosta/skill-extensions/<name>.md`. Update other workspace-owned configuration when a verified correction belongs there.
 - Commit only files changed by this pass. Never use `git add -A`.
 - A denied tool call applies to that one call, never to the tool as a whole.
   Carry on writing everything else, and record what was refused.
@@ -76,7 +75,7 @@ read once and classified once.
    ```
 
    Do not hand-convert displayed UTC timestamps.
-8. Commit the state, learning log and files changed by this pass:
+8. When Git is available and the workspace has its own repository, commit the state, learning log and files changed by this pass. Otherwise the saved workspace files complete the pass.
 
    ```bash
    git add notes/learning-state.json notes/learning-log.md <each changed file>

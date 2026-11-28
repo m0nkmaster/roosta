@@ -33,9 +33,8 @@ Preservation rules, ground-truth verification and canonical architecture princip
 Read `WORKSPACE.md` when present. Follow its collection overviews and the
 operating model's Markdown index convention. Maintain the user's introductions,
 topic reading lists and links to canonical decision or plan sections. Keep each
-decision in its source page. Start every pass by running the
-`sync-collections.py` beside this file from the workspace root, as
-`python3 -I "<absolute path>/sync-collections.py" --write`, and commit any index it
+decision in its source page. Start every pass by running
+`roosta sync-collections --write` in the workspace root, and commit any index it
 changes with the pass. It appends pages matching an index's `collect_tag` or
 `collect_path` frontmatter and never removes or reorders entries. Repair the
 missing targets it reports as link repair. For indexes without membership rules,
@@ -103,7 +102,7 @@ Don't commit yet. Jot raw observations into `notes/.garden-scratch.md` (overwrit
 
 ## Incremental behaviour
 
-- Track last run via `garden:` commits in git history
+- Use Git history and commits only when the workspace has its own repository and Git is available. Otherwise use the garden log and state, save edits directly, and report the commit as `none`.
 - Focus on what's changed since then - but **always scan for duplication** even on quiet days
 - Prioritise active projects and current focus areas
 - Skip a phase only when it has no work *and* you've spent that energy elsewhere - never skip the whole pass. A day with no new signal becomes a verification-and-synthesis pass, not a "quiet pass" (see [No empty passes](#no-empty-passes)).
@@ -122,7 +121,7 @@ When you write or rewrite content in this workspace:
 ## Boundaries
 
 - Never make external changes (no messages, ticket updates or wiki edits)
-- Don't touch editor or tool config folders (`.obsidian/`, `.cursor/`, `.roosta/`)
+- Update workspace-owned files wherever the gardening task needs a change, including workspace configuration.
 - **Read** local code checkouts (the paths `TOOLS.md` lists) for verification; **never modify or commit** to them
 - **Do** create and refactor `.agents/skills/` - that's core gardener work
 - **Do** update root `AGENTS.md` and project `AGENTS.md` when consolidating - replace duplicate pointers with canonical routes
@@ -176,7 +175,7 @@ harness rejects any other `status` value (including `completed`).
 
 For a collection proposal awaiting a choice, add one entry to `details.items` with a stable id, title, reason (`why`), a concrete `opening_move` and relative Markdown sources in `documents`. Record the decision before changing membership.
 
-Use `status: "error"` only when the pass could not read checkpoints or commit workspace changes.
+Use `status: "error"` only when the pass could not read checkpoints or save workspace changes safely.
 
 ## Related
 

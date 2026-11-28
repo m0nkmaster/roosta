@@ -380,6 +380,13 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("name")
     skills_sub.add_parser("path", help="print the folder holding Roosta's shipped core skills")
 
+    sessions = sub.add_parser("sessions", help="read workspace conversation history")
+    sessions.add_argument("operation", choices=("status", "list", "transcript"))
+    sessions.add_argument("options", nargs=argparse.REMAINDER)
+    sync = sub.add_parser("sync-collections", help="update Markdown collection indexes in the current workspace")
+    sync.add_argument("--write", action="store_true")
+    sync.add_argument("--json", action="store_true")
+
     snapshot = sub.add_parser("snapshot", help="read live board or worker JSON from the local runner")
     snapshot.add_argument("resource", choices=("board", "tasks"))
 
@@ -388,6 +395,16 @@ def main(argv: list[str] | None = None) -> int:
     p_usage.add_argument("--days", type=int, default=14)
 
     args = parser.parse_args(argv)
+    if args.command in {"sessions", "sync-collections"}:
+        from runpy import run_path
+        from roosta.paths import CORE_SKILLS_DIR
+
+        if args.command == "sessions":
+            helper = run_path(str(CORE_SKILLS_DIR / "workspace-learner/sessions.py"))
+            helper["main"]([args.operation, *args.options])
+            return 0
+        helper = run_path(str(CORE_SKILLS_DIR / "workspace-gardener/sync-collections.py"))
+        return helper["main"](write=args.write, as_json=args.json)
     if args.command == "update":
         try:
             from roosta.cli_update import update

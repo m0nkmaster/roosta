@@ -1,8 +1,8 @@
 """Claude Code headless CLI integration for dashboard tasks and conversations.
 
-Mirrors `cursor_agent.py` so `ai_backend.py` can switch between the two. The
-permission policy is translated from the tracked Cursor profiles, so both
-engines enforce one set of rules.
+`ai_backend.py` dispatches to it like the Cursor and Pi integrations. The shared
+`permissions` policy is translated into Claude settings plus an MCP hook, so every
+runtime enforces one set of rules.
 """
 from __future__ import annotations
 
@@ -15,14 +15,8 @@ import sys
 import uuid
 from pathlib import Path
 
-from roosta import paths
-from roosta.cursor_agent import (
-    CURSOR_ENV_FILE,
-    SAFE_CONFIG_TEMPLATE,
-    merged_permissions,
-    _dotenv_value,
-    agent_path,
-)
+from roosta import paths, permissions
+from roosta.ai_runtime import agent_path
 
 DASHBOARD_ROOT = Path(__file__).resolve().parent
 CLAUDE_BIN = str(Path.home() / ".local" / "bin" / "claude")
@@ -31,6 +25,7 @@ if not Path(CLAUDE_BIN).is_file():
 CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
 CLAUDE_CONFIG_DIR = paths.CACHE_DIR / "claude-config"
 GUARD_SCRIPT = DASHBOARD_ROOT / "claude_guard.py"
+WORKSPACE_ENV_FILE = paths.WORKSPACE / ".env"
 CLAUDE_MODEL_ENV = "CLAUDE_MODEL"
 CLAUDE_GENERAL_CHAT_MODEL_ENV = "CLAUDE_GENERAL_CHAT_MODEL"
 # The one permitted model hardcode: unversioned aliases offered only when Claude Code cannot list its models.
@@ -56,6 +51,24 @@ TRANSIENT_CLAUDE_FAILURES = (
 )
 
 
+def _dotenv_value(path: Path, key: str) -> str:
+    """Read one simple dotenv value without evaluating the file as shell code."""
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return ""
+    prefix = f"{key}="
+    for line in lines:
+        stripped = line.strip()
+        if not stripped.startswith(prefix):
+            continue
+        value = stripped[len(prefix):].strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        return value
+    return ""
+
+
 def is_claude_model(model: str | None) -> bool:
     return bool(model and _CLAUDE_MODEL.fullmatch(model))
 
@@ -66,7 +79,7 @@ def is_claude_effort_only(model: str | None) -> bool:
 
 def _configured_model(env_key: str, env_file: Path | None) -> str:
     value = str(
-        os.environ.get(env_key, "") or _dotenv_value(Path(env_file or CURSOR_ENV_FILE), env_key)
+        os.environ.get(env_key, "") or _dotenv_value(Path(env_file or WORKSPACE_ENV_FILE), env_key)
     ).strip()
     return value if is_claude_model(value) else ""
 
@@ -125,9 +138,7 @@ def claude_settings(profile: str = "safe", config_dir: Path | None = None) -> Pa
         raise ValueError(f"unknown Claude permission profile: {profile}")
     allow, deny, keywords = [], [], []
     if profile != "unrestricted":
-        allow, deny, keywords = translate_permissions(
-            merged_permissions(json.loads(Path(SAFE_CONFIG_TEMPLATE).read_text())["permissions"])
-        )
+        allow, deny, keywords = translate_permissions(permissions.safe())
     guard = shlex.join([sys.executable, "--claude-guard"] if getattr(sys, "frozen", False)
                        else [sys.executable, str(GUARD_SCRIPT)])
     if keywords:
@@ -166,7 +177,7 @@ def claude_env(base: dict | None = None, env_file: Path | None = None) -> dict:
     env = dict(os.environ if base is None else base)
     for key in CLAUDE_PROVIDER_KEYS:
         if not env.get(key):
-            value = _dotenv_value(Path(env_file or CURSOR_ENV_FILE), key)
+            value = _dotenv_value(Path(env_file or WORKSPACE_ENV_FILE), key)
             if value:
                 env[key] = value
     env["PATH"] = agent_path(env.get("PATH"))

@@ -321,10 +321,12 @@ def markdown_path(raw) -> str | None:
         or path.is_absolute()
         or path.suffix.lower() != ".md"
         or ".." in path.parts
-        or (path.parts and path.parts[0].lower() == ".roosta")
         or any(part.lower() == "private" for part in path.parts)
     ):
         return None
+    if path.parts[0].lower() == ".roosta":
+        if path.parts[:2] != (".roosta", "engineer") or not is_workspace_config(path.parts):
+            return None
     return path.as_posix()
 
 

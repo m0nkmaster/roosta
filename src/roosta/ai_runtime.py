@@ -25,6 +25,23 @@ OLLAMA = shutil.which("ollama") or "/usr/local/bin/ollama"
 CLAUDE_RELEASES = "https://downloads.claude.ai/claude-code-releases"
 
 
+def agent_path(base_path: str | None = None) -> str:
+    """PATH with common local bins prepended."""
+    home = Path.home()
+    preferred = [
+        str(home / ".bun" / "bin"),
+        str(home / ".local" / "bin"),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+    ]
+    inherited = [part for part in str(base_path or os.environ.get("PATH", "")).split(os.pathsep) if part]
+    return os.pathsep.join(dict.fromkeys(preferred + inherited))
+
+
 def target_platform() -> str:
     arch = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "x64", "AMD64": "x64"}.get(platform.machine())
     target = f"{platform.system().lower()}-{arch}"
