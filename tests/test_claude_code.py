@@ -18,7 +18,7 @@ def claude(monkeypatch, tmp_path):
     monkeypatch.setattr(claude_code, "CLAUDE_CONFIG_DIR", tmp_path / "claude-config")
     monkeypatch.setattr(claude_code, "CLAUDE_PROJECTS", tmp_path / "projects")
     monkeypatch.delenv("CLAUDE_MODEL", raising=False)
-    monkeypatch.setattr(claude_code, "CURSOR_ENV_FILE", tmp_path / "missing.env")
+    monkeypatch.setattr(claude_code, "WORKSPACE_ENV_FILE", tmp_path / "missing.env")
     return tmp_path
 
 
@@ -44,8 +44,8 @@ def test_profiles_keep_push_denied_unless_unrestricted(claude):
     guard = safe["hooks"]["PreToolUse"][0]
     assert guard["matcher"] == "mcp__.*"
     assert "send" in guard["hooks"][0]["command"]
-    assert not {"Bash(rm:*)", "Bash(git reset:*)", "Bash(git clean:*)"} & set(safe["permissions"]["deny"])
-    assert "Bash(curl:*)" in safe["permissions"]["deny"]
+    assert not {"Bash(rm:*)", "Bash(git reset:*)", "Bash(git clean:*)", "Bash(curl:*)", "Bash(wget:*)"} & set(
+        safe["permissions"]["deny"])
     with pytest.raises(ValueError):
         claude_code.claude_settings("git-push")
 

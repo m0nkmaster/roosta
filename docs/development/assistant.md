@@ -271,6 +271,8 @@ while it is parked.
 ## Approval lifetime
 
 The approval endpoint requires a JSON boolean in `approved`. Invalid input leaves the draft pending.
+It accepts only same-origin requests from this computer, which stops remote and cross-site browser
+requests. It cannot tell a worker running as the user from the dashboard; only an OS sandbox could.
 Approval cards survive a dropped stream, not a restart. `/api/board` re-offers
 `pending_approvals` until the user acts, so a queued turn or reload never loses a Send/Cancel card.
 Held cards live in memory (`ChatRouter._paused`), so a runner restart drops them.

@@ -1,68 +1,24 @@
-"""Cursor Agent CLI integration for a Cursor AI connection, plus the permission policy shared by every runtime."""
+"""Cursor Agent CLI integration for a Cursor AI connection."""
 from __future__ import annotations
 
 import asyncio
 import json
-import os
 import re
 import shutil
 import tempfile
 from pathlib import Path
 
-from roosta import connectors, paths
+from roosta import paths
 
-CURSOR_ENV_FILE = paths.WORKSPACE / ".env"
 CURSOR_AGENT = shutil.which("agent") or str(Path.home() / ".local" / "bin" / "agent")
-SAFE_CONFIG_TEMPLATE = Path(__file__).resolve().parent / "cursor-permissions.json"
-
-
-def agent_path(base_path: str | None = None) -> str:
-    """PATH with common local bins prepended."""
-    home = Path.home()
-    preferred = [
-        str(home / ".bun" / "bin"),
-        str(home / ".local" / "bin"),
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        "/usr/bin",
-        "/bin",
-        "/usr/sbin",
-        "/sbin",
-    ]
-    inherited = [part for part in str(base_path or os.environ.get("PATH", "")).split(os.pathsep) if part]
-    return os.pathsep.join(dict.fromkeys(preferred + inherited))
-
-
-def _dotenv_value(path: Path, key: str) -> str:
-    """Read one simple dotenv value without evaluating the file as shell code."""
-    try:
-        lines = path.read_text().splitlines()
-    except OSError:
-        return ""
-    prefix = f"{key}="
-    for line in lines:
-        stripped = line.strip()
-        if not stripped.startswith(prefix):
-            continue
-        value = stripped[len(prefix):].strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-            value = value[1:-1]
-        return value
-    return ""
+# Fixed fields of the CLI config Roosta writes; `permissions` is added per run.
+CLI_CONFIG = {"version": 1, "editor": {"vimMode": False}}
 
 
 # Login/token state the CLI caches into its config after an interactive sign-in.
 # We strip these so a headless run can never fall back to a (possibly locked)
 # macOS keychain login: a connection authenticates purely via its CURSOR_API_KEY.
 CONFIG_LOGIN_KEYS = ("authInfo", "authToken", "authId", "accessToken", "refreshToken")
-
-
-def merged_permissions(permissions: dict) -> dict:
-    """The shipped policy plus each workspace connector's denied write commands."""
-    extra = [connectors.cursor_shell_rule(rule)
-             for rule in connectors.shell_denials(paths.CONNECTORS_FILE)]
-    deny = list(permissions.get("deny", []))
-    return {**permissions, "deny": deny + [rule for rule in extra if rule not in deny]}
 
 
 def write_config(directory: Path, permissions: dict, mcp: dict) -> Path:
@@ -76,8 +32,7 @@ def write_config(directory: Path, permissions: dict, mcp: dict) -> Path:
         config = {}
     for key in CONFIG_LOGIN_KEYS:
         config.pop(key, None)
-    template = json.loads(SAFE_CONFIG_TEMPLATE.read_text())
-    config.update(version=template["version"], editor=template["editor"], permissions=permissions)
+    config.update(CLI_CONFIG, permissions=permissions)
     paths.write_json(directory / "cli-config.json", config)
     paths.write_json(directory / "mcp.json", mcp)
     return directory

@@ -17,7 +17,7 @@ from pathlib import Path
 from roosta import claude_code
 from roosta import cursor_agent, cursor_sessions
 
-from roosta import paths, ai_connections as connections, ai_runtime, pi_agent
+from roosta import paths, permissions as policies, ai_connections as connections, ai_runtime, pi_agent
 
 CURSOR = "cursor"
 CLAUDE = "claude"
@@ -192,7 +192,7 @@ def connection_env(connection: dict) -> dict:
             "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GEMINI_API_KEY", "CURSOR_API_KEY",
         }:
             env.pop(key, None)
-    env["PATH"] = cursor_agent.agent_path(env.get("PATH"))
+    env["PATH"] = ai_runtime.agent_path(env.get("PATH"))
     directory = connections.directory(connection["id"])
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     env.update({"PI_CODING_AGENT_DIR": str(directory / "pi"),
@@ -329,7 +329,7 @@ def prepare(connection_id: str, workspace: str, *, model: str = "", session_id: 
             args.extend(["--tools", "Read", "--allowedTools", "Read"])
     elif backend == CURSOR:
         permissions = ({"allow": ["Read(**)", "Write(**)"], "deny": []} if profile == "unrestricted" else
-                       cursor_agent.merged_permissions(json.loads(cursor_agent.SAFE_CONFIG_TEMPLATE.read_text())["permissions"]))
+                       policies.safe())
         permissions["deny"] += [f"{tool}({root}/**)" for root in private_roots for tool in ("Read", "Write")]
         if external_package:
             permissions["deny"].append(f"Write({package}/**)")
@@ -361,7 +361,7 @@ def prepare(connection_id: str, workspace: str, *, model: str = "", session_id: 
                             "input": ["text"], "contextWindow": 32768, "maxTokens": 8192,
                             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}],
             }}})
-        policy = cursor_agent.merged_permissions(json.loads(cursor_agent.SAFE_CONFIG_TEMPLATE.read_text())["permissions"])
+        policy = policies.safe()
         if profile == "unrestricted":
             policy = {"allow": [], "deny": [], "unrestricted": True}
         policy["protected"] = [str(p) for p in private_roots]
@@ -579,7 +579,7 @@ async def _join_on_cancel(work):
 async def _first_model(provider: str) -> str:
     """A model to probe with when the harness reports no default: the first one it lists."""
     if provider == "ollama":
-        proc = await spawn_group(ai_runtime.OLLAMA, "list", env={**os.environ, "PATH": cursor_agent.agent_path()},
+        proc = await spawn_group(ai_runtime.OLLAMA, "list", env={**os.environ, "PATH": ai_runtime.agent_path()},
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         try:
             stdout, _ = await asyncio.wait_for(proc.communicate(), 20)

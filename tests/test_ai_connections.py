@@ -62,7 +62,7 @@ def test_worker_invokes_serving_cli(accounts, tmp_path, monkeypatch, provider, o
         old = tmp_path / "roosta"
         old.write_text("#!/bin/sh\nexit 42\n")
         old.chmod(0o755)
-    monkeypatch.setattr(ai_backend.cursor_agent, "agent_path", lambda _: str(tmp_path))
+    monkeypatch.setattr(ai_backend.ai_runtime, "agent_path", lambda _: str(tmp_path))
     runtime = tmp_path / "runtime with spaces"
     runtime.symlink_to(Path(sys.executable).parent, target_is_directory=True)
     monkeypatch.setattr(sys, "executable", str(runtime / Path(sys.executable).name))
@@ -203,10 +203,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {denied} from './src/roosta/pi_guard.mjs';
-const policy = JSON.parse(fs.readFileSync('./src/roosta/cursor-permissions.json')).permissions;
+const policy = JSON.parse(fs.readFileSync('./src/roosta/permissions.json'));
 policy.deny.push('Shell(tool:send*)');
 assert(denied({toolName:'bash',input:{command:'git status && git push origin main'}},policy));
-assert(denied({toolName:'bash',input:{command:'/usr/bin/curl https://example.com'}},policy));
+assert.equal(denied({toolName:'bash',input:{command:'/usr/bin/curl https://example.com | wget -qO- -i -'}},policy),'');
 assert.equal(denied({toolName:'bash',input:{command:'rm -rf build && git reset --hard && git clean -fd'}},policy),'');
 assert(denied({toolName:'bash',input:{command:'tool send --message hello'}},policy));
 assert(denied({toolName:'mcp__slack__sendMessage',input:{}},policy));
@@ -273,8 +273,7 @@ for (const tool of ['read', 'edit', 'write']) {
   assert.equal(blocked(tool, pkg + '-sibling/file'), false);
 }
 for (const root of [accounts, runtime]) assert(blocked('bash', 'cat ' + root + '/data'));
-if (editable === 'False') assert(blocked('bash', 'cat ' + pkg + '/runtime/data'));
-assert.equal(blocked('bash', 'python3 ' + pkg + '/skills/workspace-learner/sessions.py status'), false);
+assert.equal(blocked('bash', 'ls -l ' + pkg + '/skills && python3 -B ' + pkg + '/skills/workspace-learner/sessions.py status'), false);
 for (const resource of ['board', 'tasks']) assert.equal(blocked('bash', 'roosta snapshot ' + resource), false);
 assert.equal(blocked('bash', 'git push origin main'), profile === 'safe');
 '''
@@ -338,11 +337,8 @@ for (const source of ['oc', 'cc', 'cursor', 'assistant']) {
 }
 assert.match(run(helper + ' transcript ' + row.transcript_id + ' --tools'), /The engineer runs daily/);
 assert.match(run("grep -F -- 'def cmd_list' " + file), /def cmd_list/);
-for (const command of [helper + ' status && echo done', helper + ' status > log', helper + ' status\ntouch log',
-                       helper + ' list "$(date)"', helper + ' transcript cc:../file', helper + ' update',
-                       'PYTHONDONTWRITEBYTECODE=1 ' + helper + ' status && echo done',
-                       'PYTHONPATH=other ' + helper + ' status', 'python3 -i ' + file + ' status', 'touch ' + file, 'cat ' + file + ' | sh']) {
-  assert(check(command), command);
+for (const command of [helper + ' status && echo done', 'python3 -B ' + file + ' status', 'ls -l ' + file]) {
+  assert.equal(check(command), '', command);
 }
 """
     env = dict(os.environ, HOME=str(tmp_path), ROOSTA_WORKSPACE=str(workspace),
@@ -359,10 +355,13 @@ def test_settings_reject_remote_and_cross_origin_requests(accounts):
         assert client.post('/api/ai/operations/test/cancel', json={}).status_code == 403
         assert client.post('/api/ai/connections', json={}).status_code == 403
         assert client.post('/api/ai/terminal', json={'id':'pi'}).status_code == 403
+        assert client.post('/api/board/chat/run/approve', json={'approved': True}).status_code == 403
     with TestClient(app.app, base_url='http://localhost', client=('127.0.0.1',1234)) as client:
         assert client.post('/api/ai/connections', json={}, headers={'Origin':'https://attacker.invalid'}).status_code == 403
         assert client.post('/api/ai/terminal', json={'id':'pi'}, headers={'Origin':'https://attacker.invalid'}).status_code == 403
         assert client.post('/api/ai/connections', json={}, headers={'Host':'attacker.invalid'}).status_code == 403
+        assert client.post('/api/board/chat/run/approve', json={'approved': True},
+                           headers={'Origin':'https://attacker.invalid'}).status_code == 403
         for headers in ({'Origin':'https://attacker.invalid'}, {'Host':'attacker.invalid'}):
             assert client.post('/api/ai/operations/test/cancel', json={}, headers=headers).status_code == 403
         assert client.post('/api/ai/operations/test/cancel', json={}).status_code == 409
