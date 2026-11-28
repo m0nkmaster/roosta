@@ -252,11 +252,47 @@ def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch
     assert {row["id"] for row in chat_list(history.read_all(), {})} == {item, current.item}
 
 
+@pytest.mark.parametrize("after_opening", [False, True], ids=["during-readiness", "before-switch"])
+def test_interrupted_new_routes_waiting_follow_up_to_claimed_chat(tmp_path, server, monkeypatch, after_opening):
+    router, history = server
+    old = "chat:123456789abc"
+    state = tg.State(42, 1, item=old)
+    batch = [incoming_command(8, "/new"), incoming(9, "follow-up")]
+    with monkeypatch.context() as interrupt:
+        probe = Mock(return_value=None, side_effect=None if after_opening else asyncio.CancelledError)
+        interrupt.setattr(tg, "ai_setup_item", probe)
+        if after_opening:
+            interrupt.setattr(tg.State, "finish", Mock(side_effect=asyncio.CancelledError))
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(tg.poll(tmp_path, state, router, history, AsyncMock(return_value=batch)))
+
+    path = tmp_path / tg.STATE
+    saved = tg.State.load(path)
+    item = saved.pending["new_item"]
+    assert saved.offset == 9 and item != old and len(history.read(item)) == int(after_opening)
+    monkeypatch.setattr(tg, "ai_setup_item", lambda: None)
+    events = asyncio.Queue()
+    events.put_nowait({"kind": "reply_end"})
+    start = Mock()
+    start.return_value.events = events
+    monkeypatch.setattr(router, "start_turn", start)
+    api = AsyncMock(side_effect=[batch, None, tg.BotError(401)])
+    asyncio.run(tg.poll(tmp_path, saved, router, history, api))
+    assert api.await_args_list[0].args[1]["offset"] == 9
+    start.assert_called_once()
+    target, _, message = start.call_args.args
+    assert (target, message) == (item, "follow-up")
+    assert [entry["text"] for entry in history.read(item)] == [tg.NEW_CHAT]
+    restored = tg.State.load(path)
+    assert restored.item == item and restored.offset == 10 and restored.pending is None
+
+
 def test_new_preserves_binding_when_history_write_fails(tmp_path, ready_chat):
-    state = tg.State(42, 1, item="chat:123456789abc")
+    state = tg.State(42, 1, 2, 1, "chat:123456789abc", {"new_item": "chat:000000000001"})
     path = tmp_path / tg.STATE
     paths.write_json(path, asdict(state))
     history = Mock()
+    history.read.return_value = []
     history.append.side_effect = OSError("disk full")
     api = AsyncMock()
     with pytest.raises(OSError, match="disk full"):
@@ -267,7 +303,7 @@ def test_new_preserves_binding_when_history_write_fails(tmp_path, ready_chat):
 
 def test_new_rolls_back_opening_when_binding_write_fails(tmp_path, ready_chat, monkeypatch):
     path = tmp_path / tg.STATE
-    state = tg.State(42, 1, item="chat:123456789abc")
+    state = tg.State(42, 1, 2, 1, "chat:123456789abc", {"new_item": "chat:000000000001"})
     paths.write_json(path, asdict(state))
     history = chat.ConversationHistoryStore(tmp_path / "history.json")
     history.append(state.item, "user", "keep me")
@@ -314,7 +350,7 @@ def test_follow_up_during_approved_send(tmp_path, server, monkeypatch):
     router._sending[object()] = item
     start = Mock()
     monkeypatch.setattr(router, "start_turn", start)
-    result = asyncio.run(tg.reply(router, tg.State(42, 1, item=item), "follow-up", None, tmp_path / tg.STATE))
+    result = asyncio.run(tg.reply(router, tg.State(42, 1, item=item), "follow-up", None))
     assert result == (f"The approved action is still running. Send your message again when it finishes. "
                       f"Open /assistant?item={item} on your Roosta server.")
     start.assert_not_called()
@@ -338,7 +374,7 @@ def test_checkpoint_survives_failed_delivery_and_restart(tmp_path, binding, monk
     state, _ = binding
     path = tmp_path / tg.STATE
     turns = []
-    async def reply(router, state, text, history, path):
+    async def reply(router, state, text, history):
         item = state.item
         saved = tg.State.load(path)
         assert saved.item == item and saved.offset == int(text) + 1
@@ -435,7 +471,8 @@ def test_existing_chat_saves_update_on_account_error(tmp_path, server, monkeypat
 
 
 @pytest.mark.parametrize("reason", ["setup", "busy", "approval"])
-def test_failed_rejection_notice_keeps_only_offset(tmp_path, server, monkeypatch, reason):
+@pytest.mark.parametrize("delivered", [False, True])
+def test_rejection_notice_checkpoint(tmp_path, server, monkeypatch, reason, delivered):
     router, history = server
     state = tg.State(42, 1)
     if reason == "setup":
@@ -449,14 +486,29 @@ def test_failed_rejection_notice_keeps_only_offset(tmp_path, server, monkeypatch
             router._paused["run"] = {"item_id": state.item}
     start = Mock()
     monkeypatch.setattr(router, "start_turn", start)
-    api = AsyncMock(side_effect=[[incoming(9)], tg.BotError(401)])
+    responses = [[incoming(9)]]
+    if delivered:
+        responses.extend([tg.BotError(429, 1), None])
+        monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    api = AsyncMock(side_effect=[*responses, tg.BotError(401)])
     asyncio.run(tg.poll(tmp_path, state, router, history, api))
-    assert api.await_args.args[0] == "sendMessage"
-    saved = tg.State.load(tmp_path / tg.STATE)
-    assert saved.offset == 10 and saved.pending is None and saved.item == state.item
+    notices = [c for c in api.await_args_list if c.args[0] == "sendMessage"]
+    assert len(notices) == (2 if delivered else 1) and notices[0] == notices[-1]
+    path = tmp_path / tg.STATE
+    saved = tg.State.load(path)
+    assert saved.offset == 10 and saved.item == state.item
+    assert (saved.pending is None) == delivered
+    assert history.read_all() == {}
     retry = AsyncMock(side_effect=[[incoming(9)], tg.BotError(401)])
     asyncio.run(tg.poll(tmp_path, saved, router, history, retry))
-    assert history.read_all() == {}
+    assert [c.args[1]["offset"] for c in retry.await_args_list] == [10, 10]
+    restored = tg.State.load(path)
+    assert restored.pending is None and restored.offset == 10
+    if delivered:
+        assert history.read_all() == {}
+    else:
+        entry, = history.read(restored.item)
+        assert (entry["role"], entry["text"], entry["telegram_update_id"]) == ("user", "hello", 9)
     start.assert_not_called()
 
 
@@ -472,7 +524,7 @@ def test_error_hides_partial_text_and_diagnostics(history):
         router.start_turn.return_value.events = queue
         queue.put_nowait({"kind": "text", "text": "partial"})
         queue.put_nowait({"kind": "error", "payload": {"reason": "sensitive diagnostic"}})
-        result = await tg.reply(router, tg.State(42, 1, offset=2, item="chat:123456789abc"), "hello", store, None)
+        result = await tg.reply(router, tg.State(42, 1, offset=2, item="chat:123456789abc"), "hello", store)
         assert ("Check the chat" if history else "resend your message") in result
         assert "partial" not in result and "sensitive" not in result
     asyncio.run(run())

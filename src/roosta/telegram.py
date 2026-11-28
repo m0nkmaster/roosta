@@ -55,6 +55,9 @@ class State:
             raise ValueError("Invalid Telegram settings")
         if state.pending is not None:
             pending = state.pending
+            if (state.offset and isinstance(pending, dict) and set(pending) == {"new_item"}
+                    and is_general_chat_id(pending["new_item"])):
+                return state
             if (not state.offset or not isinstance(pending, dict) or set(pending) != {"item", "text"}
                     or not is_general_chat_id(pending["item"]) or not isinstance(pending["text"], str)
                     or not pending["text"].strip() or len(pending["text"]) > 4096):
@@ -67,8 +70,23 @@ class State:
         self.item = finished.item
         self.pending = None
 
+    def open_new(self, history, path):
+        item = self.pending["new_item"]
+        if history.read(item):
+            # The opening survived an interruption before the binding write.
+            self.finish(path, item=item)
+            return
+        history.append(item, "assistant", NEW_CHAT)
+        try:
+            self.finish(path, item=item)
+        except (OSError, ValueError):
+            history.clear(item)
+            raise
+
     def recover(self, history, path):
-        if self.pending is not None:
+        if self.pending is not None and "new_item" in self.pending:
+            self.open_new(history, path)
+        elif self.pending is not None:
             history.append(self.pending["item"], "user", self.pending["text"], telegram_update_id=self.offset - 1)
             self.finish(path, item=self.item or self.pending["item"])
 
@@ -198,18 +216,16 @@ def chunks(text):
         yield text[start:]
 
 
-async def reply(router, state, message, history, path):
+async def reply(router, state, message, history):
     item = state.item
     update_id = state.offset - 1
     location = f"Open /assistant?item={item} on your Roosta server."
     approval = "Review the pending action in Roosta. " + location
     if router.approval_in_progress(item):
-        state.finish(path)
         if item in router.pending_approvals():
             return approval + " Send your message again after you cancel the action or the approved action finishes."
         return "The approved action is still running. Send your message again when it finishes. " + location
     if item in router.active_items():
-        state.finish(path)
         return "This conversation is busy. Send your message again when the reply finishes. " + location
     handle = router.start_turn(item, {**GENERAL_CHAT_ITEM, "id": item, "telegram_update_id": update_id}, message)
     parts = []
@@ -270,25 +286,16 @@ async def process(message, state, workspace, router, history, api):
         answer = f"Open /assistant?item={state.item} on your Roosta server." if state.item else "No current Telegram chat."
     elif ((new or not state.item or not router.sessions.has_item(state.item))
           and (setup := await asyncio.to_thread(ai_setup_item))):
-        if state.pending is not None:
-            state.finish(skills.local(workspace, STATE))
         answer = f"{setup['title']} in Settings → AI connections and resend your message."
+    elif new:
+        state.open_new(history, skills.local(workspace, STATE))
+        answer = NEW_CHAT
     else:
-        if new or not state.item:
+        if not state.item:
             item = state.pending["item"] if state.pending else "chat:" + uuid.uuid4().hex[:12]
-            if new:
-                history.append(item, "assistant", NEW_CHAT)
-            try:
-                paths.write_json(skills.local(workspace, STATE), {**asdict(state), "item": item})
-            except (OSError, ValueError):
-                if new:
-                    history.clear(item)
-                raise
+            paths.write_json(skills.local(workspace, STATE), {**asdict(state), "item": item})
             state.item = item
-        if new:
-            answer = NEW_CHAT
-        else:
-            answer = await reply(router, state, text, history, skills.local(workspace, STATE))
+        answer = await reply(router, state, text, history)
     for part in chunks(answer):
         if not part.strip():
             continue
@@ -324,7 +331,9 @@ async def poll(workspace, state, router, history, api):
                 message = private_message(update, state)
                 if message is not None:
                     text, cmd = message
-                    if isinstance(text, str) and text.strip() and not cmd:
+                    if cmd == "/new":
+                        claimed.pending = {"new_item": "chat:" + uuid.uuid4().hex[:12]}
+                    elif isinstance(text, str) and text.strip() and not cmd:
                         claimed.pending = {"item": state.item or "chat:" + uuid.uuid4().hex[:12], "text": text}
                 if router is not None and router.shutdown_requested:
                     return
