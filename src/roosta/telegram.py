@@ -17,6 +17,7 @@ import warnings
 import httpx
 
 from roosta import ai_connections, paths, skills
+from roosta.board import ai_setup_item
 from roosta.chat import is_general_chat_id
 from roosta.chat_items import GENERAL_CHAT_ITEM
 
@@ -193,7 +194,7 @@ async def reply(router, item, message):
             return visible or "Turn finished. " + location
         elif kind in {"error", "_close"}:
             if not router.conversation_history(item):
-                return "Reconnect in Settings → AI connections and resend your message."
+                return "Roosta could not start the reply. Please resend your message."
             return "Roosta could not finish the reply. Check the chat and your AI connection. " + location
 
 
@@ -210,14 +211,26 @@ async def process(update, state, workspace, router, history, api):
             or "sender_chat" in message or "via_bot" in message or "edit_date" in message):
         return
     text = message.get("text")
+    command_text = ""
+    if isinstance(text, str) and text.startswith("/"):
+        token = text.split(maxsplit=1)[0]
+        # Telegram bot commands are ASCII, so their UTF-16 entity length equals len(token).
+        if any(isinstance(e, dict) and e.get("type") == "bot_command"
+               and e.get("offset") == 0 and e.get("length") == len(token)
+               for e in message.get("entities", [])):
+            command_text = text.rstrip()
+    new = command_text == "/new"
     if not isinstance(text, str) or not text.strip():
         answer = "Send plain text. Roosta does not download Telegram media."
-    elif text.strip() in {"/start", "/help"}:
+    elif command_text in {"/start", "/help"}:
         answer = HELP
-    elif re.match(r"^/[A-Za-z0-9_]{1,32}(?:@[A-Za-z0-9_]+)?(?:\s|$)", text) and text.strip() != "/new":
+    elif command_text == "/status":
+        answer = f"Open /assistant?item={state.item} on your Roosta server." if state.item else "No current Telegram chat."
+    elif command_text and not new:
         answer = "Unknown command. " + HELP
+    elif (new or not state.item or not router.sessions.has_item(state.item)) and (setup := ai_setup_item()):
+        answer = f"{setup['title']} in Settings → AI connections and resend your message."
     else:
-        new = text.strip() == "/new"
         if new or not state.item:
             item = "chat:" + uuid.uuid4().hex[:12]
             paths.write_json(skills.local(workspace, STATE), {**asdict(state), "item": item})

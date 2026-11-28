@@ -17,6 +17,17 @@ def incoming(uid, text="hello"):
             "from": {"id": 42, "is_bot": False}, "chat": {"id": 42, "type": "private"}}}
 
 
+def incoming_command(uid, text):
+    update = incoming(uid, text)
+    update["message"]["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text.split()[0])}]
+    return update
+
+
+@pytest.fixture
+def ready_chat(monkeypatch):
+    monkeypatch.setattr(tg, "ai_setup_item", lambda: None)
+
+
 @pytest.fixture
 def binding(tmp_path, monkeypatch):
     store = Mock()
@@ -109,8 +120,8 @@ def test_commands_media_edits_and_chunks(tmp_path):
     state = tg.State(42, 1)
     api = AsyncMock()
     async def run():
-        for text in ("/start", "/help", "/approve"):
-            await tg.process(incoming(1, text), state, tmp_path, None, None, api)
+        for text in ("/start", "/help", "/status", "/approve now"):
+            await tg.process(incoming_command(1, text), state, tmp_path, None, None, api)
         update = incoming(2)
         del update["message"]["text"]
         update["message"]["document"] = {"file_id": "never-download"}
@@ -119,7 +130,7 @@ def test_commands_media_edits_and_chunks(tmp_path):
                          state, tmp_path, None, None, api)
     asyncio.run(run())
     assert [c.args[1]["text"] for c in api.await_args_list] == [
-        tg.HELP, tg.HELP, "Unknown command. " + tg.HELP, "Send plain text. Roosta does not download Telegram media."]
+        tg.HELP, tg.HELP, "No current Telegram chat.", "Unknown command. " + tg.HELP, "Send plain text. Roosta does not download Telegram media."]
     assert all(c.args[0] == "sendMessage" for c in api.await_args_list)
     message = "a" * 4095 + "🚀" * 2049 + "<&>"
     parts = list(tg.chunks(message))
@@ -143,10 +154,10 @@ def server(tmp_path, binding, monkeypatch):
     return router, history
 
 
-def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch):
+@pytest.mark.parametrize("path_message", ["/tmp", "/Applications", "/Users/rob/Documents is the folder I meant", "/new"])
+def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch, ready_chat, path_message):
     router, history = server
     starts = []
-    path_message = "/Users/rob/Documents is the folder I meant"
     async def turn(item_id, item, message, run_id):
         assert item["persistent"] and item_id == item["id"]
         starts.append((item_id, message))
@@ -163,7 +174,7 @@ def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch
         async def api(transport, token, method, data, *, expires_at=None):
             if method == "getUpdates":
                 if data["offset"] == 0:
-                    return [incoming(1, "/new"), incoming(2, path_message), incoming(3, "approve"), incoming(4, "/new")]
+                    return [incoming_command(1, "/new"), incoming(2, path_message), incoming(3, "approve"), incoming_command(4, "/new")]
                 assert data["offset"] == 5
                 idle.set()
                 await asyncio.Future()
@@ -199,7 +210,7 @@ def test_follow_up_during_approved_send(server, monkeypatch):
     start.assert_not_called()
 
 
-def test_rate_limit_retries_only_rejected_chunk(tmp_path, binding, monkeypatch):
+def test_rate_limit_retries_only_rejected_chunk(tmp_path, binding, monkeypatch, ready_chat):
     state, _ = binding
     parts = ["a" * 4096, "b" * 4096, "c"]
     reply = AsyncMock(return_value="".join(parts))
@@ -213,7 +224,7 @@ def test_rate_limit_retries_only_rejected_chunk(tmp_path, binding, monkeypatch):
     assert [c.args[1]["text"] for c in api.await_args_list] == [parts[0], parts[1], parts[1], parts[2]]
 
 
-def test_checkpoint_survives_failed_delivery_and_restart(tmp_path, binding, monkeypatch):
+def test_checkpoint_survives_failed_delivery_and_restart(tmp_path, binding, monkeypatch, ready_chat):
     state, _ = binding
     path = tmp_path / tg.STATE
     turns = []
@@ -241,7 +252,7 @@ def test_checkpoint_survives_failed_delivery_and_restart(tmp_path, binding, monk
                 if data["offset"] == 6:
                     return [incoming(5, "5"), incoming(6, "6"), incoming(6, "6")]
                 raise tg.BotError(401)
-        await tg.poll(tmp_path, tg.State.load(path), None, None, restarted)
+        await tg.poll(tmp_path, tg.State.load(path), Mock(), None, restarted)
     asyncio.run(run())
     sleep.assert_awaited_once_with(1)
     assert [text for _, text in turns] == ["5", "6"] and turns[0][0] == turns[1][0]
@@ -264,32 +275,44 @@ def test_failed_checkpoint_never_dispatches_and_poll_backoff(tmp_path, binding, 
     assert "authentication failed" in caplog.text and "fixture" not in caplog.text
 
 
-def test_first_message_without_connection_asks_to_reconnect_and_resend(tmp_path, server, monkeypatch):
+@pytest.mark.parametrize("update", [incoming(1), incoming_command(1, "/new")])
+@pytest.mark.parametrize("missing", ["account", "runtime"])
+def test_new_chat_requires_ready_account_before_binding(tmp_path, server, monkeypatch, update, missing):
     router, history = server
-    monkeypatch.setattr(tg.ai_connections, "load", lambda: {"default": "", "connections": []})
-    state = tg.State(42, 1)
+    account = {"id": "a" * 32, "provider": "cursor", "connected": True}
+    accounts = [account] if missing == "runtime" else []
+    monkeypatch.setattr(tg.ai_connections, "load", lambda: {"default": account["id"], "connections": accounts})
+    monkeypatch.setattr(app.ai_runtime, "find", lambda _: None)
+    state = tg.State.load(tmp_path / tg.STATE)
+    start = Mock()
+    monkeypatch.setattr(router, "start_turn", start)
     api = AsyncMock()
-    asyncio.run(tg.process(incoming(1), state, tmp_path, router, history, api))
-    assert history.read(state.item) == []
-    assert api.await_args.args[1]["text"] == "Reconnect in Settings → AI connections and resend your message."
+    asyncio.run(tg.process(update, state, tmp_path, router, history, api))
+    start.assert_not_called()
+    assert state.item == tg.State.load(tmp_path / tg.STATE).item == ""
+    assert history.read_all() == {}
+    action = "Install your AI software" if missing == "runtime" else "Connect your AI"
+    assert api.await_args.args[1]["text"] == f"{action} in Settings → AI connections and resend your message."
 
 
-def test_error_hides_partial_text_and_diagnostics():
+@pytest.mark.parametrize("history", [[], [{"role": "user", "text": "hello"}]])
+def test_error_hides_partial_text_and_diagnostics(history):
     async def run():
         router = Mock()
         router.active_items.return_value = []
         router.approval_in_progress.return_value = False
-        router.conversation_history.return_value = [{"role": "user", "text": "hello"}]
+        router.conversation_history.return_value = history
         queue = asyncio.Queue()
         router.start_turn.return_value.events = queue
         queue.put_nowait({"kind": "text", "text": "partial"})
         queue.put_nowait({"kind": "error", "payload": {"reason": "sensitive diagnostic"}})
         result = await tg.reply(router, "chat:123456789abc", "hello")
-        assert "Check the chat" in result and "partial" not in result and "sensitive" not in result
+        assert ("Check the chat" if history else "resend your message") in result
+        assert "reconnect" not in result.lower() and "partial" not in result and "sensitive" not in result
     asyncio.run(run())
 
 
-def test_server_shutdown_stops_active_turns_and_discards_queue(server, monkeypatch):
+def test_server_shutdown_stops_active_turns_and_discards_queue(server, monkeypatch, ready_chat):
     router, _ = server
     started = []
     running = asyncio.Event()
