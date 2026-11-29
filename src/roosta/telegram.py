@@ -322,6 +322,12 @@ async def process(message, state, workspace, router, history, api):
                 await asyncio.sleep(exc.retry_after)
 
 
+async def backoff(delay, reason):
+    log.warning("Telegram polling resumes in %s seconds after %s.", delay, reason)
+    await asyncio.sleep(delay)
+    return min(60, delay * 2)
+
+
 async def poll(workspace, state, router, history, api):
     delay = 1
     while True:
@@ -369,9 +375,7 @@ async def poll(workspace, state, router, history, api):
             reason = type(exc).__name__
         else:
             continue
-        log.warning("Telegram polling resumes in %s seconds after %s.", delay, reason)
-        await asyncio.sleep(delay)
-        delay = min(60, delay * 2)
+        delay = await backoff(delay, reason)
 
 
 async def run(workspace, state, router, history):
@@ -386,7 +390,12 @@ async def run(workspace, state, router, history):
                 credential.set_exception(exc)
 
     try:
-        await state.recover(history, skills.local(workspace, STATE))
+        delay = 1
+        while state.pending is not None:
+            try:
+                await state.recover(history, skills.local(workspace, STATE))
+            except Exception as exc:
+                delay = await backoff(delay, type(exc).__name__)
         if router is None:
             raise ValueError
         threading.Thread(target=lookup, name="telegram-keyring", daemon=True).start()

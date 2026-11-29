@@ -487,7 +487,7 @@ class ConversationHistoryStore:
                 })
         return files
 
-    def _read_all(self, *, strict=False) -> dict[str, list[dict[str, str]]]:
+    def _read_raw(self, *, strict=False) -> dict:
         try:
             data = json.loads(self._path.read_text())
         except FileNotFoundError:
@@ -498,16 +498,21 @@ class ConversationHistoryStore:
             return {}
         if strict and not isinstance(data, dict):
             raise ValueError("Invalid conversation history")
-        if isinstance(data, dict):
-            return {
-                str(item_id): history
-                for item_id, raw_history in data.items()
-                if (history := self._normalise_history(raw_history))
-            }
-        return {}
+        return data if isinstance(data, dict) else {}
+
+    def _read_all(self, *, strict=False) -> dict[str, list[dict[str, str]]]:
+        return {
+            item_id: history
+            for item_id, raw_history in self._read_raw(strict=strict).items()
+            if (history := self._normalise_history(raw_history))
+        }
 
     def read(self, item_id: str, *, strict: bool = False) -> list[dict[str, str]]:
-        return self._read_all(strict=strict).get(item_id, [])
+        raw = self._read_raw(strict=strict).get(item_id, [])
+        history = self._normalise_history(raw)
+        if strict and (not isinstance(raw, list) or len(history) != len(raw)):
+            raise ValueError("Invalid conversation history")
+        return history
 
     def read_all(self) -> dict[str, list[dict[str, str]]]:
         return self._read_all()

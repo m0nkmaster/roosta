@@ -394,6 +394,43 @@ def test_new_recovery_retries_after_history_read_error(tmp_path, monkeypatch, er
     assert transcript.read_bytes() == opening
 
 
+@pytest.mark.parametrize("broken", ["{", '{"chat:000000000001":{}}', '{"chat:000000000001":[null]}'],
+                         ids=["invalid-json", "invalid-chat", "invalid-entry"])
+def test_start_retries_pending_new_after_history_repair(tmp_path, server, monkeypatch, ready_chat, broken):
+    router, history = server
+    proposed = "chat:000000000001"
+    state = tg.State(42, 1, 9, int(time.time()), "chat:123456789abc", {"new_item": proposed})
+    path = tmp_path / tg.STATE
+    paths.write_json(path, asdict(state))
+    checkpoint = path.read_bytes()
+    transcript = tmp_path / "history.json"
+    history.append(proposed, "assistant", tg.NEW_CHAT)
+    opening = transcript.read_bytes()
+    transcript.write_text(broken)
+
+    respond = Mock(return_value=httpx.Response(401))
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda: httpx.MockTransport(respond))
+
+    def repair(delay):
+        respond.assert_not_called()
+        assert path.read_bytes() == checkpoint and transcript.read_text() == broken
+        transcript.write_bytes(opening)
+
+    sleep = AsyncMock(side_effect=repair)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    async def restart():
+        await tg.start(tmp_path, router, history)
+    asyncio.run(restart())
+
+    sleep.assert_awaited_once_with(1)
+    respond.assert_called_once()
+    request, = respond.call_args.args
+    assert request.url.path.endswith("/getUpdates") and json.loads(request.content)["offset"] == 9
+    restored = tg.State.load(path)
+    assert restored.item == proposed and restored.offset == 9 and restored.pending is None
+    assert transcript.read_bytes() == opening
+
+
 def test_new_preserves_binding_when_history_write_fails(tmp_path, ready_chat):
     state = tg.State(42, 1, 2, 1, "chat:123456789abc", {"new_item": "chat:000000000001"})
     path = tmp_path / tg.STATE
