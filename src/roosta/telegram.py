@@ -43,16 +43,18 @@ class State:
     pending: dict | None = None
     last_private_update: int = -1
     last_private_message: int = 0
+    switch_failed: bool = False
 
     @classmethod
     def load(cls, path):
         record = json.loads(skills.read_small(path, CHECKPOINT_LIMIT))
         required = {"user", "since", "offset", "claimed_at", "item", "last_private_update", "last_private_message"}
-        if not isinstance(record, dict) or set(record) - {"pending"} != required:
+        if not isinstance(record, dict) or set(record) - {"pending", "switch_failed"} != required:
             raise ValueError("Incomplete Telegram checkpoint")
         state = cls(**record)
         if (any(type(n) is not int or n < 0 for n in
                 (state.user, state.since, state.offset, state.claimed_at))
+                or type(state.switch_failed) is not bool
                 or type(state.last_private_update) is not int or state.last_private_update < -1
                 or type(state.last_private_message) is not int or state.last_private_message < 0
                 or (state.last_private_update == -1) != (state.last_private_message == 0)
@@ -67,7 +69,8 @@ class State:
             if (state.offset and isinstance(pending, dict) and set(pending) == {"new_rejected"}
                     and isinstance(pending["new_rejected"], str) and 0 < len(pending["new_rejected"].strip()) <= 4096):
                 return state
-            if (not state.offset or not isinstance(pending, dict) or set(pending) != {"item", "text", "message_id"}
+            if (state.switch_failed or not state.offset or not isinstance(pending, dict)
+                    or set(pending) != {"item", "text", "message_id"}
                     or (state.item and state.item != pending["item"])
                     or type(pending["message_id"]) is not int or pending["message_id"] <= 0
                     or not is_general_chat_id(pending["item"]) or not isinstance(pending["text"], str)
@@ -75,10 +78,12 @@ class State:
                 raise ValueError("Invalid pending Telegram message")
         return state
 
-    def finish(self, path, *, item=None):
-        finished = replace(self, item=self.item if item is None else item, pending=None)
+    def finish(self, path, *, item=None, switch_failed=False):
+        finished = replace(self, item=self.item if item is None else item, pending=None,
+                           switch_failed=switch_failed)
         paths.write_json(path, asdict(finished))
         self.item = finished.item
+        self.switch_failed = finished.switch_failed
         self.pending = None
 
     @property
@@ -99,7 +104,7 @@ class State:
             self.finish(path, item=item)
             return
         if setup:
-            notice = f"{setup['title']} in Settings → AI connections and resend your message."
+            notice = f"{setup['title']} in Settings → AI connections, then send /new to start the chat."
             rejected = replace(self, pending={"new_rejected": notice})
             paths.write_json(path, asdict(rejected))
             self.pending = rejected.pending
@@ -305,6 +310,8 @@ def private_message(update, state):
     text = message.get("text")
     if isinstance(text, str) and len(text) > 4096:
         return
+    if "reply_to_message" in message or "external_reply" in message:
+        return None, "reply"
     command_text = ""
     if isinstance(text, str) and text.rstrip() in {"/new", "/start", "/help", "/status"}:
         token = text.rstrip()
@@ -321,7 +328,9 @@ async def process(message, state, workspace, router, history, api):
         return
     text, command_text = message
     new = command_text == "/new"
-    if not isinstance(text, str) or not text.strip():
+    if command_text == "reply":
+        answer = "Send a standalone message. Roosta cannot route Telegram replies."
+    elif not isinstance(text, str) or not text.strip():
         answer = "Send plain text. Roosta does not download Telegram media."
     elif command_text in {"/start", "/help"}:
         answer = HELP
@@ -333,6 +342,8 @@ async def process(message, state, workspace, router, history, api):
             await send_rejection(api, state, path, notice)
             return
         answer = NEW_CHAT
+    elif state.switch_failed:
+        answer = "The chat switch failed. Send /new to start a chat before resending your message."
     elif ((not state.item or not router.sessions.has_item(state.item))
           and (setup := await asyncio.to_thread(ai_setup_item))):
         answer = f"{setup['title']} in Settings → AI connections and resend your message."
@@ -365,7 +376,7 @@ async def send(api, user, answer):
 
 async def send_rejection(api, state, path, notice):
     pending = state.pending
-    state.finish(path)
+    state.finish(path, switch_failed=True)
     try:
         await send_part(api, state.user, notice)
     except BotError:
@@ -382,7 +393,7 @@ async def backoff(delay, reason):
 
 async def poll(workspace, state, router, history, api):
     delay = 1
-    request_offset = state.offset
+    request_offset = 0
     while True:
         try:
             path = skills.local(workspace, STATE)
@@ -414,7 +425,7 @@ async def poll(workspace, state, router, history, api):
                     text, cmd = message
                     if cmd == "/new":
                         claimed.pending = {"new_item": "chat:" + uuid.uuid4().hex[:12]}
-                    elif isinstance(text, str) and text.strip() and not cmd:
+                    elif not state.switch_failed and isinstance(text, str) and text.strip() and not cmd:
                         claimed.pending = {"item": state.item or "chat:" + uuid.uuid4().hex[:12], "text": text,
                                            "message_id": message_id}
                 if router is not None and router.shutdown_requested:

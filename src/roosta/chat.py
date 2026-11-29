@@ -1043,10 +1043,14 @@ class ChatRouter:
                         summary += "\n\nRecent messages\n" + recent
                 uploads = item.get("uploaded_files") or []
                 if (message or uploads) and self._persistent_history:
-                    self._persistent_history.append(item_id, "user", message, [
+                    message_key = item.get("telegram_message_key") if is_general_chat_id(item_id) else None
+                    appended = self._persistent_history.append(item_id, "user", message, [
                         {key: upload.get(key) for key in ("id", "name", "size", "image")}
                         for upload in uploads],
-                        telegram_message_key=item.get("telegram_message_key") if is_general_chat_id(item_id) else None)
+                        telegram_message_key=message_key)
+                    if message_key is not None and not appended:
+                        yield {"kind": "reply_end", "run_id": run_id}
+                        return
                 sid = await self._ensure_session(item_id, item, record, connection_id)
             except ValueError as exc:  # e.g. Cursor could not create a chat for this account
                 yield {"kind": "error", "payload": {"reason": str(exc)}, "run_id": run_id}

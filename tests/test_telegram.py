@@ -325,7 +325,7 @@ def test_interrupted_new_routes_waiting_follow_up_to_claimed_chat(tmp_path, serv
     monkeypatch.setattr(router, "start_turn", start)
     api = AsyncMock(side_effect=[batch, None, tg.BotError(401)])
     asyncio.run(tg.poll(tmp_path, saved, router, history, api))
-    assert api.await_args_list[0].args[1]["offset"] == 9
+    assert api.await_args_list[0].args[1]["offset"] == 0
     start.assert_called_once()
     target, _, message = start.call_args.args
     assert (target, message) == (item, "follow-up")
@@ -528,7 +528,7 @@ def test_start_retries_pending_new_after_history_repair(tmp_path, server, monkey
     sleep.assert_awaited_once_with(1)
     respond.assert_called_once()
     request, = respond.call_args.args
-    assert request.url.path.endswith("/getUpdates") and json.loads(request.content)["offset"] == 9
+    assert request.url.path.endswith("/getUpdates") and json.loads(request.content)["offset"] == 0
     restored = tg.State.load(path)
     assert restored.item == proposed and restored.offset == 9 and restored.pending is None
     assert transcript.read_bytes() == opening
@@ -668,7 +668,7 @@ def test_checkpoint_survives_failed_delivery_and_restart(tmp_path, binding, monk
         assert offsets == [0, 6]
         async def restarted(method, data, *, claimed_at=None):
             if method == "getUpdates":
-                if data["offset"] == 6:
+                if data["offset"] == 0:
                     return [incoming(5, "5"), incoming(6, "6"), incoming(6, "6")]
                 raise tg.BotError(401)
         await tg.poll(tmp_path, tg.State.load(path), Mock(shutdown_requested=False), None, restarted)
@@ -713,7 +713,8 @@ def test_new_chat_requires_ready_account_before_binding(tmp_path, server, monkey
     assert history.read_all() == {}
     action = "Install your AI software" if missing == "runtime" else "Connect your AI"
     notice, = [c.args[1]["text"] for c in api.await_args_list if c.args[0] == "sendMessage"]
-    assert notice == f"{action} in Settings → AI connections and resend your message."
+    instruction = ", then send /new to start the chat." if "entities" in update["message"] else " and resend your message."
+    assert notice == f"{action} in Settings → AI connections{instruction}"
 
 
 def test_rejected_new_keeps_existing_chat_after_failed_notice(tmp_path, server, monkeypatch):
@@ -729,7 +730,7 @@ def test_rejected_new_keeps_existing_chat_after_failed_notice(tmp_path, server, 
     api = AsyncMock(side_effect=[batch, tg.BotError(401)])
     asyncio.run(tg.poll(tmp_path, state, router, history, api))
     method, payload = api.await_args.args
-    assert method == "sendMessage" and "resend your message" in payload["text"]
+    assert method == "sendMessage" and "send /new" in payload["text"]
 
     path = tmp_path / tg.STATE
     saved = tg.State.load(path)
@@ -744,9 +745,9 @@ def test_rejected_new_keeps_existing_chat_after_failed_notice(tmp_path, server, 
     accepted = AsyncMock(side_effect=[None, batch, None, tg.BotError(401)])
     asyncio.run(tg.poll(tmp_path, tg.State.load(path), router, history, accepted))
     assert accepted.await_args_list[0].args == ("sendMessage", payload)
-    assert accepted.await_args_list[1].args[1]["offset"] == 10
-    reply.assert_awaited_once()
-    assert (reply.await_args.args[1].item, reply.await_args.args[2]) == (item, "follow-up")
+    assert accepted.await_args_list[1].args[1]["offset"] == 0
+    reply.assert_not_awaited()
+    assert "Send /new" in accepted.await_args_list[2].args[1]["text"]
     restored = tg.State.load(path)
     assert restored.item == item and restored.offset == 11 and restored.pending is None
     assert history.read_all() == original
@@ -811,7 +812,7 @@ def test_rejection_notice_checkpoint(tmp_path, server, monkeypatch, reason, deli
     assert history.read_all() == {}
     retry = AsyncMock(side_effect=[[incoming(9)], tg.BotError(401)])
     asyncio.run(tg.poll(tmp_path, saved, router, history, retry))
-    assert [c.args[1]["offset"] for c in retry.await_args_list] == [10, 10]
+    assert [c.args[1]["offset"] for c in retry.await_args_list] == [0, 10]
     restored = tg.State.load(path)
     assert restored.pending is None and restored.offset == 10
     if delivered:
@@ -1041,10 +1042,11 @@ def test_expired_offset_reused_update_keeps_both_messages(tmp_path, server, monk
     assert tg.State.load(path).pending is None
 
 
-def test_stale_offset_accepts_new_telegram_sequence(tmp_path, binding, monkeypatch):
+@pytest.mark.parametrize("apparent_age", [60, 8 * 86400])
+def test_restart_accepts_new_telegram_sequence(tmp_path, binding, monkeypatch, apparent_age):
     state, _ = binding
     state.offset = 10000
-    state.claimed_at = int(time.time()) - 8 * 86400
+    state.claimed_at = int(time.time()) - apparent_age
     process = AsyncMock()
     monkeypatch.setattr(tg, "process", process)
     api = AsyncMock(side_effect=[[incoming(3)], tg.BotError(401)])
@@ -1063,16 +1065,14 @@ def test_sleep_before_request_write_preserves_fresh_low_id(tmp_path, binding, mo
     monkeypatch.setattr(tg, "time", clock)
     process = AsyncMock()
     monkeypatch.setattr(tg, "process", process)
-    if before_selection:
-        clock.time.return_value += jump
-    pending = [incoming(3)]
+    pending = [incoming(3, message_id=201)]
     offsets = []
     attempts = []
 
     class Transport(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request):
             attempts.append(request)
-            if len(attempts) == 1 and not before_selection:
+            if len(attempts) == 2 and not before_selection:
                 clock.time.return_value += jump
             try:
                 offset = json.loads(await request.aread())["offset"]
@@ -1081,6 +1081,10 @@ def test_sleep_before_request_write_preserves_fresh_low_id(tmp_path, binding, mo
                 clock.time.return_value = state.claimed_at
                 raise
             offsets.append(offset)
+            if len(attempts) == 1:
+                if before_selection:
+                    clock.time.return_value += jump
+                return httpx.Response(200, json={"ok": True, "result": [incoming(99)]})
             pending[:] = [update for update in pending if update["update_id"] >= offset]
             if not pending:
                 return httpx.Response(401)
@@ -1088,9 +1092,9 @@ def test_sleep_before_request_write_preserves_fresh_low_id(tmp_path, binding, mo
 
     monkeypatch.setattr(httpx, "AsyncHTTPTransport", Transport)
     asyncio.run(tg.run(tmp_path, state, Mock(shutdown_requested=False), None))
-    assert offsets == [0, 4]
-    assert len(attempts) == (2 if before_selection else 3)
-    process.assert_awaited_once()
+    assert offsets == [0, 0, 4]
+    assert len(attempts) == (3 if before_selection else 4)
+    assert process.await_count == 2
     assert process.await_args.args[1].offset == 4
 
 
@@ -1118,7 +1122,7 @@ def test_poll_processes_returned_batch_after_clock_jump(tmp_path, binding, monke
         raise tg.BotError(401)
 
     asyncio.run(tg.poll(tmp_path, state, None, None, api))
-    assert offsets == [100, 0, 4]
+    assert offsets == [0, 0, 4]
     assert [call.args[1]["offset"] for call in write.call_args_list] == [101, 101, 4, 4]
     assert [(c.args[0], c.args[1].offset) for c in process.await_args_list] == [
         (("hello", ""), 101), (("hello", ""), 4)]
@@ -1277,6 +1281,7 @@ def test_setup_notice_lost_response_is_consumed(tmp_path, server, monkeypatch, r
     if recovering:
         state.offset, state.claimed_at = 10, int(time.time())
         state.pending = {"new_item": "chat:000000000001"}
+        state.last_private_update, state.last_private_message = 9, 109
     paths.write_json(path, asdict(state))
     monkeypatch.setattr(tg, "ai_setup_item", lambda: {"title": "Connect your AI"})
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
@@ -1325,3 +1330,73 @@ def test_restore_during_unavailable_readiness(tmp_path, monkeypatch, damaged):
         assert asyncio.run(state.recover(history, path)) is None
         assert tg.State.load(path).item == proposed and state.pending is None
     assert json.loads(transcript.read_text()) == {proposed: entries}
+
+
+@pytest.mark.parametrize("text,terminal", [(" hello ", "reply_end"), ("changed", "error")])
+def test_keyed_turn_stops_before_session_on_replay(server, monkeypatch, text, terminal):
+    router, history = server
+    item = "chat:123456789abc"
+    key = "42:109"
+    history.append(item, "user", "hello", telegram_message_key=key)
+    monkeypatch.setattr(router.sessions, "connection", Mock(return_value="test"))
+    session = AsyncMock()
+    monkeypatch.setattr(router, "_ensure_session", session)
+
+    async def turn():
+        return [event async for event in router.run_turn(item, {"telegram_message_key": key}, text)]
+
+    event, = asyncio.run(turn())
+    assert event["kind"] == terminal
+    if terminal == "error":
+        assert "conflicting transcript text" in event["payload"]["reason"]
+    session.assert_not_awaited()
+    assert [row["text"] for row in history.read(item)] == ["hello"]
+
+
+def test_interrupted_switch_rejection_blocks_text_until_successful_new(tmp_path, server, monkeypatch):
+    router, history = server
+    path = tmp_path / tg.STATE
+    old = "chat:123456789abc"
+    router.sessions.set(old, "old-session")
+    monkeypatch.setattr(tg, "ai_setup_item", lambda: {"title": "Connect your AI"})
+    rejected = AsyncMock(side_effect=[[incoming_command(8, "/new")], asyncio.CancelledError])
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(tg.poll(tmp_path, tg.State(42, 1, item=old), router, history, rejected))
+
+    monkeypatch.setattr(tg, "ai_setup_item", lambda: None)
+    reply = AsyncMock(return_value="ok")
+    monkeypatch.setattr(tg, "reply", reply)
+    blocked = AsyncMock(side_effect=[[incoming(9, "private follow-up")], asyncio.CancelledError])
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(tg.poll(tmp_path, tg.State.load(path), router, history, blocked))
+    assert "Send /new" in blocked.await_args.args[1]["text"]
+    state = tg.State.load(path)
+    assert state.switch_failed and state.pending is None and state.item == old
+    assert history.read_all() == {}
+    reply.assert_not_awaited()
+
+    retry = AsyncMock(side_effect=[[incoming_command(10, "/new"), incoming(11, "resending")],
+                                 None, None, tg.BotError(401)])
+    asyncio.run(tg.poll(tmp_path, state, router, history, retry))
+    selected = tg.State.load(path)
+    assert not selected.switch_failed and selected.item != old
+    reply.assert_awaited_once()
+    assert (reply.await_args.args[1].item, reply.await_args.args[2]) == (selected.item, "resending")
+
+
+@pytest.mark.parametrize("field", ["reply_to_message", "external_reply"])
+def test_reply_after_chat_switch_declined_before_claiming_text(tmp_path, server, monkeypatch, ready_chat, field):
+    router, history = server
+    old = "chat:123456789abc"
+    update = incoming(9, "revise the old draft")
+    update["message"][field] = {"message_id": 103}
+    reply = AsyncMock()
+    monkeypatch.setattr(tg, "reply", reply)
+    api = AsyncMock(side_effect=[[incoming_command(8, "/new"), update], None, asyncio.CancelledError])
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(tg.poll(tmp_path, tg.State(42, 1, item=old), router, history, api))
+    assert "standalone message" in api.await_args.args[1]["text"]
+    saved = tg.State.load(tmp_path / tg.STATE)
+    assert saved.item != old and saved.pending is None and saved.offset == 10
+    assert [row["text"] for row in history.read(saved.item)] == [tg.NEW_CHAT]
+    reply.assert_not_awaited()
