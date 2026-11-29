@@ -1,5 +1,6 @@
 import asyncio
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -11,11 +12,13 @@ from roosta import app as appmod
 from roosta import chat as cmod
 from roosta import claude_code
 from roosta import claude_guard
+from roosta import permissions
+
+SETTINGS = Path("/settings.json")
 
 
 @pytest.fixture
 def claude(monkeypatch, tmp_path):
-    monkeypatch.setattr(claude_code, "CLAUDE_CONFIG_DIR", tmp_path / "claude-config")
     monkeypatch.setattr(claude_code, "CLAUDE_PROJECTS", tmp_path / "projects")
     monkeypatch.delenv("CLAUDE_MODEL", raising=False)
     monkeypatch.setattr(claude_code, "WORKSPACE_ENV_FILE", tmp_path / "missing.env")
@@ -37,17 +40,19 @@ def test_translate_permissions_maps_cursor_profile():
 
 
 def test_profiles_keep_push_denied_unless_unrestricted(claude):
-    safe = json.loads(claude_code.claude_settings("safe").read_text())
-    open_ = json.loads(claude_code.claude_settings("unrestricted").read_text())
+    settings = lambda profile: json.loads(claude_code.claude_settings(
+        permissions.for_run(profile, claude), claude / f"{profile}.json").read_text())
+    safe, open_ = settings("safe"), settings("unrestricted")
     assert "Bash(git push:*)" in safe["permissions"]["deny"]
-    assert open_["permissions"]["deny"] == []
+    assert not any(rule.startswith("Bash(") for rule in open_["permissions"]["deny"])
+    assert shlex.split(open_["hooks"]["PreToolUse"][0]["hooks"][0]["command"])[2:] == []  # no MCP keywords
     guard = safe["hooks"]["PreToolUse"][0]
     assert guard["matcher"] == "mcp__.*"
     assert "send" in guard["hooks"][0]["command"]
     assert not {"Bash(rm:*)", "Bash(git reset:*)", "Bash(git clean:*)", "Bash(curl:*)", "Bash(wget:*)"} & set(
         safe["permissions"]["deny"])
     with pytest.raises(ValueError):
-        claude_code.claude_settings("git-push")
+        permissions.for_run("git-push", claude)
 
 
 def test_guard_blocks_write_shaped_mcp_tools_case_insensitively():
@@ -62,24 +67,25 @@ def test_guard_blocks_write_shaped_mcp_tools_case_insensitively():
 def test_claude_args_mint_then_resume_session(claude, monkeypatch):
     monkeypatch.delenv("CLAUDE_MODEL", raising=False)
     sid = "11111111-1111-4111-8111-111111111111"
-    first = claude_code.claude_args(session_id=sid, model="bad model;")
+    first = claude_code.claude_args(settings=SETTINGS, session_id=sid, model="bad model;")
     assert first[first.index("--session-id") + 1] == sid
     assert "--model" not in first and "--effort" not in first  # unsafe ids are dropped; no hardcoded default
     monkeypatch.setenv("CLAUDE_MODEL", "claude-opus-5-5@medium")
-    configured = claude_code.claude_args(session_id=sid, model="bad model;")
+    configured = claude_code.claude_args(settings=SETTINGS, session_id=sid, model="bad model;")
     assert configured[configured.index("--model") + 1] == "claude-opus-5-5"
     assert configured[configured.index("--effort") + 1] == "medium"
     monkeypatch.delenv("CLAUDE_MODEL")
-    assert "--model" not in claude_code.claude_args(model="")
-    assert "--model" not in claude_code.claude_args(model="@high")
-    assert claude_code.claude_args(model="@high")[claude_code.claude_args(model="@high").index("--effort") + 1] == "high"
-    explicit = claude_code.claude_args(model="sonnet@high")
+    assert "--model" not in claude_code.claude_args(settings=SETTINGS, model="")
+    assert "--model" not in claude_code.claude_args(settings=SETTINGS, model="@high")
+    assert claude_code.claude_args(settings=SETTINGS, model="@high")[claude_code.claude_args(settings=SETTINGS, model="@high").index("--effort") + 1] == "high"
+    explicit = claude_code.claude_args(settings=SETTINGS, model="sonnet@high")
     assert explicit[explicit.index("--model") + 1] == "sonnet" and explicit[explicit.index("--effort") + 1] == "high"
     assert first[first.index("--permission-mode") + 1] == "dontAsk"
+    assert first[first.index("--settings") + 1] == str(SETTINGS)
     assert first[-1] == sid  # prompt goes on stdin, never argv
     (claude / "projects" / "-workspace").mkdir(parents=True)
     (claude / "projects" / "-workspace" / f"{sid}.jsonl").write_text("{}\n")
-    again = claude_code.claude_args(session_id=sid, model="opus")
+    again = claude_code.claude_args(settings=SETTINGS, session_id=sid, model="opus")
     assert again[again.index("--resume") + 1] == sid
     assert again[again.index("--model") + 1] == "opus"
 
@@ -156,10 +162,10 @@ def test_claude_model_effort_suffix_becomes_the_effort_flag():
     for unsafe in ("bad model", "-x", "opus;rm", "opus@HIGH", "a@b@c", "", "opus@"):
         assert not claude_code.is_claude_model(unsafe)
     assert claude_code.is_claude_effort_only("@high") and not claude_code.is_claude_effort_only("high")
-    args = claude_code.claude_args(model="sonnet@high")
+    args = claude_code.claude_args(settings=SETTINGS, model="sonnet@high")
     assert args[args.index("--model") + 1] == "sonnet"
     assert args[args.index("--effort") + 1] == "high"
-    assert "--effort" not in claude_code.claude_args(model="haiku")
+    assert "--effort" not in claude_code.claude_args(settings=SETTINGS, model="haiku")
 
 
 def test_claude_env_reads_provider_settings_from_workspace_env(tmp_path):
@@ -176,7 +182,7 @@ def test_frozen_hook_quotes_app_path_and_uses_bundled_guard(claude, monkeypatch)
     monkeypatch.setattr(claude_code.sys, "frozen", True, raising=False)
     executable = "/Applications/Roosta Test.app/Contents/Resources/roosta-backend/roosta-backend"
     monkeypatch.setattr(claude_code.sys, "executable", executable)
-    settings = json.loads(claude_code.claude_settings("safe").read_text())
+    settings = json.loads(claude_code.claude_settings(permissions.for_run("safe", claude), claude / "s.json").read_text())
     command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     args = shlex.split(command)
     assert args[:2] == [executable, "--claude-guard"]

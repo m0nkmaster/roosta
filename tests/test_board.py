@@ -86,7 +86,7 @@ def test_connector_write_commands_join_every_policy(tmp_path, monkeypatch):
     merged = policies.safe()
     assert merged["deny"] == ["Shell(rm)", "Shell(chat:post*)", "Shell(msteams:teams_send_message*)"]
 
-    settings = json.loads(claude_code.claude_settings("safe", tmp_path / "claude").read_text())
+    settings = json.loads(claude_code.claude_settings(policies.for_run("safe", tmp_path), tmp_path / "c.json").read_text())
     assert "Bash(msteams teams_send_message:*)" in settings["permissions"]["deny"]
 
 

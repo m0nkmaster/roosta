@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import shutil
@@ -19,6 +20,7 @@ from roosta import ai_settings
 from roosta import board
 from roosta import task_config
 from roosta import ai_backend, ai_connections as connections, ai_runtime, app, chat, pi_agent
+from roosta import claude_code, permissions
 
 
 @pytest.fixture
@@ -146,6 +148,47 @@ def test_claude_package_and_private_permissions(accounts, tmp_path, monkeypatch,
                 for root in (connections.CONNECTIONS_DIR, ai_runtime.RUNTIME_ROOT):
                     assert f'{tool}(/{root.resolve()}/**)' in permissions['deny']
     assert settings[False] != settings[True]
+
+
+@pytest.mark.parametrize('profile', ['safe', 'unrestricted'])
+@pytest.mark.parametrize('editable', [False, True])
+def test_run_policy_protects_private_roots_and_installed_package(accounts, tmp_path, monkeypatch, profile, editable):
+    package = tmp_path / 'checkout/src/roosta'
+    package.mkdir(parents=True)
+    (tmp_path / 'installed').symlink_to(package)
+    monkeypatch.setattr(paths, 'APP_ROOT', tmp_path / 'installed')
+    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', tmp_path / 'runtimes')
+    workspace = package.parents[1] if editable else tmp_path / 'office'
+    policy = permissions.for_run(profile, workspace)
+    roots = [str(connections.CONNECTIONS_DIR.resolve()), str((tmp_path / 'runtimes').resolve())]
+    assert policy['protected'] == roots and policy['unrestricted'] == (profile == 'unrestricted')
+    assert {f'{tool}({root}/**)' for root in roots for tool in ('Read', 'Write')} <= set(policy['deny'])
+    assert (f'Write({package.resolve()}/**)' in policy['deny']) == (not editable)
+    assert policy.get('readOnlyRoot') == (None if editable else str(package.resolve()))
+    assert ('Shell(git:push*)' in policy['deny']) == (profile == 'safe')
+    with pytest.raises(ValueError, match='permission profile'):
+        permissions.for_run('git-push', workspace)
+
+
+@pytest.mark.parametrize('provider', ['anthropic', 'cursor', 'openai'])
+@pytest.mark.parametrize('profile', ['safe', 'unrestricted'])
+def test_every_runtime_enforces_the_same_run_policy(accounts, tmp_path, provider, profile):
+    account = accounts[0](provider, **({'auth': 'cli'} if provider == 'anthropic' else {}))
+    workspace = tmp_path / 'office'
+    run = ai_backend.prepare(account['id'], str(workspace), profile=profile)
+    policy = permissions.for_run(profile, workspace)
+    if run.backend == 'claude':
+        allow, deny, keywords = claude_code.translate_permissions(policy)
+        settings = json.loads(Path(run.args[run.args.index('--settings') + 1]).read_text())
+        assert settings['permissions'] == {'allow': claude_code.BASE_ALLOW + allow, 'deny': deny}
+        assert shlex.split(settings['hooks']['PreToolUse'][0]['hooks'][0]['command'])[2:] == keywords
+    elif run.backend == 'cursor':
+        config = json.loads((Path(run.env['CURSOR_CONFIG_DIR']) / 'cli-config.json').read_text())
+        assert config['permissions'] == {'allow': policy['allow'], 'deny': policy['deny']}
+    else:
+        assert json.loads(run.env['ROOSTA_PI_POLICY']) == policy
+    with pytest.raises(ValueError, match='permission profile'):  # Cursor and Pi used to fall back to safe
+        ai_backend.prepare(account['id'], str(workspace), profile='git-push')
 
 
 def test_untested_default_works_and_disconnect_never_falls_back(accounts):

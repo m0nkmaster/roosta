@@ -301,39 +301,21 @@ def prepare(connection_id: str, workspace: str, *, model: str = "", session_id: 
     directory = connections.directory(connection["id"])
     sid = session_id or ("" if backend == CURSOR else str(uuid.uuid4()))  # Cursor mints its own chat ids
     mcp = {"mcpServers": {}} if probe else mcp_config(workspace)
-    workspace_root = Path(workspace).resolve()
-    workspace_key = hashlib.sha256(str(workspace_root).encode()).hexdigest()[:16]
-    private_roots = (connections.CONNECTIONS_DIR.resolve(), ai_runtime.RUNTIME_ROOT.resolve())
-    package = paths.APP_ROOT.resolve()
-    external_package = not package.is_relative_to(workspace_root)
+    workspace_key = hashlib.sha256(str(Path(workspace).resolve()).encode()).hexdigest()[:16]
+    policy = policies.for_run(profile, workspace)
     cursor_config = None
     if backend == CLAUDE:
         mcp_path = directory / f"mcp-{workspace_key}.json"
         paths.write_json(mcp_path, mcp)
-        args = claude_code.claude_args(binary=binary, model=model or None, profile=profile,
+        settings = claude_code.claude_settings(policy, directory / f"permissions-{profile}-{workspace_key}.json")
+        args = claude_code.claude_args(binary=binary, model=model or None, settings=settings,
                                       session_id=sid, partial=True, projects=claude_projects(connection))
-        settings_index = args.index("--settings") + 1
-        settings = json.loads(Path(args[settings_index]).read_text())
-        permissions = settings["permissions"]
-        for protected in private_roots:
-            for tool in ("Read", "Edit", "Write"):
-                permissions["deny"].append(f"{tool}(/{protected}/**)")
-        if external_package:
-            for tool in ("Edit", "Write"):
-                permissions["deny"].append(f"{tool}(/{package}/**)")
-        settings_path = directory / f"permissions-{profile}-{workspace_key}.json"
-        paths.write_json(settings_path, settings)
-        args[settings_index] = str(settings_path)
         args.extend(["--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(mcp_path)])
         if probe:
             args.extend(["--tools", "Read", "--allowedTools", "Read"])
     elif backend == CURSOR:
-        permissions = ({"allow": ["Read(**)", "Write(**)"], "deny": []} if profile == "unrestricted" else
-                       policies.safe())
-        permissions["deny"] += [f"{tool}({root}/**)" for root in private_roots for tool in ("Read", "Write")]
-        if external_package:
-            permissions["deny"].append(f"Write({package}/**)")
-        cursor_config = cursor_agent.run_config(directory / "cursor", permissions, mcp)
+        rules = {"allow": policy["allow"], "deny": policy["deny"]}
+        cursor_config = cursor_agent.run_config(directory / "cursor", rules, mcp)
         env["CURSOR_CONFIG_DIR"] = cursor_config.name
         args = cursor_agent.cursor_args(workspace=workspace, session_id=sid, model=model, binary=binary)
     else:
@@ -361,12 +343,6 @@ def prepare(connection_id: str, workspace: str, *, model: str = "", session_id: 
                             "input": ["text"], "contextWindow": 32768, "maxTokens": 8192,
                             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}],
             }}})
-        policy = policies.safe()
-        if profile == "unrestricted":
-            policy = {"allow": [], "deny": [], "unrestricted": True}
-        policy["protected"] = [str(p) for p in private_roots]
-        if external_package:
-            policy["readOnlyRoot"] = str(package)
         env["ROOSTA_PI_POLICY"] = json.dumps(policy)
         args = pi_agent.pi_args(binary, connection, model, pi_dir, sid, workspace)
         if effort:
