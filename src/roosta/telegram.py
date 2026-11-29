@@ -176,13 +176,14 @@ def command(action, workspace: Path, user: int | None):
                     return 1
                 store = ai_connections._keyring()
                 key = account(workspace, user)
-                store.set_password(SERVICE, key, token)
                 try:
+                    store.set_password(SERVICE, key, token)
                     since = asyncio.run(telegram_time(token))
                     ready_at = time.monotonic() + 1
                     paths.write_json(path, asdict(State(user, since)))
-                except Exception:
-                    store.delete_password(SERVICE, key)
+                except BaseException:
+                    if not path.exists() and store.get_password(SERVICE, key) == token:
+                        store.delete_password(SERVICE, key)
                     raise
                 while (remaining := ready_at - time.monotonic()) > 0:
                     time.sleep(remaining)

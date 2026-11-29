@@ -1,6 +1,7 @@
 import asyncio, json, os, re, shutil, subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import signal
 import pytest
 import yaml
 from roosta import scheduler
@@ -123,6 +124,48 @@ def test_cursor_create_chat_drops_the_custom_config_dir(tmp_path, monkeypatch):
     assert captured["args"] == ("/x/agent", "create-chat")
     assert captured["kwargs"]["stdin"] == asyncio.subprocess.DEVNULL
     assert captured["kwargs"]["env"] == {"CURSOR_API_KEY": "key"}
+
+
+@pytest.mark.parametrize("phase", ["spawn", "communicate"])
+def test_cursor_create_chat_cancellation_reaps_helper(tmp_path, monkeypatch, phase):
+    async def run():
+        reached = asyncio.Event()
+        release_spawn = asyncio.Event()
+        killed = asyncio.Event()
+
+        class Child:
+            pid = 12345
+            returncode = None
+
+            async def communicate(self):
+                reached.set()
+                await killed.wait()
+                self.returncode = -signal.SIGKILL
+                return b"", b""
+
+        child = Child()
+
+        async def spawn(*args, **kwargs):
+            if phase == "spawn":
+                reached.set()
+                await release_spawn.wait()
+            return child
+
+        def killpg(pid, sig):
+            assert (pid, sig) == (child.pid, signal.SIGKILL)
+            killed.set()
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+        monkeypatch.setattr(os, "killpg", killpg)
+        task = asyncio.create_task(camod.create_chat("/x/agent", {}, str(tmp_path)))
+        await asyncio.wait_for(reached.wait(), 1)
+        task.cancel()
+        release_spawn.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 1)
+        assert child.returncode == -signal.SIGKILL
+
+    asyncio.run(run())
 
 
 from roosta import chat as cmod

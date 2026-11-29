@@ -88,6 +88,38 @@ def test_cli_binding_secret_and_runner_lock(tmp_path, monkeypatch, capsys, teleg
     assert "configured for user 42" in output and "fixture" not in output
 
 
+@pytest.mark.parametrize("interrupt_at", ["token_stored", "before_binding", "binding_committed"])
+def test_configure_interrupt_keeps_token_only_for_committed_binding(tmp_path, monkeypatch, telegram_date, interrupt_at):
+    (tmp_path / ".roosta").mkdir()
+    tokens = {}
+
+    def store(service, account, token):
+        tokens[service, account] = token
+        if interrupt_at == "token_stored":
+            raise KeyboardInterrupt
+
+    keyring = Mock(set_password=store, get_password=lambda *key: tokens.get(key),
+                   delete_password=lambda *key: tokens.pop(key))
+    monkeypatch.setattr(tg.ai_connections, "_keyring", lambda: keyring)
+    monkeypatch.setattr(tg.getpass, "getpass", lambda _: "123:fixture")
+    write = paths.write_json
+
+    def interrupt_write(path, data):
+        if interrupt_at == "binding_committed":
+            write(path, data)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(paths, "write_json", interrupt_write)
+    with pytest.raises(KeyboardInterrupt):
+        tg.command("configure", tmp_path, 42)
+
+    committed = interrupt_at == "binding_committed"
+    assert (tmp_path / tg.STATE).exists() == committed
+    assert bool(tokens) == committed
+    assert tg.command("disconnect", tmp_path, None) == 0
+    assert not tokens and not (tmp_path / tg.STATE).exists()
+
+
 @pytest.mark.parametrize("override", [False, True], ids=["saved", "explicit"])
 def test_cli_disconnect_targets_same_workspace_as_start(tmp_path, monkeypatch, capsys, override):
     saved, running, explicit = (tmp_path / name for name in ("saved", "running", "explicit"))
