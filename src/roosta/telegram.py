@@ -58,7 +58,11 @@ class State:
             if (state.offset and isinstance(pending, dict) and set(pending) == {"new_item"}
                     and is_general_chat_id(pending["new_item"])):
                 return state
+            if (state.offset and isinstance(pending, dict) and set(pending) == {"new_rejected"}
+                    and isinstance(pending["new_rejected"], str) and 0 < len(pending["new_rejected"].strip()) <= 4096):
+                return state
             if (not state.offset or not isinstance(pending, dict) or set(pending) != {"item", "text", "message_id"}
+                    or (state.item and state.item != pending["item"])
                     or type(pending["message_id"]) is not int or pending["message_id"] <= 0
                     or not is_general_chat_id(pending["item"]) or not isinstance(pending["text"], str)
                     or not pending["text"].strip() or len(pending["text"]) > 4096):
@@ -85,15 +89,20 @@ class State:
             self.finish(path, item=item)
             return
         if setup := await asyncio.to_thread(ai_setup_item):
-            self.finish(path)
-            return setup
+            notice = f"{setup['title']} in Settings → AI connections and resend your message."
+            rejected = replace(self, pending={"new_rejected": notice})
+            paths.write_json(path, asdict(rejected))
+            self.pending = rejected.pending
+            return notice
         history.append(item, "assistant", NEW_CHAT, require_empty=True)
         self.finish(path, item=item)
 
     async def recover(self, history, path):
         if self.pending is not None and "new_item" in self.pending:
-            await self.open_new(history, path)
-        elif self.pending is not None:
+            return await self.open_new(history, path)
+        if self.pending is not None:
+            if "new_rejected" in self.pending:
+                return self.pending["new_rejected"]
             history.append(self.pending["item"], "user", self.pending["text"], telegram_message_key=self.message_key)
             self.finish(path, item=self.item or self.pending["item"])
 
@@ -292,8 +301,7 @@ async def process(message, state, workspace, router, history, api):
     elif command_text == "/status":
         answer = f"Open /assistant?item={state.item} on your Roosta server." if state.item else "No current Telegram chat."
     elif new:
-        setup = await state.open_new(history, skills.local(workspace, STATE))
-        answer = f"{setup['title']} in Settings → AI connections and resend your message." if setup else NEW_CHAT
+        answer = await state.open_new(history, skills.local(workspace, STATE)) or NEW_CHAT
     elif ((not state.item or not router.sessions.has_item(state.item))
           and (setup := await asyncio.to_thread(ai_setup_item))):
         answer = f"{setup['title']} in Settings → AI connections and resend your message."
@@ -303,10 +311,14 @@ async def process(message, state, workspace, router, history, api):
             paths.write_json(skills.local(workspace, STATE), {**asdict(state), "item": item})
             state.item = item
         answer = await reply(router, state, text, history)
+    await send(api, state.user, answer)
+
+
+async def send(api, user, answer):
     for part in chunks(answer):
         if not part.strip():
             continue
-        payload = {"chat_id": state.user, "text": part, "link_preview_options": {"is_disabled": True}}
+        payload = {"chat_id": user, "text": part, "link_preview_options": {"is_disabled": True}}
         while True:
             try:
                 await api("sendMessage", payload)
@@ -327,14 +339,15 @@ async def poll(workspace, state, router, history, api):
     delay = 1
     while True:
         try:
-            await state.recover(history, skills.local(workspace, STATE))
+            path = skills.local(workspace, STATE)
+            if notice := await state.recover(history, path):
+                await send(api, state.user, notice)
+                state.finish(path)
             # Telegram expires updates after 24h and may randomise IDs after a week idle.
             poll_started = time.time()
             offset = state.offset if poll_started - state.claimed_at < OFFSET_EXPIRY else 0
             updates = await api("getUpdates", {"timeout": 6, "offset": offset, "allowed_updates": ["message"]},
                                 expires_at=state.claimed_at + OFFSET_EXPIRY if offset else None)
-            if time.time() - poll_started >= OFFSET_EXPIRY:
-                continue
             for update in updates:
                 uid = update["update_id"]
                 if type(uid) is not int or uid < offset:
@@ -389,6 +402,7 @@ async def run(workspace, state, router, history):
         while state.pending is not None:
             try:
                 await state.recover(history, skills.local(workspace, STATE))
+                break  # A rejected /new still needs the transport to deliver its notice.
             except Exception as exc:
                 delay = await backoff(delay, type(exc).__name__)
         if router is None:

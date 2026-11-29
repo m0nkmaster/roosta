@@ -350,9 +350,26 @@ def test_restart_new_with_setup_unavailable(tmp_path, server, monkeypatch, after
 
     restored = tg.State.load(path)
     assert restored.item == (proposed if after_opening else old)
-    assert restored.offset == 9 and restored.pending is None
+    assert restored.offset == 9
+    assert (restored.pending is None) == after_opening
     assert setup.call_count == int(not after_opening)
     assert [row["text"] for row in history.read(proposed)] == ([tg.NEW_CHAT] if after_opening else [])
+
+
+def test_mismatched_pending_item_blocks_recovery(tmp_path, binding):
+    path = tmp_path / tg.STATE
+    selected, other = "chat:123456789abc", "chat:000000000001"
+    state = tg.State(42, 1, 2, 1, selected, {"item": other, "text": "hello", "message_id": 109})
+    paths.write_json(path, asdict(state))
+    transcript = tmp_path / ".roosta/state/assistant/chat-history.json"
+    history = chat.ConversationHistoryStore(transcript)
+    history.append(other, "user", "another conversation")
+    checkpoint, original = path.read_bytes(), transcript.read_bytes()
+
+    with pytest.raises(ValueError, match="Invalid pending Telegram message"):
+        tg.State.load(path)
+    assert tg.command("disconnect", tmp_path, None) == 1
+    assert path.read_bytes() == checkpoint and transcript.read_bytes() == original
 
 
 def test_recovery_requires_the_new_chat_opening(tmp_path):
@@ -679,15 +696,15 @@ def test_new_chat_requires_ready_account_before_binding(tmp_path, server, monkey
     state = tg.State.load(tmp_path / tg.STATE)
     start = Mock()
     monkeypatch.setattr(router, "start_turn", start)
-    api = AsyncMock()
-    if update["message"]["text"] == "/new":
-        state.pending = {"new_item": "chat:000000000001"}
-    asyncio.run(process(update, state, tmp_path, router, history, api))
+    api = AsyncMock(side_effect=[[update], None, tg.BotError(401)])
+    asyncio.run(tg.poll(tmp_path, state, router, history, api))
     start.assert_not_called()
-    assert state.item == tg.State.load(tmp_path / tg.STATE).item == ""
+    saved = tg.State.load(tmp_path / tg.STATE)
+    assert saved.item == "" and saved.pending is None
     assert history.read_all() == {}
     action = "Install your AI software" if missing == "runtime" else "Connect your AI"
-    assert api.await_args.args[1]["text"] == f"{action} in Settings → AI connections and resend your message."
+    notice, = [c.args[1]["text"] for c in api.await_args_list if c.args[0] == "sendMessage"]
+    assert notice == f"{action} in Settings → AI connections and resend your message."
 
 
 def test_rejected_new_keeps_existing_chat_after_failed_notice(tmp_path, server, monkeypatch):
@@ -697,16 +714,32 @@ def test_rejected_new_keeps_existing_chat_after_failed_notice(tmp_path, server, 
     history.append(item, "user", "earlier message")
     original = history.read_all()
     monkeypatch.setattr(tg, "ai_setup_item", lambda: {"title": "Connect your AI"})
-    api = AsyncMock(side_effect=[[incoming_command(9, "/new")], tg.BotError(401)])
+    batch = [incoming_command(9, "/new"), incoming(10, "follow-up")]
+    reply = AsyncMock(return_value="reply")
+    monkeypatch.setattr(tg, "reply", reply)
+    api = AsyncMock(side_effect=[batch, tg.BotError(401)])
     asyncio.run(tg.poll(tmp_path, state, router, history, api))
     method, payload = api.await_args.args
     assert method == "sendMessage" and "resend your message" in payload["text"]
 
     path = tmp_path / tg.STATE
     saved = tg.State.load(path)
-    asyncio.run(saved.recover(history, path))
+    assert saved.item == item and saved.offset == 10 and saved.pending is not None
+    monkeypatch.setattr(tg, "ai_setup_item", lambda: None)
+    retry = AsyncMock(side_effect=tg.BotError(401))
+    asyncio.run(tg.poll(tmp_path, saved, router, history, retry))
+    retry.assert_awaited_once_with("sendMessage", payload)
+    reply.assert_not_awaited()
+    assert tg.State.load(path) == saved and history.read_all() == original
+
+    accepted = AsyncMock(side_effect=[None, batch, None, tg.BotError(401)])
+    asyncio.run(tg.poll(tmp_path, tg.State.load(path), router, history, accepted))
+    assert accepted.await_args_list[0].args == ("sendMessage", payload)
+    assert accepted.await_args_list[1].args[1]["offset"] == 10
+    reply.assert_awaited_once()
+    assert (reply.await_args.args[1].item, reply.await_args.args[2]) == (item, "follow-up")
     restored = tg.State.load(path)
-    assert restored.item == item and restored.offset == 10 and restored.pending is None
+    assert restored.item == item and restored.offset == 11 and restored.pending is None
     assert history.read_all() == original
 
 
@@ -1041,7 +1074,7 @@ def test_sleep_before_request_write_preserves_fresh_low_id(tmp_path, binding, mo
     assert process.await_args.args[1].offset == 4
 
 
-def test_poll_spanning_expiry_discards_batch_before_checkpoint(tmp_path, binding, monkeypatch):
+def test_poll_processes_returned_batch_after_clock_jump(tmp_path, binding, monkeypatch):
     state, _ = binding
     clock = Mock()
     clock.time.return_value = state.claimed_at = 1_000_000
@@ -1066,9 +1099,9 @@ def test_poll_spanning_expiry_discards_batch_before_checkpoint(tmp_path, binding
 
     asyncio.run(tg.poll(tmp_path, state, None, None, api))
     assert offsets == [100, 0, 4]
-    assert [call.args[1]["offset"] for call in write.call_args_list] == [4, 4]
-    process.assert_awaited_once()
-    assert process.await_args.args[1].offset == 4
+    assert [call.args[1]["offset"] for call in write.call_args_list] == [101, 101, 4, 4]
+    assert [(c.args[0], c.args[1].offset) for c in process.await_args_list] == [
+        (("hello", ""), 101), (("hello", ""), 4)]
 
 
 def test_slow_first_update_does_not_refresh_batch_checkpoint(tmp_path, binding, monkeypatch):

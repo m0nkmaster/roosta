@@ -280,24 +280,36 @@ def test_conversation_history_persists_until_cleared(tmp_path):
     assert history.read("chat:0123456789ab")
 
 
-def test_conversation_history_hides_control_markers_from_old_replies(tmp_path):
+@pytest.mark.parametrize("marker", ["STATE", "PAUSE", "DEFER", "REMIND", "DONE", "ERROR"])
+def test_conversation_history_hides_control_markers_from_old_replies(tmp_path, marker):
     path = tmp_path / "chat-history.json"
     path.write_text(json.dumps({
         "item-a": [{
             "role": "assistant",
-            "text": 'Draft ready.\n<<<PAUSE>>>{"kind":"message","draft":"Hi","target":"A"}>>>',
+            "text": f'Draft ready.\n<<<{marker}>>>{{"kind":"message","draft":"Hi","target":"A"}}>>>',
         }],
     }))
 
     original = json.loads(path.read_text())["item-a"]
     history = cmod.ConversationHistoryStore(path)
     assert history.read("item-a") == [{"role": "assistant", "text": "Draft ready."}]
+    with pytest.raises(ValueError, match="Invalid conversation history"):
+        history.append("item-a", "user", "Telegram recovery", telegram_message_key="42:109")
     history.append("item-a", "user", "Please revise it.")
     assert json.loads(path.read_text())["item-a"][:-1] == original
     assert _texts(history.read("item-a")) == [
         {"role": "assistant", "text": "Draft ready."},
         {"role": "user", "text": "Please revise it."},
     ]
+
+
+def test_desktop_append_rejects_malformed_legacy_marker(tmp_path):
+    path = tmp_path / "chat-history.json"
+    path.write_text(json.dumps({"item": [{"role": "assistant", "text": "Done.\n<<<DONE>>>{bad}"}]}))
+    original = path.read_bytes()
+    with pytest.raises(ValueError):
+        cmod.ConversationHistoryStore(path).append("item", "user", "Next")
+    assert path.read_bytes() == original
 
 
 def test_topic_store_tracks_item_continuity_and_rotates_bounded_sessions(tmp_path):

@@ -201,7 +201,7 @@ class ToolRoundHold:
         return self._out(out) if out.strip() else ""
 
 
-def extract_marker(text: str, *, strict_pause: bool = False) -> tuple[str, dict | None]:
+def extract_marker(text: str, *, strict_json: bool = False) -> tuple[str, dict | None]:
     """Split assembled assistant text into (prose, control-marker-or-None).
 
     The actor skill ends an actionable turn with a trailing
@@ -214,7 +214,7 @@ def extract_marker(text: str, *, strict_pause: bool = False) -> tuple[str, dict 
     try:
         payload = json.loads(m.group(2))
     except json.JSONDecodeError:
-        if strict_pause and m.group(1) == "PAUSE":
+        if strict_json:
             raise
         payload = {}
     payload["control"] = m.group(1).lower()
@@ -442,7 +442,7 @@ class ConversationHistoryStore:
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
 
-    def _normalise_history(self, data, *, preserve_pause=False) -> list[dict[str, str]]:
+    def _normalise_history(self, data, *, preserve_markers=False) -> list[dict[str, str]]:
         if not isinstance(data, list):
             return []
         history = []
@@ -455,9 +455,9 @@ class ConversationHistoryStore:
                 continue
             text = entry["text"].strip()
             if entry["role"] == "assistant":
-                prose, marker = extract_marker(text, strict_pause=preserve_pause)
+                prose, marker = extract_marker(text, strict_json=preserve_markers)
                 text = prose.strip()
-                if preserve_pause and text and marker and marker["control"] == "pause":
+                if preserve_markers and marker:
                     text = entry["text"]
             files = self._normalise_attachments(entry.get("attachments")) if entry["role"] == "user" else []
             if text or files:
@@ -511,9 +511,9 @@ class ConversationHistoryStore:
             if (history := self._normalise_history(raw_history))
         }
 
-    def _item_history(self, histories, item_id: str, *, strict: bool, preserve_pause=False) -> list[dict[str, str]]:
+    def _item_history(self, histories, item_id: str, *, strict: bool, preserve_markers=False) -> list[dict[str, str]]:
         raw = histories.get(item_id, [])
-        history = self._normalise_history(raw, preserve_pause=preserve_pause)
+        history = self._normalise_history(raw, preserve_markers=preserve_markers)
         # Compare JSON types too: Python considers False equal to an attachment size of 0.
         if strict and json.dumps(history, sort_keys=True) != json.dumps(raw, sort_keys=True):
             raise ValueError("Invalid conversation history")
@@ -533,7 +533,7 @@ class ConversationHistoryStore:
             return False
         histories = self._read_raw(strict=True)
         history = self._item_history(histories, item_id, strict=True,
-                                     preserve_pause=telegram_message_key is None and not require_empty)
+                                     preserve_markers=telegram_message_key is None and not require_empty)
         if require_empty and history:
             raise ValueError("Proposed Telegram chat changed before opening")
         entry = {"role": role, "text": clean, "at": datetime.now(timezone.utc).isoformat()}
