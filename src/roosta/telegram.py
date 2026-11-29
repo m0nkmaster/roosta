@@ -51,9 +51,9 @@ class State:
     @classmethod
     def load(cls, path):
         record = json.loads(skills.read_small(path, CHECKPOINT_LIMIT))
-        required = {"user", "since", "offset", "claimed_at", "item",
+        required = {"user", "since", "offset", "claimed_at", "item", "pending", "switch_failed",
                     "last_private_update", "last_private_message", "replay_secret"}
-        if not isinstance(record, dict) or set(record) - {"pending", "switch_failed"} != required:
+        if not isinstance(record, dict) or set(record) != required:
             raise ValueError("Incomplete Telegram checkpoint")
         state = cls(**record)
         if (any(type(n) is not int or n < 0 for n in
@@ -68,13 +68,15 @@ class State:
             raise ValueError("Invalid Telegram settings")
         if state.pending is not None:
             pending = state.pending
-            if (state.offset and isinstance(pending, dict) and set(pending) == {"new_item"}
+            if not state.last_private_message or state.offset != state.last_private_update + 1:
+                raise ValueError("Invalid pending Telegram claim")
+            if (isinstance(pending, dict) and set(pending) == {"new_item"}
                     and is_general_chat_id(pending["new_item"])):
                 return state
-            if (state.offset and isinstance(pending, dict) and set(pending) == {"new_rejected"}
+            if (isinstance(pending, dict) and set(pending) == {"new_rejected"}
                     and isinstance(pending["new_rejected"], str) and 0 < len(pending["new_rejected"].strip()) <= 4096):
                 return state
-            if (state.switch_failed or not state.offset or not isinstance(pending, dict)
+            if (state.switch_failed or not isinstance(pending, dict)
                     or set(pending) != {"item", "text", "message_id"}
                     or (state.item and state.item != pending["item"])
                     or type(pending["message_id"]) is not int or pending["message_id"] <= 0
@@ -158,6 +160,11 @@ def command(action, workspace: Path, user: int | None):
                         print(f"Could not read the Telegram user ID. Revoke the token via BotFather, "
                               f"remove the old Roosta Telegram entry from your OS keyring, then remove {path}.")
                         return 1
+                    claimed = (record.get("offset") or record.get("claimed_at") or record.get("item")
+                               or record.get("last_private_update", -1) != -1 or record.get("last_private_message")
+                               or record.get("switch_failed"))
+                    if claimed and ("pending" not in record or "switch_failed" not in record):
+                        raise ValueError("Incomplete Telegram checkpoint")
                     if record.get("pending") is not None:
                         history_path = skills.local(workspace, ".roosta/state/assistant/chat-history.json")
                         history = ConversationHistoryStore(history_path)
