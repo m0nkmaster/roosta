@@ -1062,7 +1062,7 @@ class ChatRouter:
             prompt = skills.instructions("actor", self._workspace, Path(self._workspace)) + CHAT_PROMPT.format(
                 user=me.user,
                 style=me.style(),
-                item=json.dumps(item),
+                item=json.dumps({key: value for key, value in item.items() if key != "telegram_message_key"}),
                 message=message or "",
                 now=now.isoformat(),
                 summary=summary,

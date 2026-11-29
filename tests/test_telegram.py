@@ -1477,6 +1477,26 @@ def test_restore_during_unavailable_readiness(tmp_path, monkeypatch, damaged):
     assert json.loads(transcript.read_text()) == {proposed: entries}
 
 
+def test_actor_prompt_omits_local_telegram_message_key(server, monkeypatch, fake_chat_connection):
+    router, history = server
+    item = "chat:123456789abc"
+    message = "Hello from the private chat"
+    state = tg.State(42, 1, item=item, pending={"message_id": 109, "text": message})
+    prompts = []
+
+    async def stream(run, prompt):
+        prompts.append(prompt)
+        yield '{"type":"assistant","timestamp_ms":1,"message":{"content":[{"type":"text","text":"Hi there."}]}}'
+
+    monkeypatch.setattr(chat.ai_backend, "stream", stream)
+    assert asyncio.run(tg.reply(router, state, message, history)) == "Hi there."
+    user_row = history.read(item)[0]
+    assert (user_row["role"], user_row["text"], user_row["telegram_message_key"]) == ("user", message, "42:109")
+    prompt, = prompts
+    assert item in prompt and message in prompt
+    assert "telegram_message_key" not in prompt and "42:109" not in prompt
+
+
 @pytest.mark.parametrize("text,terminal", [(" hello ", "reply_end"), ("changed", "error")])
 def test_keyed_turn_stops_before_session_on_replay(server, monkeypatch, text, terminal):
     router, history = server
