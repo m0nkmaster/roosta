@@ -510,7 +510,8 @@ class ConversationHistoryStore:
     def _item_history(self, histories, item_id: str, *, strict: bool) -> list[dict[str, str]]:
         raw = histories.get(item_id, [])
         history = self._normalise_history(raw)
-        if strict and (not isinstance(raw, list) or len(history) != len(raw)):
+        # Compare JSON types too: Python considers False equal to an attachment size of 0.
+        if strict and json.dumps(history, sort_keys=True) != json.dumps(raw, sort_keys=True):
             raise ValueError("Invalid conversation history")
         return history
 

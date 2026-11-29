@@ -79,7 +79,7 @@ class State:
         item = self.pending["new_item"]
         entries = history.read(item, strict=True)
         if entries:
-            if not any(row["role"] == "assistant" and row["text"] == NEW_CHAT for row in entries):
+            if entries[0]["role"] != "assistant" or entries[0]["text"] != NEW_CHAT:
                 raise ValueError("Proposed Telegram chat is missing its opening")
             # The opening survived an interruption before the binding write.
             self.finish(path, item=item)

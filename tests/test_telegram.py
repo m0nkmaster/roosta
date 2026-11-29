@@ -362,10 +362,41 @@ def test_recovery_requires_the_new_chat_opening(tmp_path):
     paths.write_json(path, asdict(state))
     history = chat.ConversationHistoryStore(tmp_path / "history.json")
     history.append(proposed, "user", "existing conversation")
+    history.append(proposed, "assistant", tg.NEW_CHAT)
+    transcript = (tmp_path / "history.json").read_bytes()
+    checkpoint = path.read_bytes()
     with pytest.raises(ValueError, match="missing its opening"):
         asyncio.run(state.recover(history, path))
     assert tg.State.load(path) == state and state.item == old
-    assert [row["text"] for row in history.read(proposed)] == ["existing conversation"]
+    assert path.read_bytes() == checkpoint
+    assert (tmp_path / "history.json").read_bytes() == transcript
+
+
+@pytest.mark.parametrize("field", [
+    {"telegram_message_key": ["42:109"]},
+    {"attachments": [{"id": "bad", "name": "notes"}]},
+    {"attachments": [{"id": "123456789abc", "name": "notes", "size": False, "image": False}]},
+], ids=["claimed-message-key", "dropped-attachment", "coerced-attachment-size"])
+def test_recovery_rejects_damaged_message_fields(tmp_path, field):
+    old, target = "chat:123456789abc", "chat:000000000001"
+    row = {"role": "user", "text": "hello", **field}
+    if "telegram_message_key" in field:
+        pending = {"item": old, "text": "hello", "message_id": 109}
+        histories = {old: [row]}
+    else:
+        pending = {"new_item": target}
+        histories = {target: [{"role": "assistant", "text": tg.NEW_CHAT}, row]}
+    state = tg.State(42, 1, 2, 1, old, pending)
+    path = tmp_path / tg.STATE
+    transcript = tmp_path / "history.json"
+    paths.write_json(path, asdict(state))
+    paths.write_json(transcript, histories)
+    checkpoint, original = path.read_bytes(), transcript.read_bytes()
+
+    with pytest.raises(ValueError, match="Invalid conversation history"):
+        asyncio.run(state.recover(chat.ConversationHistoryStore(transcript), path))
+    assert path.read_bytes() == checkpoint and tg.State.load(path) == state
+    assert transcript.read_bytes() == original
 
 
 @pytest.mark.parametrize("operation", ["append", "clear"])
