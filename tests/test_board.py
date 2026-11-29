@@ -303,13 +303,21 @@ def test_conversation_history_hides_control_markers_from_old_replies(tmp_path, m
     ]
 
 
-def test_desktop_append_rejects_malformed_legacy_marker(tmp_path):
+@pytest.mark.parametrize("row", [
+    {"role": "assistant", "text": "Done.\n<<<DONE>>>{bad}"},
+    {"role": [], "text": "keep me"},
+    {"role": "user", "text": "  earlier  ", "extra": True},
+    None,
+])
+def test_desktop_append_preserves_raw_rows(tmp_path, row):
     path = tmp_path / "chat-history.json"
-    path.write_text(json.dumps({"item": [{"role": "assistant", "text": "Done.\n<<<DONE>>>{bad}"}]}))
-    original = path.read_bytes()
-    with pytest.raises(ValueError):
-        cmod.ConversationHistoryStore(path).append("item", "user", "Next")
-    assert path.read_bytes() == original
+    path.write_text(json.dumps({"item": [row]}))
+    store = cmod.ConversationHistoryStore(path)
+    store.append("item", "user", "Next")
+    saved, appended = json.loads(path.read_text())["item"]
+    assert saved == row and appended["text"] == "Next"
+    with pytest.raises(ValueError, match="Invalid conversation history"):
+        store.append("item", "user", "Telegram recovery", telegram_message_key="42:109")
 
 
 def test_topic_store_tracks_item_continuity_and_rotates_bounded_sessions(tmp_path):
@@ -671,9 +679,9 @@ def test_history_mutations_preserve_unreadable_file(tmp_path, operation):
     assert path.read_text() == '{"prior":'
 
 
-def test_history_append_rejects_malformed_target(tmp_path):
+def test_history_append_rejects_non_list_target(tmp_path):
     path = tmp_path / "history.json"
-    path.write_text('{"chat":[{"role":[],"text":"keep me"}]}')
+    path.write_text('{"chat":{"role":"user","text":"keep me"}}')
     original = path.read_bytes()
     with pytest.raises(ValueError, match="Invalid conversation history"):
         cmod.ConversationHistoryStore(path).append("chat", "user", "follow-up")

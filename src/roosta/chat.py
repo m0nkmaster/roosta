@@ -201,7 +201,7 @@ class ToolRoundHold:
         return self._out(out) if out.strip() else ""
 
 
-def extract_marker(text: str, *, strict_json: bool = False) -> tuple[str, dict | None]:
+def extract_marker(text: str) -> tuple[str, dict | None]:
     """Split assembled assistant text into (prose, control-marker-or-None).
 
     The actor skill ends an actionable turn with a trailing
@@ -214,8 +214,6 @@ def extract_marker(text: str, *, strict_json: bool = False) -> tuple[str, dict |
     try:
         payload = json.loads(m.group(2))
     except json.JSONDecodeError:
-        if strict_json:
-            raise
         payload = {}
     payload["control"] = m.group(1).lower()
     return prose, payload
@@ -442,7 +440,7 @@ class ConversationHistoryStore:
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
 
-    def _normalise_history(self, data, *, preserve_markers=False) -> list[dict[str, str]]:
+    def _normalise_history(self, data) -> list[dict[str, str]]:
         if not isinstance(data, list):
             return []
         history = []
@@ -455,10 +453,8 @@ class ConversationHistoryStore:
                 continue
             text = entry["text"].strip()
             if entry["role"] == "assistant":
-                prose, marker = extract_marker(text, strict_json=preserve_markers)
+                prose, _ = extract_marker(text)
                 text = prose.strip()
-                if preserve_markers and marker:
-                    text = entry["text"]
             files = self._normalise_attachments(entry.get("attachments")) if entry["role"] == "user" else []
             if text or files:
                 item = {"role": entry["role"], "text": text}
@@ -511,9 +507,9 @@ class ConversationHistoryStore:
             if (history := self._normalise_history(raw_history))
         }
 
-    def _item_history(self, histories, item_id: str, *, strict: bool, preserve_markers=False) -> list[dict[str, str]]:
+    def _item_history(self, histories, item_id: str, *, strict: bool) -> list[dict[str, str]]:
         raw = histories.get(item_id, [])
-        history = self._normalise_history(raw, preserve_markers=preserve_markers)
+        history = self._normalise_history(raw)
         # Compare JSON types too: Python considers False equal to an attachment size of 0.
         if strict and json.dumps(history, sort_keys=True) != json.dumps(raw, sort_keys=True):
             raise ValueError("Invalid conversation history")
@@ -532,8 +528,12 @@ class ConversationHistoryStore:
         if not item_id or role not in self._ROLES or not (clean or files):
             return False
         histories = self._read_raw(strict=True)
-        history = self._item_history(histories, item_id, strict=True,
-                                     preserve_markers=telegram_message_key is None and not require_empty)
+        if telegram_message_key is not None or require_empty:
+            history = self._item_history(histories, item_id, strict=True)
+        else:
+            history = histories.get(item_id, [])
+            if not isinstance(history, list):
+                raise ValueError("Invalid conversation history")
         if require_empty and history:
             raise ValueError("Proposed Telegram chat changed before opening")
         entry = {"role": role, "text": clean, "at": datetime.now(timezone.utc).isoformat()}
@@ -996,7 +996,7 @@ class ChatRouter:
             self._active_runs.pop(item_id)
             self.active_progress.pop(item_id, None)
             queue = self._message_queues.get(item_id)
-            if queue:
+            if queue and not self.shutdown_requested:
                 next_item, next_message = queue.popleft()
                 if not queue:
                     self._message_queues.pop(item_id)
@@ -1055,6 +1055,8 @@ class ChatRouter:
             except ValueError as exc:  # e.g. Cursor could not create a chat for this account
                 yield {"kind": "error", "payload": {"reason": str(exc)}, "run_id": run_id}
                 return
+            if self.shutdown_requested:
+                raise asyncio.CancelledError
             now = datetime.now(timezone.utc)
             me = profile.load()
             prompt = skills.instructions("actor", self._workspace, Path(self._workspace)) + CHAT_PROMPT.format(
@@ -1077,6 +1079,8 @@ class ChatRouter:
             assembled, visible_text = "", ""
             visible, hold = VisibleReplyFilter(), ToolRoundHold()
             try:
+                if self.shutdown_requested:
+                    raise asyncio.CancelledError
                 async for line in ai_backend.stream(connection_run, prompt):
                     ev = connection_run.parse(line)
                     if ev is None:

@@ -425,9 +425,16 @@ async def poll(workspace, state, router, history, api):
                     text, cmd = message
                     if cmd == "/new":
                         claimed.pending = {"new_item": "chat:" + uuid.uuid4().hex[:12]}
-                    elif not state.switch_failed and isinstance(text, str) and text.strip() and not cmd:
-                        claimed.pending = {"item": state.item or "chat:" + uuid.uuid4().hex[:12], "text": text,
-                                           "message_id": message_id}
+                    elif isinstance(text, str) and text.strip() and not cmd:
+                        if state.switch_failed:
+                            # There is no safe recovery transcript. Claim only after visible rejection.
+                            if router is not None and router.shutdown_requested:
+                                return
+                            await process(message, state, workspace, router, history, api)
+                            message = None
+                        else:
+                            claimed.pending = {"item": state.item or "chat:" + uuid.uuid4().hex[:12],
+                                               "text": text, "message_id": message_id}
                 if router is not None and router.shutdown_requested:
                     return
                 paths.write_json(skills.local(workspace, STATE), asdict(claimed))

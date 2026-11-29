@@ -1245,6 +1245,52 @@ def test_signal_prevents_already_scheduled_actor_start(server, monkeypatch):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize("session_ready", [True, False], ids=["ready-before-cancel", "still-waiting"])
+def test_signal_during_session_creation(server, monkeypatch, fake_chat_connection, sig, session_ready):
+    router, _ = server
+    monkeypatch.setattr(tg, "call", AsyncMock(side_effect=tg.BotError(401)))
+    actor = Mock()
+    monkeypatch.setattr(chat.ai_backend, "stream", actor)
+
+    async def run():
+        entered, ready = asyncio.Event(), asyncio.Event()
+        cleaning, finish_cleanup, cleaned = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def new_session(*args):
+            entered.set()
+            try:
+                await ready.wait()
+            except asyncio.CancelledError:
+                cleaning.set()
+                await asyncio.wait_for(finish_cleanup.wait(), 1)
+                cleaned.set()
+                raise
+            return "sid"
+
+        monkeypatch.setattr(chat.ai_backend, "new_session", new_session)
+        async with app.lifespan(app.app):
+            backend = app.RoostaServer(uvicorn.Config(app.app))
+            router.start_turn("item", {}, "first")
+            task = router._active_runs["item"]
+            assert router.start_turn("item", {}, "queued").queued
+            await asyncio.wait_for(entered.wait(), 1)
+            if session_ready:
+                ready.set()
+            backend.handle_exit(sig, None)
+            if session_ready:
+                await asyncio.sleep(0)
+                assert not cleaning.is_set()
+            else:
+                await asyncio.wait_for(cleaning.wait(), 1)
+                asyncio.get_running_loop().call_soon(finish_cleanup.set)
+        assert task.cancelled() and not router.active_items()
+        assert cleaned.is_set() == (not session_ready)
+        actor.assert_not_called()
+
+    asyncio.run(run())
+
+
 def test_zero_offset_replay_after_chat_switch(tmp_path, server, monkeypatch, ready_chat):
     router, history = server
     path = tmp_path / tg.STATE
@@ -1353,7 +1399,8 @@ def test_keyed_turn_stops_before_session_on_replay(server, monkeypatch, text, te
     assert [row["text"] for row in history.read(item)] == ["hello"]
 
 
-def test_interrupted_switch_rejection_blocks_text_until_successful_new(tmp_path, server, monkeypatch):
+@pytest.mark.parametrize("interrupted", [False, True], ids=["telegram-rejects", "cancelled"])
+def test_interrupted_switch_rejection_blocks_text_until_successful_new(tmp_path, server, monkeypatch, interrupted):
     router, history = server
     path = tmp_path / tg.STATE
     old = "chat:123456789abc"
@@ -1366,18 +1413,22 @@ def test_interrupted_switch_rejection_blocks_text_until_successful_new(tmp_path,
     monkeypatch.setattr(tg, "ai_setup_item", lambda: None)
     reply = AsyncMock(return_value="ok")
     monkeypatch.setattr(tg, "reply", reply)
-    blocked = AsyncMock(side_effect=[[incoming(9, "private follow-up")], asyncio.CancelledError])
-    with pytest.raises(asyncio.CancelledError):
+    checkpoint = path.read_bytes()
+    follow_up = incoming(9, "private follow-up")
+    blocked = AsyncMock(side_effect=[[follow_up], asyncio.CancelledError if interrupted else tg.BotError(401)])
+    with pytest.raises(asyncio.CancelledError) if interrupted else nullcontext():
         asyncio.run(tg.poll(tmp_path, tg.State.load(path), router, history, blocked))
     assert "Send /new" in blocked.await_args.args[1]["text"]
+    assert path.read_bytes() == checkpoint
     state = tg.State.load(path)
     assert state.switch_failed and state.pending is None and state.item == old
     assert history.read_all() == {}
     reply.assert_not_awaited()
 
-    retry = AsyncMock(side_effect=[[incoming_command(10, "/new"), incoming(11, "resending")],
-                                 None, None, tg.BotError(401)])
+    retry = AsyncMock(side_effect=[[follow_up, incoming_command(10, "/new"), incoming(11, "resending")],
+                                 None, None, None, tg.BotError(401)])
     asyncio.run(tg.poll(tmp_path, state, router, history, retry))
+    assert retry.await_args_list[1] == blocked.await_args
     selected = tg.State.load(path)
     assert not selected.switch_failed and selected.item != old
     reply.assert_awaited_once()

@@ -151,10 +151,14 @@ async def _start_chat_router() -> None:
 
 def begin_shutdown() -> list[asyncio.Task]:
     global shutting_down
-    if telegram_task is not None and not telegram_task.cancelling():
-        telegram_task.cancel()
     shutting_down = True
-    return chat_router.begin_shutdown() if chat_router is not None else []
+    jobs = chat_router.begin_shutdown() if chat_router is not None else []
+    if telegram_task is not None:
+        jobs.append(telegram_task)
+    for task in jobs:
+        if not task.cancelling():
+            task.cancel()
+    return jobs
 
 
 class RoostaServer(uvicorn.Server):
@@ -203,12 +207,11 @@ async def running_app(app: FastAPI):
         yield
     finally:
         jobs = begin_shutdown()
-        jobs.extend(task for task in ai_settings.job_tasks.values() if not task.done())
-        jobs.append(update_task)
-        for task in jobs:
+        background = [task for task in ai_settings.job_tasks.values() if not task.done()]
+        background.append(update_task)
+        for task in background:
             task.cancel()
-        if telegram_task is not None:
-            jobs.append(telegram_task)
+        jobs.extend(background)
         try:
             await runner.stop()
         finally:
