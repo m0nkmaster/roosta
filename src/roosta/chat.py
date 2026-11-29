@@ -437,8 +437,13 @@ class ConversationHistoryStore:
 
     _ROLES = ("user", "assistant")
 
-    def __init__(self, path: Path) -> None:
-        self._path = Path(path)
+    def __init__(self, path: Path | str, *, workspace: Path | None = None) -> None:
+        self._file = Path(path)
+        self._workspace = workspace
+
+    @property
+    def _path(self) -> Path:
+        return skills.local(self._workspace, self._file) if self._workspace is not None else self._file
 
     def _normalise_history(self, data, *, include_replay_key=False) -> list[dict[str, str]]:
         if not isinstance(data, list):

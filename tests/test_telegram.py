@@ -30,6 +30,13 @@ def replay_key(state, message_id):
     return replace(state, pending={"message_id": message_id}).message_key
 
 
+def pending_new(update=1):
+    state = tg.State(42, 1, update + 1, int(time.time()), "chat:123456789abc",
+                     last_private_update=update, last_private_message=update + 100)
+    state.pending = {"new_item": state.new_item}
+    return state
+
+
 def incoming_command(uid, text):
     update = incoming(uid, text)
     update["message"]["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text.split()[0])}]
@@ -229,9 +236,8 @@ def test_cli_disconnect_recovers_new_using_target_ai_setup(tmp_path, target_read
     })
     agent = caller / "agent"
     agent.touch(mode=0o700)
-    proposed = "chat:000000000001"
-    state = tg.State(42, 1, 2, 1, "chat:123456789abc", {"new_item": proposed},
-                     last_private_update=1, last_private_message=101)
+    state = pending_new()
+    proposed = state.new_item
     paths.write_json(target / tg.STATE, asdict(state))
     # Start with fresh module imports so paths bind exactly as they do in the CLI.
     check = """
@@ -277,6 +283,42 @@ def test_disconnect_preserves_pending_message_if_history_needs_repair(tmp_path, 
     entry, = chat.ConversationHistoryStore(transcript).read(item, strict=True)
     assert (entry["text"], entry["telegram_message_key"]) == ("recover me", state.message_key)
     assert not path.exists()
+
+
+def test_startup_preserves_claim_when_history_parent_becomes_linked(tmp_path, server, binding, monkeypatch):
+    workspace = tmp_path / "workspace"
+    state, store = binding
+    state.offset, state.claimed_at = 10, int(time.time())
+    state.last_private_update, state.last_private_message = 9, 109
+    state.pending = {"item": "chat:123456789abc", "text": "private", "message_id": 109}
+    path = workspace / tg.STATE
+    paths.write_json(path, asdict(state))
+    checkpoint = path.read_bytes()
+    history = workspace / ".roosta/state/assistant/chat-history.json"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    transcript = outside / history.name
+    transcript.write_text("{}")
+    monkeypatch.setattr(paths, "WORKSPACE", workspace)
+    monkeypatch.setattr(app, "CHAT_HISTORY_FILE", history)
+    monkeypatch.setattr(app, "chat_router", None)
+    backoff = AsyncMock(side_effect=asyncio.CancelledError)
+    monkeypatch.setattr(tg, "backoff", backoff)
+    monkeypatch.setattr(tg, "call", AsyncMock(side_effect=tg.BotError(401)))
+
+    async def restart():
+        async with app.running_app(app.app):
+            # Both stores exist, but the scheduled recovery has yet to read the transcript.
+            history.parent.symlink_to(outside, target_is_directory=True)
+            with pytest.raises(asyncio.CancelledError):
+                await app.telegram_task
+            with pytest.raises(ValueError):
+                app.chat_router.conversation_history(state.pending["item"])
+
+    asyncio.run(restart())
+    backoff.assert_awaited_once_with(1, "ValueError")
+    store.get_password.assert_not_called()
+    assert path.read_bytes() == checkpoint and transcript.read_text() == "{}"
 
 
 @pytest.mark.parametrize("record", ['{"user": true}', '{}', '{'])
@@ -441,6 +483,39 @@ def test_interrupted_new_routes_waiting_follow_up_to_claimed_chat(tmp_path, serv
     assert restored.item == item and restored.offset == 10 and restored.pending is None
 
 
+def test_restart_refuses_substituted_older_telegram_chat(tmp_path, server, binding, ready_chat, monkeypatch):
+    router, history = server
+    state, store = binding
+    path = tmp_path / tg.STATE
+    api = AsyncMock(side_effect=[[incoming_command(6, "/new"), incoming_command(7, "/new")],
+                                 None, None, tg.BotError(401)])
+    asyncio.run(tg.poll(tmp_path, state, router, history, api))
+    state = tg.State.load(path)
+    older, = history.read_all().keys() - {state.item}
+    history.append(older, "user", "earlier conversation")
+    batch = [incoming_command(8, "/new"), incoming(9, "follow-up")]
+    with monkeypatch.context() as interrupt:
+        interrupt.setattr(tg.State, "finish", Mock(side_effect=asyncio.CancelledError))
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(tg.poll(tmp_path, state, router, history, AsyncMock(return_value=batch)))
+
+    damaged = json.loads(path.read_text())
+    damaged["pending"]["new_item"] = older
+    paths.write_json(path, damaged)
+    checkpoint = path.read_bytes()
+    transcript = history.read_all()
+    api = AsyncMock(return_value=batch)
+    monkeypatch.setattr(tg, "call", api)
+
+    async def restart():
+        assert tg.start(tmp_path, router, history) is None
+
+    asyncio.run(restart())
+    assert path.read_bytes() == checkpoint and history.read_all() == transcript
+    store.get_password.assert_not_called()
+    api.assert_not_awaited()
+
+
 @pytest.mark.parametrize("after_opening", [False, True])
 def test_restart_new_with_setup_unavailable(tmp_path, server, monkeypatch, after_opening):
     router, history = server
@@ -495,11 +570,10 @@ def test_mismatched_pending_claim_blocks_recovery(tmp_path, binding, other_item,
 def test_damaged_claim_blocks_restart_and_disconnect(tmp_path, binding, monkeypatch, damage):
     state, store = binding
     state.item = "chat:123456789abc"
-    proposed = "chat:000000000001"
     update = incoming_command(9, "/new")
     state.offset, state.claimed_at = 10, int(time.time())
     state.last_private_update, state.last_private_message = 9, 109
-    state.pending = {"new_item": proposed}
+    state.pending = {"new_item": state.new_item}
     if damage == "pending":
         update = incoming(9)
         state.pending = {"item": state.item, "text": "hello", "message_id": 109}
@@ -534,10 +608,9 @@ def test_damaged_claim_blocks_restart_and_disconnect(tmp_path, binding, monkeypa
 
 
 def test_recovery_requires_the_new_chat_opening(tmp_path):
-    old, proposed = "chat:123456789abc", "chat:000000000001"
     path = tmp_path / tg.STATE
-    state = tg.State(42, 1, 2, 1, old, {"new_item": proposed},
-                     last_private_update=1, last_private_message=101)
+    state = pending_new()
+    old, proposed = state.item, state.new_item
     paths.write_json(path, asdict(state))
     history = chat.ConversationHistoryStore(tmp_path / "history.json")
     history.append(proposed, "user", "existing conversation")
@@ -560,7 +633,8 @@ def test_recovery_requires_the_new_chat_opening(tmp_path):
     {"attachments": [{"id": "123456789abc", "name": "notes", "size": False, "image": False}]},
 ], ids=["claimed-message-key", "truncated-key", "uppercase-key", "nonhex-key", "dropped-attachment", "coerced-attachment-size"])
 def test_recovery_rejects_damaged_message_fields(tmp_path, field):
-    old, target = "chat:123456789abc", "chat:000000000001"
+    state = pending_new(update=9)
+    old, target = state.item, state.new_item
     row = {"role": "user", "text": "hello", **field}
     if "telegram_message_key" in field:
         pending = {"item": old, "text": "hello", "message_id": 109}
@@ -568,7 +642,7 @@ def test_recovery_rejects_damaged_message_fields(tmp_path, field):
     else:
         pending = {"new_item": target}
         histories = {target: [{"role": "assistant", "text": tg.NEW_CHAT}, row]}
-    state = tg.State(42, 1, 10, 1, old, pending, last_private_update=9, last_private_message=109)
+    state.pending = pending
     path = tmp_path / tg.STATE
     transcript = tmp_path / "history.json"
     paths.write_json(path, asdict(state))
@@ -606,9 +680,8 @@ def test_message_key_collision_preserves_checkpoint(tmp_path, server, monkeypatc
 
 @pytest.mark.parametrize("operation", ["append", "clear"])
 def test_pending_new_stays_blocked_after_other_chat_write(tmp_path, operation):
-    old, proposed = "chat:123456789abc", "chat:000000000001"
-    state = tg.State(42, 1, 2, 1, old, {"new_item": proposed},
-                     last_private_update=1, last_private_message=101)
+    state = pending_new()
+    old, proposed = state.item, state.new_item
     path = tmp_path / tg.STATE
     paths.write_json(path, asdict(state))
     checkpoint = path.read_bytes()
@@ -631,9 +704,8 @@ def test_pending_new_stays_blocked_after_other_chat_write(tmp_path, operation):
 
 @pytest.mark.parametrize("error", [PermissionError, json.JSONDecodeError])
 def test_new_recovery_retries_after_history_read_error(tmp_path, monkeypatch, error):
-    proposed = "chat:000000000001"
-    state = tg.State(42, 1, 2, 1, "chat:123456789abc", {"new_item": proposed},
-                     last_private_update=1, last_private_message=101)
+    state = pending_new()
+    proposed = state.new_item
     path = tmp_path / tg.STATE
     paths.write_json(path, asdict(state))
     checkpoint = path.read_bytes()
@@ -660,9 +732,9 @@ def test_new_recovery_retries_after_history_read_error(tmp_path, monkeypatch, er
                          ids=["invalid-json", "invalid-chat", "invalid-entry"])
 def test_start_retries_pending_new_after_history_repair(tmp_path, server, monkeypatch, ready_chat, broken):
     router, history = server
-    proposed = "chat:000000000001"
-    state = tg.State(42, 1, 9, int(time.time()), "chat:123456789abc", {"new_item": proposed},
-                     last_private_update=8, last_private_message=108)
+    state = pending_new(update=8)
+    proposed = state.new_item
+    broken = broken.replace("chat:000000000001", proposed)
     path = tmp_path / tg.STATE
     paths.write_json(path, asdict(state))
     checkpoint = path.read_bytes()
@@ -695,8 +767,7 @@ def test_start_retries_pending_new_after_history_repair(tmp_path, server, monkey
 
 
 def test_new_preserves_binding_when_history_write_fails(tmp_path, ready_chat):
-    state = tg.State(42, 1, 2, 1, "chat:123456789abc", {"new_item": "chat:000000000001"},
-                     last_private_update=1, last_private_message=101)
+    state = pending_new()
     path = tmp_path / tg.STATE
     paths.write_json(path, asdict(state))
     history = Mock()
@@ -711,8 +782,7 @@ def test_new_preserves_binding_when_history_write_fails(tmp_path, ready_chat):
 
 def test_new_recovers_opening_and_follow_up_when_binding_write_fails(tmp_path, ready_chat, monkeypatch):
     path = tmp_path / tg.STATE
-    state = tg.State(42, 1, 2, 1, "chat:123456789abc", {"new_item": "chat:000000000001"},
-                     last_private_update=1, last_private_message=101)
+    state = pending_new()
     paths.write_json(path, asdict(state))
     history = chat.ConversationHistoryStore(tmp_path / "history.json")
     history.append(state.item, "user", "keep me")
@@ -741,10 +811,9 @@ def test_new_recovers_opening_and_follow_up_when_binding_write_fails(tmp_path, r
 
 
 def test_new_rechecks_restored_history_after_readiness(tmp_path, monkeypatch):
-    old, proposed = "chat:123456789abc", "chat:000000000001"
     path = tmp_path / tg.STATE
-    state = tg.State(42, 1, 2, 1, old, {"new_item": proposed},
-                     last_private_update=1, last_private_message=101)
+    state = pending_new()
+    old, proposed = state.item, state.new_item
     paths.write_json(path, asdict(state))
     checkpoint = path.read_bytes()
     history = chat.ConversationHistoryStore(tmp_path / "history.json")
@@ -1492,8 +1561,8 @@ def test_setup_notice_lost_response_is_consumed(tmp_path, server, monkeypatch, r
     state = tg.State(42, 1, item=old)
     if recovering:
         state.offset, state.claimed_at = 10, int(time.time())
-        state.pending = {"new_item": "chat:000000000001"}
         state.last_private_update, state.last_private_message = 9, 109
+        state.pending = {"new_item": state.new_item}
     paths.write_json(path, asdict(state))
     monkeypatch.setattr(tg, "ai_setup_item", lambda: {"title": "Connect your AI"})
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
@@ -1518,12 +1587,11 @@ def test_setup_notice_lost_response_is_consumed(tmp_path, server, monkeypatch, r
 
 @pytest.mark.parametrize("damaged", [False, True])
 def test_restore_during_unavailable_readiness(tmp_path, monkeypatch, damaged):
-    old, proposed = "chat:123456789abc", "chat:000000000001"
     path = tmp_path / tg.STATE
     transcript = tmp_path / "history.json"
     history = chat.ConversationHistoryStore(transcript)
-    state = tg.State(42, 1, 2, 1, old, {"new_item": proposed},
-                     last_private_update=1, last_private_message=101)
+    state = pending_new()
+    proposed = state.new_item
     paths.write_json(path, asdict(state))
     checkpoint = path.read_bytes()
     entries = [{"role": "assistant", "text": tg.NEW_CHAT}]

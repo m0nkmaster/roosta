@@ -141,7 +141,7 @@ async def _start_chat_router() -> None:
             SessionMap(SESSIONS_FILE),
             str(paths.WORKSPACE),  # chats run at the workspace root
             TopicStore(TOPICS_FILE),
-            ConversationHistoryStore(CHAT_HISTORY_FILE),
+            ConversationHistoryStore(CHAT_HISTORY_FILE, workspace=paths.WORKSPACE),
             board=board,
         )
         log.info("%s ready", ai_backend.label())
@@ -202,7 +202,8 @@ async def running_app(app: FastAPI):
     app.state.release_checks = updates.ReleaseChecks()
     update_task = asyncio.create_task(app.state.release_checks.run())
     if not shutting_down:
-        telegram_task = telegram.start(paths.WORKSPACE, chat_router, ConversationHistoryStore(CHAT_HISTORY_FILE))
+        telegram_task = telegram.start(paths.WORKSPACE, chat_router,
+                                      ConversationHistoryStore(CHAT_HISTORY_FILE, workspace=paths.WORKSPACE))
     try:
         yield
     finally:

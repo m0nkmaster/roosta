@@ -71,7 +71,7 @@ class State:
             if not state.last_private_message or state.offset != state.last_private_update + 1:
                 raise ValueError("Invalid pending Telegram claim")
             if (isinstance(pending, dict) and set(pending) == {"new_item"}
-                    and is_general_chat_id(pending["new_item"])):
+                    and pending["new_item"] == state.new_item):
                 return state
             if (isinstance(pending, dict) and set(pending) == {"new_rejected"}
                     and isinstance(pending["new_rejected"], str) and 0 < len(pending["new_rejected"].strip()) <= 4096):
@@ -98,6 +98,11 @@ class State:
     def message_key(self):
         identity = f"{self.user}:{self.pending['message_id']}".encode()
         return hmac.digest(bytes.fromhex(self.replay_secret), identity, "sha256").hex()
+
+    @property
+    def new_item(self):
+        identity = f"/new:{self.user}:{self.last_private_message}".encode()
+        return "chat:" + hmac.digest(bytes.fromhex(self.replay_secret), identity, "sha256").hex()[:12]
 
     async def open_new(self, history, path):
         item = self.pending["new_item"]
@@ -166,8 +171,7 @@ def command(action, workspace: Path, user: int | None):
                     if claimed and ("pending" not in record or "switch_failed" not in record):
                         raise ValueError("Incomplete Telegram checkpoint")
                     if record.get("pending") is not None:
-                        history_path = skills.local(workspace, ".roosta/state/assistant/chat-history.json")
-                        history = ConversationHistoryStore(history_path)
+                        history = ConversationHistoryStore(".roosta/state/assistant/chat-history.json", workspace=workspace)
                         asyncio.run(State.load(path).recover(history, path))
                     store = ai_connections._keyring()
                     key = account(workspace, user)
@@ -447,7 +451,7 @@ async def poll(workspace, state, router, history, api):
                 if message is not None:
                     text, cmd = message
                     if cmd == "/new":
-                        claimed.pending = {"new_item": "chat:" + uuid.uuid4().hex[:12]}
+                        claimed.pending = {"new_item": claimed.new_item}
                     elif isinstance(text, str) and text.strip() and not cmd:
                         if state.switch_failed:
                             # There is no safe recovery transcript. Claim only after visible rejection.
