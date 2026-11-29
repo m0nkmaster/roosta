@@ -316,7 +316,10 @@ def private_message(update, state):
     text = message.get("text")
     if isinstance(text, str) and len(text) > 4096:
         return
-    if "reply_to_message" in message or "external_reply" in message or "reply_to_story" in message:
+    if any(field in message for field in (
+        "reply_to_message", "external_reply", "reply_to_story",
+        "quote", "reply_to_checklist_task_id", "reply_to_poll_option_id",
+    )):
         return None, "reply"
     command_text = ""
     if isinstance(text, str) and text.rstrip() in {"/new", "/start", "/help", "/status"}:

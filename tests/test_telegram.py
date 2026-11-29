@@ -1534,7 +1534,10 @@ def test_interrupted_switch_rejection_blocks_text_until_successful_new(tmp_path,
     assert (reply.await_args.args[1].item, reply.await_args.args[2]) == (selected.item, "resending")
 
 
-@pytest.mark.parametrize("field", ["reply_to_message", "external_reply", "reply_to_story"])
+@pytest.mark.parametrize("field", [
+    "reply_to_message", "external_reply", "reply_to_story",
+    "quote", "reply_to_checklist_task_id", "reply_to_poll_option_id",
+])
 def test_reply_after_chat_switch_declined_before_claiming_text(tmp_path, server, monkeypatch, ready_chat, field):
     router, history = server
     old = "chat:123456789abc"
