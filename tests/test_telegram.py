@@ -261,6 +261,7 @@ def test_disconnect_preserves_pending_message_if_history_needs_repair(tmp_path, 
     state, store = binding
     item = "chat:123456789abc"
     state.offset, state.claimed_at = 10, int(time.time())
+    state.last_private_update, state.last_private_message = 9, 109
     state.pending = {"item": item, "text": "recover me", "message_id": 109}
     path = tmp_path / tg.STATE
     paths.write_json(path, asdict(state))
@@ -470,14 +471,17 @@ def test_restart_new_with_setup_unavailable(tmp_path, server, monkeypatch, after
     assert [row["text"] for row in history.read(proposed)] == ([tg.NEW_CHAT] if after_opening else [])
 
 
-def test_mismatched_pending_item_blocks_recovery(tmp_path, binding):
+@pytest.mark.parametrize("other_item,pending_id", [(True, 109), (False, 108)], ids=["item", "message-id"])
+def test_mismatched_pending_claim_blocks_recovery(tmp_path, binding, other_item, pending_id):
     path = tmp_path / tg.STATE
     selected, other = "chat:123456789abc", "chat:000000000001"
-    state = tg.State(42, 1, 2, 1, selected, {"item": other, "text": "hello", "message_id": 109})
+    target = other if other_item else selected
+    state = tg.State(42, 1, 2, 1, selected, {"item": target, "text": "hello", "message_id": pending_id},
+                     last_private_update=9, last_private_message=109)
     paths.write_json(path, asdict(state))
     transcript = tmp_path / ".roosta/state/assistant/chat-history.json"
     history = chat.ConversationHistoryStore(transcript)
-    history.append(other, "user", "another conversation")
+    history.append(target, "user", "hello", telegram_message_key=state.message_key)
     checkpoint, original = path.read_bytes(), transcript.read_bytes()
 
     with pytest.raises(ValueError, match="Invalid pending Telegram message"):
@@ -505,9 +509,12 @@ def test_recovery_requires_the_new_chat_opening(tmp_path):
 
 @pytest.mark.parametrize("field", [
     {"telegram_message_key": ["42:109"]},
+    {"telegram_message_key": "a" * 63},
+    {"telegram_message_key": "A" * 64},
+    {"telegram_message_key": "g" * 64},
     {"attachments": [{"id": "bad", "name": "notes"}]},
     {"attachments": [{"id": "123456789abc", "name": "notes", "size": False, "image": False}]},
-], ids=["claimed-message-key", "dropped-attachment", "coerced-attachment-size"])
+], ids=["claimed-message-key", "truncated-key", "uppercase-key", "nonhex-key", "dropped-attachment", "coerced-attachment-size"])
 def test_recovery_rejects_damaged_message_fields(tmp_path, field):
     old, target = "chat:123456789abc", "chat:000000000001"
     row = {"role": "user", "text": "hello", **field}
@@ -517,7 +524,7 @@ def test_recovery_rejects_damaged_message_fields(tmp_path, field):
     else:
         pending = {"new_item": target}
         histories = {target: [{"role": "assistant", "text": tg.NEW_CHAT}, row]}
-    state = tg.State(42, 1, 2, 1, old, pending)
+    state = tg.State(42, 1, 2, 1, old, pending, last_private_update=9, last_private_message=109)
     path = tmp_path / tg.STATE
     transcript = tmp_path / "history.json"
     paths.write_json(path, asdict(state))
@@ -534,7 +541,8 @@ def test_recovery_rejects_damaged_message_fields(tmp_path, field):
 def test_message_key_collision_preserves_checkpoint(tmp_path, server, monkeypatch, turn_error):
     router, history = server
     item = "chat:123456789abc"
-    state = tg.State(42, 1, 2, 1, item, {"item": item, "text": " incoming ", "message_id": 109})
+    state = tg.State(42, 1, 2, 1, item, {"item": item, "text": " incoming ", "message_id": 109},
+                     last_private_update=9, last_private_message=109)
     path = tmp_path / tg.STATE
     paths.write_json(path, asdict(state))
     checkpoint = path.read_bytes()
@@ -1515,11 +1523,14 @@ def test_recovered_telegram_identity_stays_in_checkpoint(tmp_path, server, monke
 
     monkeypatch.setattr(chat.ai_backend, "stream", stream)
     assert asyncio.run(tg.reply(router, state, follow_up, history)) == "Hi there."
+    raw = (tmp_path / "history.json").read_text()
+    follow_up_row, = [row for row in json.loads(raw)[item] if row["text"] == follow_up]
+    assert follow_up_row["telegram_message_key"] == state.message_key
     prompt, = prompts
     assert item in prompt and message in prompt and follow_up in prompt
     assert "telegram_message_key" not in prompt and state.message_key not in prompt
     for output in (raw, json.dumps(board), json.dumps(visible), prompt):
-        assert str(user_id) not in output and str(message_id) not in output
+        assert str(user_id) not in output and str(message_id) not in output and str(message_id + 1) not in output
         assert state.replay_secret not in output
 
 
@@ -1528,7 +1539,7 @@ def test_recovered_telegram_identity_stays_in_checkpoint(tmp_path, server, monke
 def test_keyed_turn_stops_before_session_on_replay(server, monkeypatch, text, terminal):
     router, history = server
     item = "chat:123456789abc"
-    key = "42:109"
+    key = "a" * 64
     history.append(item, "user", "hello", telegram_message_key=key)
     monkeypatch.setattr(router.sessions, "connection", Mock(return_value="test"))
     session = AsyncMock()

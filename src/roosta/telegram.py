@@ -78,6 +78,7 @@ class State:
                     or set(pending) != {"item", "text", "message_id"}
                     or (state.item and state.item != pending["item"])
                     or type(pending["message_id"]) is not int or pending["message_id"] <= 0
+                    or pending["message_id"] != state.last_private_message
                     or not is_general_chat_id(pending["item"]) or not isinstance(pending["text"], str)
                     or not pending["text"].strip() or len(pending["text"]) > 4096):
                 raise ValueError("Invalid pending Telegram message")

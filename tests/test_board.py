@@ -337,7 +337,7 @@ def test_conversation_history_hides_control_markers_from_old_replies(tmp_path, m
     history = cmod.ConversationHistoryStore(path)
     assert history.read("item-a") == [{"role": "assistant", "text": "Draft ready."}]
     with pytest.raises(ValueError, match="Invalid conversation history"):
-        history.append("item-a", "user", "Telegram recovery", telegram_message_key="42:109")
+        history.append("item-a", "user", "Telegram recovery", telegram_message_key="a" * 64)
     history.append("item-a", "user", "Please revise it.")
     assert json.loads(path.read_text())["item-a"][:-1] == original
     assert _texts(history.read("item-a")) == [
@@ -360,7 +360,7 @@ def test_desktop_append_preserves_raw_rows(tmp_path, row):
     saved, appended = json.loads(path.read_text())["item"]
     assert saved == row and appended["text"] == "Next"
     with pytest.raises(ValueError, match="Invalid conversation history"):
-        store.append("item", "user", "Telegram recovery", telegram_message_key="42:109")
+        store.append("item", "user", "Telegram recovery", telegram_message_key="a" * 64)
 
 
 def test_topic_store_tracks_item_continuity_and_rotates_bounded_sessions(tmp_path):

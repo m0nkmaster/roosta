@@ -458,8 +458,10 @@ class ConversationHistoryStore:
             files = self._normalise_attachments(entry.get("attachments")) if entry["role"] == "user" else []
             if text or files:
                 item = {"role": entry["role"], "text": text}
-                if include_replay_key and entry["role"] == "user" and isinstance(entry.get("telegram_message_key"), str):
-                    item["telegram_message_key"] = entry["telegram_message_key"]
+                key = entry.get("telegram_message_key")
+                if (include_replay_key and entry["role"] == "user" and isinstance(key, str)
+                        and re.fullmatch(r"[0-9a-f]{64}", key)):
+                    item["telegram_message_key"] = key
                 if files:
                     item["attachments"] = files
                 if isinstance(entry.get("at"), str) and entry["at"]:
