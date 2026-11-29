@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import Future
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from email.utils import parsedate_to_datetime
 import getpass
+import hmac
 import json
 import logging
 from pathlib import Path
 import re
+import secrets
 import threading
 import time
 import uuid
@@ -44,16 +46,19 @@ class State:
     last_private_update: int = -1
     last_private_message: int = 0
     switch_failed: bool = False
+    replay_secret: str = field(default_factory=lambda: secrets.token_hex(32), repr=False)
 
     @classmethod
     def load(cls, path):
         record = json.loads(skills.read_small(path, CHECKPOINT_LIMIT))
-        required = {"user", "since", "offset", "claimed_at", "item", "last_private_update", "last_private_message"}
+        required = {"user", "since", "offset", "claimed_at", "item",
+                    "last_private_update", "last_private_message", "replay_secret"}
         if not isinstance(record, dict) or set(record) - {"pending", "switch_failed"} != required:
             raise ValueError("Incomplete Telegram checkpoint")
         state = cls(**record)
         if (any(type(n) is not int or n < 0 for n in
                 (state.user, state.since, state.offset, state.claimed_at))
+                or not isinstance(state.replay_secret, str) or not re.fullmatch(r"[0-9a-f]{64}", state.replay_secret)
                 or type(state.switch_failed) is not bool
                 or type(state.last_private_update) is not int or state.last_private_update < -1
                 or type(state.last_private_message) is not int or state.last_private_message < 0
@@ -88,7 +93,8 @@ class State:
 
     @property
     def message_key(self):
-        return f"{self.user}:{self.pending['message_id']}"
+        identity = f"{self.user}:{self.pending['message_id']}".encode()
+        return hmac.digest(bytes.fromhex(self.replay_secret), identity, "sha256").hex()
 
     async def open_new(self, history, path):
         item = self.pending["new_item"]

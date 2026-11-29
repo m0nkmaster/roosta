@@ -1,6 +1,6 @@
 import asyncio
 from contextlib import nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
@@ -24,6 +24,10 @@ def incoming(uid, text="hello", *, message_id=None):
     return {"update_id": uid, "message": {"date": int(time.time()), "text": text,
             "message_id": uid + 100 if message_id is None else message_id,
             "from": {"id": 42, "is_bot": False}, "chat": {"id": 42, "type": "private"}}}
+
+
+def replay_key(state, message_id):
+    return replace(state, pending={"message_id": message_id}).message_key
 
 
 def incoming_command(uid, text):
@@ -114,7 +118,8 @@ def test_configure_rolls_back_interrupted_credential_write(tmp_path, monkeypatch
     path = tmp_path / tg.STATE
 
     def save(service, key, token):
-        assert tg.State.load(path) == tg.State(42, 100)
+        saved = tg.State.load(path)
+        assert saved == tg.State(42, 100, replay_secret=saved.replay_secret)
         if stored:
             tokens[service, key] = token
         raise KeyboardInterrupt
@@ -170,7 +175,8 @@ tg.command("configure", root, 42)
     if stop_at == "getMe":
         assert not path.exists()
     else:
-        assert tg.State.load(path) == tg.State(42, 100)
+        saved = tg.State.load(path)
+        assert saved == tg.State(42, 100, replay_secret=saved.replay_secret)
     if stop_at in ("installed", "rollback"):
         assert credential.read_text() == "123:fixture"
     else:
@@ -266,8 +272,8 @@ def test_disconnect_preserves_pending_message_if_history_needs_repair(tmp_path, 
     store.delete_password.assert_not_called()
     transcript.write_text("{}")
     assert tg.command("disconnect", tmp_path, None) == 0
-    entry, = chat.ConversationHistoryStore(transcript).read(item)
-    assert (entry["text"], entry["telegram_message_key"]) == ("recover me", "42:109")
+    entry, = chat.ConversationHistoryStore(transcript).read(item, strict=True)
+    assert (entry["text"], entry["telegram_message_key"]) == ("recover me", state.message_key)
     assert not path.exists()
 
 
@@ -860,9 +866,10 @@ def test_existing_chat_saves_update_on_account_error(tmp_path, server, monkeypat
     monkeypatch.setattr(tg.ai_connections, "load", lambda: {
         "default": account["id"], "connections": [] if missing else [account]})
     router.sessions.bind(item, account["id"])
-    history.append(item, "user", "hello", telegram_message_key="42:103")
     path = tmp_path / tg.STATE
     state = tg.State(42, 1, item=item)
+    expected_keys = [replay_key(state, 103), replay_key(state, 109)]
+    history.append(item, "user", "hello", telegram_message_key=expected_keys[0])
     start = Mock(wraps=router.start_turn)
     monkeypatch.setattr(router, "start_turn", start)
     api = AsyncMock(side_effect=[[incoming(9)], asyncio.CancelledError])
@@ -870,13 +877,13 @@ def test_existing_chat_saves_update_on_account_error(tmp_path, server, monkeypat
         asyncio.run(tg.poll(tmp_path, state, router, history, api))
     notice = api.await_args.args[1]["text"].lower()
     assert "reconnect" in notice and "resend" in notice
-    assert [row["telegram_message_key"] for row in history.read(item)] == ["42:103", "42:109"]
+    assert [row["telegram_message_key"] for row in history.read(item, strict=True)] == expected_keys
     saved = tg.State.load(path)
     assert saved.offset == 10 and saved.item == item
     retry = AsyncMock(side_effect=[[incoming(9)], tg.BotError(401)])
     asyncio.run(tg.poll(tmp_path, saved, router, history, retry))
     assert tg.State.load(path).pending is None
-    assert [row["telegram_message_key"] for row in history.read(item)] == ["42:103", "42:109"]
+    assert [row["telegram_message_key"] for row in history.read(item, strict=True)] == expected_keys
     start.assert_called_once()
 
 
@@ -917,28 +924,29 @@ def test_rejection_notice_checkpoint(tmp_path, server, monkeypatch, reason, deli
     if delivered:
         assert history.read_all() == {}
     else:
-        entry, = history.read(restored.item)
-        assert (entry["role"], entry["text"], entry["telegram_message_key"]) == ("user", "hello", "42:109")
+        entry, = history.read(restored.item, strict=True)
+        assert (entry["role"], entry["text"], entry["telegram_message_key"]) == ("user", "hello", replay_key(state, 109))
     start.assert_not_called()
 
 
-@pytest.mark.parametrize("history", [[], [{"role": "user", "text": "hello", "telegram_message_key": "42:101"}]])
-def test_error_hides_partial_text_and_diagnostics(tmp_path, history):
+@pytest.mark.parametrize("already_saved", [False, True])
+def test_error_hides_partial_text_and_diagnostics(tmp_path, already_saved):
     async def run():
         router = Mock()
         router.active_items.return_value = []
         router.approval_in_progress.return_value = False
         item = "chat:123456789abc"
         transcript = tmp_path / "history.json"
-        paths.write_json(transcript, {item: history})
         store = chat.ConversationHistoryStore(transcript)
         queue = asyncio.Queue()
         router.start_turn.return_value.events = queue
         queue.put_nowait({"kind": "text", "text": "partial"})
         queue.put_nowait({"kind": "error", "payload": {"reason": "sensitive diagnostic"}})
         state = tg.State(42, 1, item=item, pending={"item": item, "text": " hello ", "message_id": 101})
+        if already_saved:
+            store.append(item, "user", "hello", telegram_message_key=state.message_key)
         result = await tg.reply(router, state, " hello ", store)
-        assert ("Check the chat" if history else "resend your message") in result
+        assert ("Check the chat" if already_saved else "resend your message") in result
         assert "partial" not in result and "sensitive" not in result
     asyncio.run(run())
 
@@ -1103,8 +1111,8 @@ def test_restart_recovers_claim_in_chats_without_replaying(tmp_path, server, mon
     asyncio.run(tg.poll(tmp_path, recovered, router, history, duplicate))
     assert start.call_count == int(after_actor)
     assert [row["id"] for row in chat_list(history.read_all(), {})] == [item]
-    entry, = history.read(item)
-    assert (entry["role"], entry["text"], entry["telegram_message_key"]) == ("user", "hello", "42:109")
+    entry, = history.read(item, strict=True)
+    assert (entry["role"], entry["text"], entry["telegram_message_key"]) == ("user", "hello", replay_key(state, 109))
     restored = tg.State.load(tmp_path / tg.STATE)
     assert restored.pending is None and restored.item == item
     monkeypatch.setattr(tg, "ai_setup_item", lambda: None)
@@ -1113,7 +1121,8 @@ def test_restart_recovers_claim_in_chats_without_replaying(tmp_path, server, mon
     asyncio.run(tg.poll(tmp_path, restored, router, history, follow_up))
     assert item in follow_up.await_args_list[1].args[1]["text"]
     assert start.call_args.args[0] == item
-    assert [row["telegram_message_key"] for row in history.read(item)] == ["42:109", "42:111"]
+    assert [row["telegram_message_key"] for row in history.read(item, strict=True)] == [
+        replay_key(state, 109), replay_key(state, 111)]
 
 
 @pytest.mark.parametrize("after_append", [False, True])
@@ -1136,8 +1145,8 @@ def test_expired_offset_reused_update_keeps_both_messages(tmp_path, server, monk
     assert second.await_args_list[0].args[1]["offset"] == 0
     assert [row["text"] for row in history.read(state.item)] == (["first", "second"] if after_append else ["first"])
     asyncio.run(tg.poll(tmp_path, tg.State.load(path), router, history, AsyncMock(side_effect=tg.BotError(401))))
-    assert [(row["text"], row["telegram_message_key"]) for row in history.read(state.item)] == [
-        ("first", "42:70"), ("second", "42:71")]
+    assert [(row["text"], row["telegram_message_key"]) for row in history.read(state.item, strict=True)] == [
+        ("first", replay_key(state, 70)), ("second", replay_key(state, 71))]
     assert tg.State.load(path).pending is None
 
 
@@ -1477,11 +1486,27 @@ def test_restore_during_unavailable_readiness(tmp_path, monkeypatch, damaged):
     assert json.loads(transcript.read_text()) == {proposed: entries}
 
 
-def test_actor_prompt_omits_local_telegram_message_key(server, monkeypatch, fake_chat_connection):
+def test_recovered_telegram_identity_stays_in_checkpoint(tmp_path, server, monkeypatch, fake_chat_connection):
     router, history = server
     item = "chat:123456789abc"
     message = "Hello from the private chat"
-    state = tg.State(42, 1, item=item, pending={"message_id": 109, "text": message})
+    user_id, message_id = 987654321012, 876543210123
+    path = tmp_path / tg.STATE
+    state = tg.State(user_id, 1, 10, 1, item, {"item": item, "message_id": message_id, "text": message},
+                     last_private_update=9, last_private_message=message_id)
+    paths.write_json(path, asdict(state))
+    asyncio.run(tg.State.load(path).recover(history, path))
+    saved = tg.State.load(path)
+    assert (saved.user, saved.last_private_message, saved.pending) == (user_id, message_id, None)
+    raw = (tmp_path / "history.json").read_text()
+    assert state.message_key in raw
+    visible = router.conversation_history(item)
+    board = json.loads(asyncio.run(app.api_board(thread=[item])).body)
+    assert board["chat_histories"][item] == visible
+    assert [row["text"] for row in visible] == [message]
+    assert "telegram_message_key" not in visible[0]
+    follow_up = "Continue our chat"
+    state.pending = {"item": item, "message_id": message_id + 1, "text": follow_up}
     prompts = []
 
     async def stream(run, prompt):
@@ -1489,12 +1514,14 @@ def test_actor_prompt_omits_local_telegram_message_key(server, monkeypatch, fake
         yield '{"type":"assistant","timestamp_ms":1,"message":{"content":[{"type":"text","text":"Hi there."}]}}'
 
     monkeypatch.setattr(chat.ai_backend, "stream", stream)
-    assert asyncio.run(tg.reply(router, state, message, history)) == "Hi there."
-    user_row = history.read(item)[0]
-    assert (user_row["role"], user_row["text"], user_row["telegram_message_key"]) == ("user", message, "42:109")
+    assert asyncio.run(tg.reply(router, state, follow_up, history)) == "Hi there."
     prompt, = prompts
-    assert item in prompt and message in prompt
-    assert "telegram_message_key" not in prompt and "42:109" not in prompt
+    assert item in prompt and message in prompt and follow_up in prompt
+    assert "telegram_message_key" not in prompt and state.message_key not in prompt
+    for output in (raw, json.dumps(board), json.dumps(visible), prompt):
+        assert str(user_id) not in output and str(message_id) not in output
+        assert state.replay_secret not in output
+
 
 
 @pytest.mark.parametrize("text,terminal", [(" hello ", "reply_end"), ("changed", "error")])

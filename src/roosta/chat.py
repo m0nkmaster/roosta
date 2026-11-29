@@ -440,7 +440,7 @@ class ConversationHistoryStore:
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
 
-    def _normalise_history(self, data) -> list[dict[str, str]]:
+    def _normalise_history(self, data, *, include_replay_key=False) -> list[dict[str, str]]:
         if not isinstance(data, list):
             return []
         history = []
@@ -458,7 +458,7 @@ class ConversationHistoryStore:
             files = self._normalise_attachments(entry.get("attachments")) if entry["role"] == "user" else []
             if text or files:
                 item = {"role": entry["role"], "text": text}
-                if entry["role"] == "user" and isinstance(entry.get("telegram_message_key"), str):
+                if include_replay_key and entry["role"] == "user" and isinstance(entry.get("telegram_message_key"), str):
                     item["telegram_message_key"] = entry["telegram_message_key"]
                 if files:
                     item["attachments"] = files
@@ -509,7 +509,7 @@ class ConversationHistoryStore:
 
     def _item_history(self, histories, item_id: str, *, strict: bool) -> list[dict[str, str]]:
         raw = histories.get(item_id, [])
-        history = self._normalise_history(raw)
+        history = self._normalise_history(raw, include_replay_key=strict)
         # Compare JSON types too: Python considers False equal to an attachment size of 0.
         if strict and json.dumps(history, sort_keys=True) != json.dumps(raw, sort_keys=True):
             raise ValueError("Invalid conversation history")
