@@ -201,7 +201,7 @@ class ToolRoundHold:
         return self._out(out) if out.strip() else ""
 
 
-def extract_marker(text: str) -> tuple[str, dict | None]:
+def extract_marker(text: str, *, strict_pause: bool = False) -> tuple[str, dict | None]:
     """Split assembled assistant text into (prose, control-marker-or-None).
 
     The actor skill ends an actionable turn with a trailing
@@ -214,6 +214,8 @@ def extract_marker(text: str) -> tuple[str, dict | None]:
     try:
         payload = json.loads(m.group(2))
     except json.JSONDecodeError:
+        if strict_pause and m.group(1) == "PAUSE":
+            raise
         payload = {}
     payload["control"] = m.group(1).lower()
     return prose, payload
@@ -440,7 +442,7 @@ class ConversationHistoryStore:
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
 
-    def _normalise_history(self, data) -> list[dict[str, str]]:
+    def _normalise_history(self, data, *, preserve_pause=False) -> list[dict[str, str]]:
         if not isinstance(data, list):
             return []
         history = []
@@ -451,10 +453,12 @@ class ConversationHistoryStore:
                 or not isinstance(entry.get("text"), str)
             ):
                 continue
-            text = entry["text"]
+            text = entry["text"].strip()
             if entry["role"] == "assistant":
-                text, _ = extract_marker(text)
-            text = text.strip()
+                prose, marker = extract_marker(text, strict_pause=preserve_pause)
+                text = prose.strip()
+                if preserve_pause and text and marker and marker["control"] == "pause":
+                    text = entry["text"]
             files = self._normalise_attachments(entry.get("attachments")) if entry["role"] == "user" else []
             if text or files:
                 item = {"role": entry["role"], "text": text}
@@ -507,9 +511,9 @@ class ConversationHistoryStore:
             if (history := self._normalise_history(raw_history))
         }
 
-    def _item_history(self, histories, item_id: str, *, strict: bool) -> list[dict[str, str]]:
+    def _item_history(self, histories, item_id: str, *, strict: bool, preserve_pause=False) -> list[dict[str, str]]:
         raw = histories.get(item_id, [])
-        history = self._normalise_history(raw)
+        history = self._normalise_history(raw, preserve_pause=preserve_pause)
         # Compare JSON types too: Python considers False equal to an attachment size of 0.
         if strict and json.dumps(history, sort_keys=True) != json.dumps(raw, sort_keys=True):
             raise ValueError("Invalid conversation history")
@@ -522,23 +526,30 @@ class ConversationHistoryStore:
         return self._read_all()
 
     def append(self, item_id: str, role: str, text: str, attachments: list[dict] | None = None,
-               *, telegram_message_key: str | None = None) -> None:
+               *, telegram_message_key: str | None = None, require_empty: bool = False) -> bool:
         clean = str(text).strip()
         files = self._normalise_attachments(attachments) if role == "user" else []
         if not item_id or role not in self._ROLES or not (clean or files):
-            return
+            return False
         histories = self._read_raw(strict=True)
-        history = self._item_history(histories, item_id, strict=True)
+        history = self._item_history(histories, item_id, strict=True,
+                                     preserve_pause=telegram_message_key is None and not require_empty)
+        if require_empty and history:
+            raise ValueError("Proposed Telegram chat changed before opening")
         entry = {"role": role, "text": clean, "at": datetime.now(timezone.utc).isoformat()}
         if telegram_message_key is not None:
-            if any(row.get("telegram_message_key") == telegram_message_key for row in history):
-                return
+            matches = [row for row in history if row.get("telegram_message_key") == telegram_message_key]
+            if any(row["role"] != "user" or row["text"] != clean for row in matches):
+                raise ValueError("Telegram message key has conflicting transcript text")
+            if matches:
+                return False
             entry["telegram_message_key"] = telegram_message_key
         if files:
             entry["attachments"] = files
         history.append(entry)
         histories[item_id] = history
         paths.write_json(self._path, histories)
+        return True
 
     def clear(self, item_id: str) -> None:
         histories = self._read_raw(strict=True)

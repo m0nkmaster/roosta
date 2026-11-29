@@ -87,12 +87,8 @@ class State:
         if setup := await asyncio.to_thread(ai_setup_item):
             self.finish(path)
             return setup
-        history.append(item, "assistant", NEW_CHAT)
-        try:
-            self.finish(path, item=item)
-        except (OSError, ValueError):
-            history.clear(item)
-            raise
+        history.append(item, "assistant", NEW_CHAT, require_empty=True)
+        self.finish(path, item=item)
 
     async def recover(self, history, path):
         if self.pending is not None and "new_item" in self.pending:
@@ -252,8 +248,7 @@ async def reply(router, state, message, history):
                 return (visible + "\n\n" + approval).strip()
             return visible or "Turn finished. " + location
         elif kind in {"error", "_close"}:
-            if not any(row.get("telegram_message_key") == message_key for row in history.read(item)):
-                history.append(item, "user", message, telegram_message_key=message_key)
+            if history.append(item, "user", state.pending["text"], telegram_message_key=message_key):
                 return "Reconnect your AI account in Settings → AI connections and resend your message. " + location
             return "Roosta could not finish the reply. Check the chat and your AI connection. " + location
 

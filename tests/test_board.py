@@ -289,8 +289,14 @@ def test_conversation_history_hides_control_markers_from_old_replies(tmp_path):
         }],
     }))
 
-    assert cmod.ConversationHistoryStore(path).read("item-a") == [
+    original = json.loads(path.read_text())["item-a"]
+    history = cmod.ConversationHistoryStore(path)
+    assert history.read("item-a") == [{"role": "assistant", "text": "Draft ready."}]
+    history.append("item-a", "user", "Please revise it.")
+    assert json.loads(path.read_text())["item-a"][:-1] == original
+    assert _texts(history.read("item-a")) == [
         {"role": "assistant", "text": "Draft ready."},
+        {"role": "user", "text": "Please revise it."},
     ]
 
 

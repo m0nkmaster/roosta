@@ -399,6 +399,28 @@ def test_recovery_rejects_damaged_message_fields(tmp_path, field):
     assert transcript.read_bytes() == original
 
 
+@pytest.mark.parametrize("turn_error", [False, True], ids=["recovery", "turn-error"])
+def test_message_key_collision_preserves_checkpoint(tmp_path, server, monkeypatch, turn_error):
+    router, history = server
+    item = "chat:123456789abc"
+    state = tg.State(42, 1, 2, 1, item, {"item": item, "text": " incoming ", "message_id": 109})
+    path = tmp_path / tg.STATE
+    paths.write_json(path, asdict(state))
+    checkpoint = path.read_bytes()
+    history.append(item, "user", "different message", telegram_message_key=state.message_key)
+    original = history.read_all()
+    events = asyncio.Queue()
+    events.put_nowait({"kind": "error"})
+    monkeypatch.setattr(router, "start_turn", Mock(return_value=Mock(events=events)))
+    with pytest.raises(ValueError, match="conflicting transcript text"):
+        if turn_error:
+            asyncio.run(tg.reply(router, state, state.pending["text"], history))
+        else:
+            asyncio.run(state.recover(history, path))
+    assert tg.State.load(path) == state and path.read_bytes() == checkpoint
+    assert history.read_all() == original
+
+
 @pytest.mark.parametrize("operation", ["append", "clear"])
 def test_pending_new_stays_blocked_after_other_chat_write(tmp_path, operation):
     old, proposed = "chat:123456789abc", "chat:000000000001"
@@ -500,17 +522,19 @@ def test_new_preserves_binding_when_history_write_fails(tmp_path, ready_chat):
     api.assert_not_awaited()
 
 
-def test_new_rolls_back_opening_when_binding_write_fails(tmp_path, ready_chat, monkeypatch):
+def test_new_recovers_opening_and_follow_up_when_binding_write_fails(tmp_path, ready_chat, monkeypatch):
     path = tmp_path / tg.STATE
     state = tg.State(42, 1, 2, 1, "chat:123456789abc", {"new_item": "chat:000000000001"})
     paths.write_json(path, asdict(state))
     history = chat.ConversationHistoryStore(tmp_path / "history.json")
     history.append(state.item, "user", "keep me")
-    before = history.read_all()
+    proposed = state.pending["new_item"]
+    checkpoint = path.read_bytes()
     write_json = paths.write_json
 
     def fail_binding(target, data):
         if target == path:
+            history.append(proposed, "user", "concurrent follow-up")
             raise OSError("disk full")
         write_json(target, data)
 
@@ -518,9 +542,32 @@ def test_new_rolls_back_opening_when_binding_write_fails(tmp_path, ready_chat, m
     api = AsyncMock()
     with pytest.raises(OSError, match="disk full"):
         asyncio.run(process(incoming_command(1, "/new"), state, tmp_path, None, history, api))
-    assert history.read_all() == before
+    assert path.read_bytes() == checkpoint
     assert state.item == tg.State.load(path).item == "chat:123456789abc"
     api.assert_not_awaited()
+    monkeypatch.setattr(paths, "write_json", write_json)
+    asyncio.run(state.recover(history, path))
+    assert tg.State.load(path).item == proposed and state.pending is None
+    assert [row["text"] for row in history.read(proposed)] == [tg.NEW_CHAT, "concurrent follow-up"]
+    assert history.read("chat:123456789abc")[0]["text"] == "keep me"
+
+
+def test_new_rechecks_restored_history_after_readiness(tmp_path, monkeypatch):
+    old, proposed = "chat:123456789abc", "chat:000000000001"
+    path = tmp_path / tg.STATE
+    state = tg.State(42, 1, 2, 1, old, {"new_item": proposed})
+    paths.write_json(path, asdict(state))
+    checkpoint = path.read_bytes()
+    history = chat.ConversationHistoryStore(tmp_path / "history.json")
+
+    def restore_during_probe():
+        history.append(proposed, "user", "restored conversation")
+
+    monkeypatch.setattr(tg, "ai_setup_item", restore_during_probe)
+    with pytest.raises(ValueError, match="changed before opening"):
+        asyncio.run(state.open_new(history, path))
+    assert path.read_bytes() == checkpoint and state.item == old
+    assert [row["text"] for row in history.read(proposed)] == ["restored conversation"]
 
 
 def test_blocked_readiness_check_allows_other_coroutines(tmp_path, monkeypatch):
@@ -734,18 +781,21 @@ def test_rejection_notice_checkpoint(tmp_path, server, monkeypatch, reason, deli
 
 
 @pytest.mark.parametrize("history", [[], [{"role": "user", "text": "hello", "telegram_message_key": "42:101"}]])
-def test_error_hides_partial_text_and_diagnostics(history):
+def test_error_hides_partial_text_and_diagnostics(tmp_path, history):
     async def run():
         router = Mock()
         router.active_items.return_value = []
         router.approval_in_progress.return_value = False
-        store = Mock()
-        store.read.return_value = history
+        item = "chat:123456789abc"
+        transcript = tmp_path / "history.json"
+        paths.write_json(transcript, {item: history})
+        store = chat.ConversationHistoryStore(transcript)
         queue = asyncio.Queue()
         router.start_turn.return_value.events = queue
         queue.put_nowait({"kind": "text", "text": "partial"})
         queue.put_nowait({"kind": "error", "payload": {"reason": "sensitive diagnostic"}})
-        result = await tg.reply(router, tg.State(42, 1, pending={"message_id": 101}, item="chat:123456789abc"), "hello", store)
+        state = tg.State(42, 1, item=item, pending={"item": item, "text": " hello ", "message_id": 101})
+        result = await tg.reply(router, state, " hello ", store)
         assert ("Check the chat" if history else "resend your message") in result
         assert "partial" not in result and "sensitive" not in result
     asyncio.run(run())
