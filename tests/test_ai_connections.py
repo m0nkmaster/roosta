@@ -288,11 +288,13 @@ def test_pi_package_and_private_permissions(accounts, tmp_path, monkeypatch, pro
     helper.touch()
     (package / 'pi_guard.mjs').symlink_to(paths.APP_ROOT / 'pi_guard.mjs')
     monkeypatch.setattr(paths, 'APP_ROOT', package)
-    runtime = checkout / '.roosta/runtimes'
-    runtime.mkdir(parents=True)
-    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', runtime)
     workspace = checkout if editable else tmp_path / 'office'
-    workspace.mkdir(exist_ok=True)
+    runtime = workspace / '.roosta/runtimes*'
+    runtime.mkdir(parents=True)
+    sibling = runtime.with_name('runtimes-local')
+    sibling.mkdir()
+    (sibling / 'data').touch()
+    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', runtime)
     (workspace / 'notes.md').touch()
     (package / 'office').symlink_to(workspace, target_is_directory=True)
     (workspace / 'core').symlink_to(package)
@@ -314,6 +316,7 @@ for (const name of ['skills/setup/SKILL.md', 'skills/setup/references/starter-ta
 }
 for (const tool of ['read', 'edit', 'write']) {
   for (const root of [accounts, runtime, 'core/runtime']) assert(blocked(tool, root + '/data'));
+  assert.equal(blocked(tool, '.roosta/runtimes-local/data'), false);
   for (const target of [pkg, 'core/skills/setup/SKILL.md', 'new-file']) {
     assert.equal(blocked(tool, target), tool !== 'read' && editable === 'False');
   }
