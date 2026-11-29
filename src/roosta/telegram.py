@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import Future
 from dataclasses import asdict, dataclass, replace
+from email.utils import parsedate_to_datetime
 import getpass
 import json
 import logging
@@ -40,16 +41,21 @@ class State:
     claimed_at: int = 0
     item: str = ""
     pending: dict | None = None
+    last_private_update: int = -1
+    last_private_message: int = 0
 
     @classmethod
     def load(cls, path):
         record = json.loads(skills.read_small(path, CHECKPOINT_LIMIT))
-        required = {"user", "since", "offset", "claimed_at", "item"}
+        required = {"user", "since", "offset", "claimed_at", "item", "last_private_update", "last_private_message"}
         if not isinstance(record, dict) or set(record) - {"pending"} != required:
             raise ValueError("Incomplete Telegram checkpoint")
         state = cls(**record)
         if (any(type(n) is not int or n < 0 for n in
                 (state.user, state.since, state.offset, state.claimed_at))
+                or type(state.last_private_update) is not int or state.last_private_update < -1
+                or type(state.last_private_message) is not int or state.last_private_message < 0
+                or (state.last_private_update == -1) != (state.last_private_message == 0)
                 or not state.user or bool(state.offset) != bool(state.claimed_at)
                 or (state.item != "" and not is_general_chat_id(state.item))):
             raise ValueError("Invalid Telegram settings")
@@ -82,13 +88,17 @@ class State:
     async def open_new(self, history, path):
         item = self.pending["new_item"]
         entries = history.read(item, strict=True)
+        setup = None
+        if not entries:
+            setup = await asyncio.to_thread(ai_setup_item)
+            entries = history.read(item, strict=True)
         if entries:
             if entries[0]["role"] != "assistant" or entries[0]["text"] != NEW_CHAT:
                 raise ValueError("Proposed Telegram chat is missing its opening")
             # The opening survived an interruption before the binding write.
             self.finish(path, item=item)
             return
-        if setup := await asyncio.to_thread(ai_setup_item):
+        if setup:
             notice = f"{setup['title']} in Settings → AI connections and resend your message."
             rejected = replace(self, pending={"new_rejected": notice})
             paths.write_json(path, asdict(rejected))
@@ -163,19 +173,20 @@ def command(action, workspace: Path, user: int | None):
                 key = account(workspace, user)
                 store.set_password(SERVICE, key, token)
                 try:
-                    since = int(time.time())
+                    since = asyncio.run(telegram_time(token))
+                    ready_at = time.monotonic() + 1
                     paths.write_json(path, asdict(State(user, since)))
                 except Exception:
                     store.delete_password(SERVICE, key)
                     raise
-                while (remaining := since + 1 - time.time()) > 0:
+                while (remaining := ready_at - time.monotonic()) > 0:
                     time.sleep(remaining)
                 print("Telegram configured. Start the workspace server, then send /start.")
     except BlockingIOError:
         print("Stop this workspace's Roosta server before changing Telegram settings.")
         return 1
     except Exception:
-        print("Could not access Telegram settings. Check the workspace, terminal and OS credential store.")
+        print("Could not access Telegram settings. Check the workspace, terminal, Telegram connection and OS credential store.")
         return 1
     return 0
 
@@ -191,12 +202,21 @@ class StaleOffset(Exception):
     pass
 
 
-async def call(transport, token, method, payload, *, expires_at=None):
+async def telegram_time(token):
+    async with httpx.AsyncHTTPTransport() as transport:
+        return await call(transport, token, "getMe", {})
+
+
+def fresh_offset(claimed_at, now):
+    return 0 <= now - claimed_at < OFFSET_EXPIRY
+
+
+async def call(transport, token, method, payload, *, claimed_at=None):
     body = json.dumps(payload).encode()
 
     async def request_body():
         # Connecting can span a long sleep. Check when the transport pulls the body for writing.
-        if expires_at is not None and time.time() >= expires_at:
+        if claimed_at is not None and not fresh_offset(claimed_at, time.time()):
             raise StaleOffset
         yield body
 
@@ -211,8 +231,15 @@ async def call(transport, token, method, payload, *, expires_at=None):
             if code in (401, 404):
                 raise BotError(code)
             body = json.loads(await response.aread())
-            if code != 200 or body.get("ok") is not True:
+            if body.get("ok") is False:
                 raise BotError(code, body.get("parameters", {}).get("retry_after", 0))
+            if code != 200 or body.get("ok") is not True:
+                raise RuntimeError("Telegram request failed")
+            if method == "getMe":
+                date = parsedate_to_datetime(response.headers["Date"])
+                if date.tzinfo is None or date.timestamp() <= 0:
+                    raise ValueError("Invalid Telegram date")
+                return int(date.timestamp())
             return body["result"]
         finally:
             await response.aclose()
@@ -301,7 +328,11 @@ async def process(message, state, workspace, router, history, api):
     elif command_text == "/status":
         answer = f"Open /assistant?item={state.item} on your Roosta server." if state.item else "No current Telegram chat."
     elif new:
-        answer = await state.open_new(history, skills.local(workspace, STATE)) or NEW_CHAT
+        path = skills.local(workspace, STATE)
+        if notice := await state.open_new(history, path):
+            await send_rejection(api, state, path, notice)
+            return
+        answer = NEW_CHAT
     elif ((not state.item or not router.sessions.has_item(state.item))
           and (setup := await asyncio.to_thread(ai_setup_item))):
         answer = f"{setup['title']} in Settings → AI connections and resend your message."
@@ -314,19 +345,33 @@ async def process(message, state, workspace, router, history, api):
     await send(api, state.user, answer)
 
 
+async def send_part(api, user, text):
+    await api("sendMessage", {"chat_id": user, "text": text, "link_preview_options": {"is_disabled": True}})
+
+
 async def send(api, user, answer):
     for part in chunks(answer):
         if not part.strip():
             continue
-        payload = {"chat_id": user, "text": part, "link_preview_options": {"is_disabled": True}}
         while True:
             try:
-                await api("sendMessage", payload)
+                await send_part(api, user, part)
                 break
             except BotError as exc:
                 if exc.code != 429 or not exc.retry_after:
                     raise
                 await asyncio.sleep(exc.retry_after)
+
+
+async def send_rejection(api, state, path, notice):
+    pending = state.pending
+    state.finish(path)
+    try:
+        await send_part(api, state.user, notice)
+    except BotError:
+        paths.write_json(path, asdict(replace(state, pending=pending)))
+        state.pending = pending
+        raise
 
 
 async def backoff(delay, reason):
@@ -337,40 +382,53 @@ async def backoff(delay, reason):
 
 async def poll(workspace, state, router, history, api):
     delay = 1
+    request_offset = state.offset
     while True:
         try:
             path = skills.local(workspace, STATE)
             if notice := await state.recover(history, path):
-                await send(api, state.user, notice)
-                state.finish(path)
+                await send_rejection(api, state, path, notice)
             # Telegram expires updates after 24h and may randomise IDs after a week idle.
             poll_started = time.time()
-            offset = state.offset if poll_started - state.claimed_at < OFFSET_EXPIRY else 0
+            if not fresh_offset(state.claimed_at, poll_started):
+                request_offset = 0
+            offset = request_offset
             updates = await api("getUpdates", {"timeout": 6, "offset": offset, "allowed_updates": ["message"]},
-                                expires_at=state.claimed_at + OFFSET_EXPIRY if offset else None)
+                                claimed_at=state.claimed_at if offset else None)
             for update in updates:
                 uid = update["update_id"]
                 if type(uid) is not int or uid < offset:
                     continue
                 offset = uid + 1
-                claimed = State(state.user, state.since, offset, int(poll_started), state.item)
+                claimed = replace(state, offset=offset, claimed_at=int(poll_started))
                 message = private_message(update, state)
+                if message is not None:
+                    message_id = update["message"]["message_id"]
+                    # A reset update ID can still carry a newer message in this private chat.
+                    if uid <= state.last_private_update and message_id <= state.last_private_message:
+                        message = None
+                    else:
+                        claimed.last_private_update = uid
+                        claimed.last_private_message = message_id
                 if message is not None:
                     text, cmd = message
                     if cmd == "/new":
                         claimed.pending = {"new_item": "chat:" + uuid.uuid4().hex[:12]}
                     elif isinstance(text, str) and text.strip() and not cmd:
                         claimed.pending = {"item": state.item or "chat:" + uuid.uuid4().hex[:12], "text": text,
-                                           "message_id": update["message"]["message_id"]}
+                                           "message_id": message_id}
                 if router is not None and router.shutdown_requested:
                     return
                 paths.write_json(skills.local(workspace, STATE), asdict(claimed))
                 state = claimed
-                await process(message, state, workspace, router, history, api)
+                request_offset = offset
+                if message is not None:
+                    await process(message, state, workspace, router, history, api)
                 if state.pending is not None:
                     state.finish(skills.local(workspace, STATE))
             delay = 1
         except StaleOffset:
+            request_offset = 0
             continue
         except BotError as exc:
             if exc.code in (401, 404):
@@ -412,8 +470,8 @@ async def run(workspace, state, router, history):
         if not token or not TOKEN.fullmatch(token):
             raise ValueError
         async with httpx.AsyncHTTPTransport() as transport:
-            async def api(method, payload, *, expires_at=None):
-                return await call(transport, token, method, payload, expires_at=expires_at)
+            async def api(method, payload, *, claimed_at=None):
+                return await call(transport, token, method, payload, claimed_at=claimed_at)
 
             await poll(workspace, state, router, history, api)
     except Exception:
