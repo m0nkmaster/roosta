@@ -109,7 +109,7 @@ def translate_permissions(cursor_permissions: dict) -> tuple[list[str], list[str
     keywords: list[str] = []
     for bucket, target in (("allow", allow), ("deny", deny)):
         for entry in cursor_permissions.get(bucket, []):
-            match = re.fullmatch(r"(Read|Write|Shell|Mcp)\((.*)\)", entry)
+            match = re.fullmatch(r"(Read|Write|Shell|Mcp)\((.*)\)", entry, re.DOTALL)
             if not match:
                 continue
             kind, body = match.groups()

@@ -121,18 +121,20 @@ def test_claude_accounts_have_separate_auth_and_sessions(accounts, tmp_path):
 
 @pytest.mark.parametrize('profile', ['safe', 'unrestricted'])
 def test_claude_package_and_private_permissions(accounts, tmp_path, monkeypatch, profile):
+    office = tmp_path / 'line\nbreak'
+    monkeypatch.setattr(connections, 'CONNECTIONS_DIR', office / '.roosta/accounts')
+    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', office / '.roosta/runtimes')
     account = accounts[0]('anthropic', auth='cli')
     package = tmp_path / 'checkout/src/roosta'
     package.mkdir(parents=True)
     alias = tmp_path / 'installed'
     alias.symlink_to(package)
     monkeypatch.setattr(paths, 'APP_ROOT', alias)
-    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', tmp_path / 'checkout/.roosta/runtimes')
     projects = connections.directory(account['id']) / 'claude/projects/test'
     projects.mkdir(parents=True)
     settings = {}
     for editable in (False, True):
-        workspace = package.parents[1] if editable else tmp_path / 'office'
+        workspace = package.parents[1] if editable else office
         sid = ''
         for flag in ('--session-id', '--resume'):
             run = ai_backend.prepare(account['id'], str(workspace), profile=profile, session_id=sid)
@@ -291,6 +293,8 @@ def test_pi_package_and_private_permissions(accounts, tmp_path, monkeypatch, pro
     monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', runtime)
     workspace = checkout if editable else tmp_path / 'office'
     workspace.mkdir(exist_ok=True)
+    (workspace / 'notes.md').touch()
+    (package / 'office').symlink_to(workspace, target_is_directory=True)
     (workspace / 'core').symlink_to(package)
     (package / 'runtime').symlink_to(runtime)
     (runtime / 'data').touch()
@@ -314,6 +318,7 @@ for (const tool of ['read', 'edit', 'write']) {
     assert.equal(blocked(tool, target), tool !== 'read' && editable === 'False');
   }
   assert.equal(blocked(tool, pkg + '-sibling/file'), false);
+  assert.equal(blocked(tool, pkg + '/office/notes.md'), false);
 }
 for (const root of [accounts, runtime]) assert(blocked('bash', 'cat ' + root + '/data'));
 assert.equal(blocked('bash', 'ls -l ' + pkg + '/skills && python3 -B ' + pkg + '/skills/workspace-learner/sessions.py status'), false);
