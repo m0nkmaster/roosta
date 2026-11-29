@@ -2,8 +2,12 @@ import asyncio
 from contextlib import nullcontext
 from dataclasses import asdict
 import json
+import os
+from pathlib import Path
 import signal
 import socket
+import subprocess
+import sys
 import threading
 import time
 from unittest.mock import AsyncMock, Mock
@@ -52,6 +56,8 @@ def test_cli_binding_secret_and_runner_lock(tmp_path, monkeypatch, capsys):
     keyring = Mock()
     monkeypatch.setattr(tg.ai_connections, "_keyring", lambda: keyring)
     monkeypatch.setattr(tg.getpass, "getpass", lambda _: "123:fixture")
+    monkeypatch.setenv("ROOSTA_WORKSPACE", str(tmp_path))
+
     def run(action, *args):
         return cli.main(["telegram", action, "--workspace", str(tmp_path), *args])
 
@@ -95,6 +101,37 @@ def test_cli_disconnect_targets_same_workspace_as_start(tmp_path, monkeypatch, c
     for root in (saved, running, explicit):
         assert (root / tg.STATE).exists() == (root != target)
     assert str(target.resolve()) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("target_ready", [True, False], ids=["target-ready", "caller-ready"])
+def test_cli_disconnect_recovers_new_using_target_ai_setup(tmp_path, target_ready):
+    caller, target = tmp_path / "caller", tmp_path / "target"
+    caller.mkdir()
+    account_id = "a" * 32
+    ready = target if target_ready else caller
+    paths.write_json(ready / ".roosta/state/ai-connections.json", {
+        "default": account_id,
+        "connections": [{"id": account_id, "provider": "cursor", "connected": True}],
+    })
+    agent = caller / "agent"
+    agent.touch(mode=0o700)
+    proposed = "chat:000000000001"
+    state = tg.State(42, 1, 2, 1, "chat:123456789abc", {"new_item": proposed})
+    paths.write_json(target / tg.STATE, asdict(state))
+    # Start with fresh module imports so paths bind exactly as they do in the CLI.
+    check = """
+from unittest.mock import Mock, patch
+from roosta import cli
+store = Mock()
+type(store).__module__ = "keyring.backends.macOS"
+with patch("keyring.get_keyring", return_value=store):
+    raise SystemExit(cli.main(["telegram", "disconnect", "--workspace", "../target"]))
+"""
+    subprocess.run([sys.executable, "-c", check], cwd=caller, check=True,
+                   env={**os.environ, "ROOSTA_WORKSPACE": str(caller), "PATH": str(caller)})
+    assert not (target / tg.STATE).exists()
+    history = chat.ConversationHistoryStore(target / ".roosta/state/assistant/chat-history.json")
+    assert [row["text"] for row in history.read(proposed)] == ([tg.NEW_CHAT] if target_ready else [])
 
 
 def test_disconnect_only_needs_user_id(tmp_path, binding):
@@ -329,6 +366,32 @@ def test_recovery_requires_the_new_chat_opening(tmp_path):
         asyncio.run(state.recover(history, path))
     assert tg.State.load(path) == state and state.item == old
     assert [row["text"] for row in history.read(proposed)] == ["existing conversation"]
+
+
+@pytest.mark.parametrize("error", [PermissionError, json.JSONDecodeError])
+def test_new_recovery_retries_after_history_read_error(tmp_path, monkeypatch, error):
+    proposed = "chat:000000000001"
+    state = tg.State(42, 1, 2, 1, "chat:123456789abc", {"new_item": proposed})
+    path = tmp_path / tg.STATE
+    paths.write_json(path, asdict(state))
+    checkpoint = path.read_bytes()
+    transcript = tmp_path / "history.json"
+    history = chat.ConversationHistoryStore(transcript)
+    history.append(proposed, "assistant", tg.NEW_CHAT)
+    opening = transcript.read_bytes()
+    monkeypatch.setattr(tg, "ai_setup_item", lambda: {"title": "Connect your AI"})
+    with monkeypatch.context() as failure:
+        if error is PermissionError:
+            failure.setattr(Path, "read_text", Mock(side_effect=PermissionError))
+        else:
+            transcript.write_text("{")
+        with pytest.raises(error):
+            asyncio.run(state.recover(history, path))
+    assert path.read_bytes() == checkpoint and tg.State.load(path) == state
+    transcript.write_bytes(opening)
+    asyncio.run(state.recover(history, path))
+    assert tg.State.load(path).item == proposed and state.pending is None
+    assert transcript.read_bytes() == opening
 
 
 def test_new_preserves_binding_when_history_write_fails(tmp_path, ready_chat):

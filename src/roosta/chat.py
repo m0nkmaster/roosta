@@ -506,8 +506,8 @@ class ConversationHistoryStore:
             }
         return {}
 
-    def read(self, item_id: str) -> list[dict[str, str]]:
-        return self._read_all().get(item_id, [])
+    def read(self, item_id: str, *, strict: bool = False) -> list[dict[str, str]]:
+        return self._read_all(strict=strict).get(item_id, [])
 
     def read_all(self) -> dict[str, list[dict[str, str]]]:
         return self._read_all()

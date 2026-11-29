@@ -77,7 +77,7 @@ class State:
 
     async def open_new(self, history, path):
         item = self.pending["new_item"]
-        entries = history.read(item)
+        entries = history.read(item, strict=True)
         if entries:
             if not any(row["role"] == "assistant" and row["text"] == NEW_CHAT for row in entries):
                 raise ValueError("Proposed Telegram chat is missing its opening")
