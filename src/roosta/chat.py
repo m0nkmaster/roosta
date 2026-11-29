@@ -435,7 +435,7 @@ class TopicStore:
 class ConversationHistoryStore:
     """Durable visible transcripts keyed by stable conversation item id."""
 
-    _ROLES = {"user", "assistant"}
+    _ROLES = ("user", "assistant")
 
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
@@ -507,12 +507,15 @@ class ConversationHistoryStore:
             if (history := self._normalise_history(raw_history))
         }
 
-    def read(self, item_id: str, *, strict: bool = False) -> list[dict[str, str]]:
-        raw = self._read_raw(strict=strict).get(item_id, [])
+    def _item_history(self, histories, item_id: str, *, strict: bool) -> list[dict[str, str]]:
+        raw = histories.get(item_id, [])
         history = self._normalise_history(raw)
         if strict and (not isinstance(raw, list) or len(history) != len(raw)):
             raise ValueError("Invalid conversation history")
         return history
+
+    def read(self, item_id: str, *, strict: bool = False) -> list[dict[str, str]]:
+        return self._item_history(self._read_raw(strict=strict), item_id, strict=strict)
 
     def read_all(self) -> dict[str, list[dict[str, str]]]:
         return self._read_all()
@@ -523,8 +526,8 @@ class ConversationHistoryStore:
         files = self._normalise_attachments(attachments) if role == "user" else []
         if not item_id or role not in self._ROLES or not (clean or files):
             return
-        histories = self._read_all(strict=True)
-        history = histories.get(item_id, [])
+        histories = self._read_raw(strict=True)
+        history = self._item_history(histories, item_id, strict=True)
         entry = {"role": role, "text": clean, "at": datetime.now(timezone.utc).isoformat()}
         if telegram_message_key is not None:
             if any(row.get("telegram_message_key") == telegram_message_key for row in history):
@@ -537,7 +540,7 @@ class ConversationHistoryStore:
         paths.write_json(self._path, histories)
 
     def clear(self, item_id: str) -> None:
-        histories = self._read_all(strict=True)
+        histories = self._read_raw(strict=True)
         histories.pop(item_id, None)
         paths.write_json(self._path, histories)
 

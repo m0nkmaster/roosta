@@ -653,6 +653,15 @@ def test_history_mutations_preserve_unreadable_file(tmp_path, operation):
     assert path.read_text() == '{"prior":'
 
 
+def test_history_append_rejects_malformed_target(tmp_path):
+    path = tmp_path / "history.json"
+    path.write_text('{"chat":[{"role":[],"text":"keep me"}]}')
+    original = path.read_bytes()
+    with pytest.raises(ValueError, match="Invalid conversation history"):
+        cmod.ConversationHistoryStore(path).append("chat", "user", "follow-up")
+    assert path.read_bytes() == original
+
+
 def test_history_failure_before_replace_preserves_prior_messages(tmp_path, monkeypatch):
     path = tmp_path / "history.json"
     store = cmod.ConversationHistoryStore(path)

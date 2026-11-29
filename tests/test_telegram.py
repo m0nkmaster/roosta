@@ -368,6 +368,30 @@ def test_recovery_requires_the_new_chat_opening(tmp_path):
     assert [row["text"] for row in history.read(proposed)] == ["existing conversation"]
 
 
+@pytest.mark.parametrize("operation", ["append", "clear"])
+def test_pending_new_stays_blocked_after_other_chat_write(tmp_path, operation):
+    old, proposed = "chat:123456789abc", "chat:000000000001"
+    state = tg.State(42, 1, 2, 1, old, {"new_item": proposed})
+    path = tmp_path / tg.STATE
+    paths.write_json(path, asdict(state))
+    checkpoint = path.read_bytes()
+    transcript = tmp_path / "history.json"
+    malformed = [{"role": "assistant", "text": tg.NEW_CHAT}, None]
+    paths.write_json(transcript, {proposed: malformed, old: [{"role": "user", "text": "hello"}]})
+    history = chat.ConversationHistoryStore(transcript)
+
+    with pytest.raises(ValueError, match="Invalid conversation history"):
+        asyncio.run(state.recover(history, path))
+    if operation == "append":
+        history.append(old, "user", "follow-up")
+    else:
+        history.clear(old)
+    with pytest.raises(ValueError, match="Invalid conversation history"):
+        asyncio.run(state.recover(history, path))
+    assert json.loads(transcript.read_text())[proposed] == malformed
+    assert path.read_bytes() == checkpoint
+
+
 @pytest.mark.parametrize("error", [PermissionError, json.JSONDecodeError])
 def test_new_recovery_retries_after_history_read_error(tmp_path, monkeypatch, error):
     proposed = "chat:000000000001"

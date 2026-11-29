@@ -140,6 +140,7 @@ or invoking a harness. Existing conversations keep their history.
   `SessionMap` (`assistant/sessions.json`), `TopicStore` (`assistant/topics.json`) and
   `ConversationHistoryStore` (`assistant/chat-history.json`) are keyed only by stable item id.
   History mutations require a readable store and atomically replace the file after writing.
+  Appends validate the target transcript. Appends and clears preserve every other item's raw history.
   The handled, snoozed, reminders, raised and merged stores are `JsonFile`s, written through
   `paths.write_json` like every other state file, so a crash never leaves half a file.
   Non-UUID session ids are discarded. The history store
