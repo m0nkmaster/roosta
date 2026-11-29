@@ -187,8 +187,9 @@ def test_invalid_metadata_and_symlink_fail_closed(accounts, tmp_path):
 
 def test_pi_errors_override_successful_exit_and_tools_are_not_replies():
     line = json.dumps({'type':'message_end', 'message':{'role':'assistant','stopReason':'error','errorMessage':'401 invalid key','content':[]}})
-    assert pi_agent.failure(line) == '401 invalid key'
-    assert 'reconnect' in ai_backend.repair_message(pi_agent.failure(line))
+    failure = pi_agent.completed_failure(json.loads(line))
+    assert failure == '401 invalid key'
+    assert 'reconnect' in ai_backend.repair_message(failure)
     assert pi_agent.parse_line(json.dumps({'type':'tool_execution_start'})) == {'kind':'tool','text':'','name':None}
     assert pi_agent.result_text(line) == ''
 
@@ -1888,3 +1889,114 @@ def test_board_recognises_saved_account_and_pending_browser_signin(accounts, mon
     auth.parent.mkdir(parents=True)
     auth.write_text(json.dumps({'openai': {'refresh': 'fixture-only'}}))
     assert board.setup_item()['id'] == board.SETUP_ITEM_ID
+
+
+def test_pi_large_image_events_preserve_progress_text_and_worker_result(accounts, tmp_path):
+    run = ai_backend.prepare(accounts[0]()['id'], str(tmp_path))
+    report = '<task-output>{"status":"success","summary":"Inspected both PNGs"}</task-output>'
+    run.args = [sys.executable, '-c', '''
+import json, sys
+
+def emit(**event):
+    print(json.dumps(event, ensure_ascii=False), flush=True)
+
+emit(type="extension_ui_request", method="notify", message="roosta-policy-ready")
+assert json.loads(input())["type"] == "get_state"
+emit(type="response", id="roosta-state", data={"model":{"provider":"openai", "id":"gpt-5.4"}})
+assert json.loads(input())["message"] == "inspect"
+image = {"data":"A" * (17 * 1024 * 1024), "mimeType":"image/png", "type":"image"}
+tool = {"role":"toolResult", "content":[image, {"type":"text","text":"read OK"}]}
+emit(type="tool_execution_end", toolName="read", result=tool)
+emit(type="agent_end", messages=[tool, tool, {"role":"user","content":"inspect"}])
+print("{malformed")
+emit(type="message_update", assistantMessageEvent={"type":"text_delta", "delta":sys.argv[2]})
+emit(type="message_end", message={"role":"assistant","content":[image, {"type":"text","text":sys.argv[1]}]})
+# EOF closes a valid last record even without LF.
+sys.stdout.write('{"type":"agent_settled"}')
+''', report, 'line\u2028two first-test-key']
+    async def consume():
+        return [line async for line in ai_backend.stream(run, 'inspect', maximum=15)]
+
+    lines = asyncio.run(consume())
+    output = ''.join(lines)
+    assert len(output) < 2000 and 'first-test-key' not in output
+    assert {'kind': 'text', 'text': 'line\u2028two [credential]'} in [run.parse(line) for line in lines]
+    events = list(pi_agent.events(output))
+    assert events[-1] == {'type': 'agent_settled'}
+    result = next(e['result'] for e in events if e['type'] == 'tool_execution_end')
+    assert result['content'] == [{'data':'', 'mimeType':'image/png', 'type':'image'}, {'type':'text','text':'read OK'}]
+    assert next(e['messages'] for e in events if e['type'] == 'agent_end')[-1]['content'] == 'inspect'
+    assert scheduler.parse_task_output(run.text(output)) == {'status':'success','summary':'Inspected both PNGs'}
+
+
+@pytest.mark.parametrize('payload', [
+    'print("x" * 8192, flush=True)',
+    'print(json.dumps({"type":"text","data":"A"*8192}), flush=True)',
+    'print("ok\\n" * 8192, flush=True)',
+])
+def test_output_limit_reaps_noisy_child(accounts, tmp_path, monkeypatch, payload):
+    from roosta import harness_stream
+    monkeypatch.setattr(harness_stream, 'EVENT_LIMIT', 2048)
+    monkeypatch.setattr(harness_stream, 'TURN_LIMIT', 4096)
+    run = ai_backend.prepare(accounts[0]('anthropic')['id'], str(tmp_path))
+    pid = tmp_path / 'pid'
+    run.args = [sys.executable, '-c', 'import json, os, pathlib, sys\n'
+                'pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n' + payload +
+                '\nwhile True: sys.stdout.write("x"*65536)', str(pid)]
+
+    async def consume():
+        async with asyncio.timeout(5):
+            async for _ in ai_backend.stream(run, 'test'):
+                pass
+
+    with pytest.raises(ValueError, match='retained output limit'):
+        asyncio.run(consume())
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid.read_text()), 0)
+    assert not ai_backend.ACTIVE_CONNECTIONS[run.connection['id']]
+
+
+def test_image_and_ordinary_data_fields_across_each_byte_boundary():
+    from roosta.harness_stream import EventBuffer
+    image = {'data':'AA+/==', 'type':'image', 'mimeType':'image/png'}
+    value = {'data':'escaped \\" } {data', 'prose':json.dumps(image),
+             'child':[image, {'data':'ABCD', 'type':'text'}, {'type':'image', 'data':'/A=='}]}
+    wire = json.dumps(value).encode()
+    frame = EventBuffer()
+    for start in range(len(wire)):
+        frame.append(wire[start:start + 1])
+    value['child'][0]['data'] = value['child'][2]['data'] = ''
+    assert json.loads(frame.data) == value
+
+
+def test_truncated_image_data_cannot_bypass_event_limit(monkeypatch):
+    from roosta import harness_stream
+    monkeypatch.setattr(harness_stream, 'EVENT_LIMIT', 128)
+    frame = harness_stream.EventBuffer()
+    frame.append(b'{"type":"image","data":"' + b'A' * 1024)
+    with pytest.raises(ValueError, match='event exceeded'):
+        frame.finish()
+
+
+def test_pi_unsolicited_state_never_receives_prompt(accounts, tmp_path):
+    run = ai_backend.prepare(accounts[0]()['id'], str(tmp_path))
+    event = {'type':'response', 'id':'roosta-state', 'data':{'model':{'id':'gpt-5.4','provider':'openai'}}}
+    run.args = [sys.executable, '-c', 'import sys; print(sys.argv[1])', json.dumps(event)]
+    async def consume():
+        return [line async for line in ai_backend.stream(run, 'private prompt', maximum=2)]
+    with pytest.raises(ValueError, match='no prompt was sent'):
+        asyncio.run(consume())
+
+
+@pytest.mark.parametrize("maximum,complete", [(5, True), (0.4, False)])
+def test_partial_record_activity_resets_only_idle_timeout(accounts, tmp_path, maximum, complete):
+    run = ai_backend.prepare(accounts[0]('anthropic')['id'], str(tmp_path))
+    run.args = [sys.executable, '-c', 'import time\n'
+                'for _ in range(20):\n print("x", end="", flush=True)\n time.sleep(.04)']
+    async def consume():
+        return [line async for line in ai_backend.stream(run, 'test', idle=.3, maximum=maximum)]
+    if complete:
+        assert asyncio.run(consume()) == ['x' * 20]
+    else:
+        with pytest.raises(ValueError, match='AI turn exceeded'):
+            asyncio.run(consume())

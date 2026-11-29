@@ -28,10 +28,10 @@ def pi_args(binary: str, connection: dict, model: str, directory: Path, session_
 
 
 def events(stdout: str):
-    for line in stdout.splitlines():
+    for line in stdout.split("\n"):
         try:
             event = json.loads(line)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             continue
         if isinstance(event, dict):
             yield event
@@ -46,14 +46,14 @@ def result_text(stdout: str) -> str:
     return "\n\n".join(messages)
 
 
-def failure(stdout: str) -> str:
-    for event in reversed(list(events(stdout))):
-        message = event.get("message", {})
-        if event.get("type") == "message_end" and message.get("role") == "assistant":
-            if message.get("stopReason") in ("error", "aborted"):
-                return message.get("errorMessage") or "The model request was interrupted"
-            return ""
-    return "Pi returned no completed assistant response"
+def completed_failure(event: dict) -> str | None:
+    """The latest completed assistant response decides the turn's outcome."""
+    message = event.get("message")
+    if event.get("type") != "message_end" or not isinstance(message, dict) or message.get("role") != "assistant":
+        return None
+    if message.get("stopReason") in ("error", "aborted"):
+        return message.get("errorMessage") or "The model request was interrupted"
+    return ""
 
 
 def parse_line(line: str) -> dict | None:

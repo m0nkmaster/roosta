@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.24.1 - 2026-11-29
+
+- Workers can finish image inspections and report their results when a tool returns more than 16 MiB of PNG data in one event.
+
 ## 0.24.0 - 2026-11-28
 
 - Workers can use `curl` and `wget` again, so they can read web pages and Roosta's own board and task status without being blocked. Sending, posting and pushing still wait for your approval.

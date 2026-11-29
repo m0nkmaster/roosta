@@ -102,6 +102,15 @@ messages are checked even on exit 0. The Pi extension translates the existing pe
 and connector denials; these shell/MCP rules are guardrails, not an OS sandbox. Only an explicitly
 approved sender or an existing privileged task uses the unrestricted profile.
 
+Foreground stdout uses LF-delimited JSON. Roosta reads 64 KiB chunks, counting incoming bytes
+as activity even before a record finishes. An EOF-terminated final record is accepted. The
+transport replaces base64 `data` strings in image blocks with empty strings in Roosta's copy
+after the enclosing object identifies the image. This also handles images repeated in Pi's
+aggregate messages. Models and tools receive the original images. User and assistant text,
+tool status, and final results pass through. Each event can retain 16 MiB and a turn can
+deliver 64 MiB of compacted output. Exceeding a limit fails the turn explicitly and reaps
+the child process group. Pi must confirm its policy and model within the handshake deadline.
+
 Named Claude and Pi connections deny file-tool reads and writes in the connection and
 managed-runtime directories under every profile. File tools can read installed skills, their
 references and the operating model under `paths.APP_ROOT`. Edits and writes to that package

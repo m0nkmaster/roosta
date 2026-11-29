@@ -14,7 +14,7 @@ import json
 import os
 from pathlib import Path
 
-from roosta import claude_code
+from roosta import claude_code, harness_stream
 from roosta import cursor_agent, cursor_sessions
 
 from roosta import paths, permissions as policies, ai_connections as connections, ai_runtime, pi_agent
@@ -436,19 +436,28 @@ def is_offline_failure(text: str) -> bool:
     return OFFLINE_MESSAGE.lower() in lowered or any(marker in lowered for marker in OFFLINE_FAILURES)
 
 
-def repair_message(output: str) -> str:
+# In priority order, so stdout diagnostics can be classified one line at a time.
+_DIAGNOSTICS = (
+    ((*OFFLINE_FAILURES, OFFLINE_MESSAGE.lower()), OFFLINE_MESSAGE),
+    (("401", "unauthorized", "authentication", "api key", "oauth", "login"),
+     "Sign-in failed or expired; reconnect this account in Settings"),
+    (("credit", "quota", "billing", "insufficient"),
+     "This account needs API credit or a higher allowance; check its billing"),
+    (("429", "rate limit", "too many requests"),
+     "This account is rate limited; wait and retry (no account was switched)"),
+    (("model", "404", "not found"), "This model is unavailable on this connection; change the model in Settings"),
+    ((), "AI request failed; check the connection in Settings."),
+)
+
+
+def _diagnostic_rank(output: str) -> int:
     lowered = output.lower()
-    if is_offline_failure(lowered):
-        return OFFLINE_MESSAGE
-    if any(word in lowered for word in ("401", "unauthorized", "authentication", "api key", "oauth", "login")):
-        return "Sign-in failed or expired; reconnect this account in Settings"
-    if any(word in lowered for word in ("credit", "quota", "billing", "insufficient")):
-        return "This account needs API credit or a higher allowance; check its billing"
-    if any(word in lowered for word in ("429", "rate limit", "too many requests")):
-        return "This account is rate limited; wait and retry (no account was switched)"
-    if any(word in lowered for word in ("model", "404", "not found")):
-        return "This model is unavailable on this connection; change the model in Settings"
-    return "AI request failed; check the connection in Settings."
+    return next((i for i, (words, _) in enumerate(_DIAGNOSTICS) if any(w in lowered for w in words)),
+                len(_DIAGNOSTICS) - 1)
+
+
+def repair_message(output: str) -> str:
+    return _DIAGNOSTICS[_diagnostic_rank(output)][1]
 
 
 async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum: float = 3600):
@@ -456,7 +465,11 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
     ACTIVE_CONNECTIONS[run.connection["id"]] += 1
     proc = None
     stderr_task = None
-    chunks, errors = [], []
+    stdout_rank = len(_DIAGNOSTICS) - 1
+    saw_output = False
+    failure = "Pi returned no completed assistant response" if run.backend == "pi" else ""
+    errors = []
+    finished = False
     try:
         connections.get(run.connection["id"])
         # A turn that arrives mid-repair waits for it rather than failing and making the user resend.
@@ -472,8 +485,7 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                 run.args = [*run.args, "--resume", run.session_id]
             args = [*run.args, prompt]  # Cursor takes the prompt as its last argument
         proc = await spawn_group(*args, cwd=run.workspace, env=run.env,
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            limit=16 * 1024 * 1024)
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         LIVE_PROCESSES.add(proc)
         async def drain():
             while chunk := await proc.stderr.read(65536):
@@ -488,55 +500,45 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                 proc.stdin.write(prompt.encode())
                 await proc.stdin.drain()
             proc.stdin.close()
-        deadline, last_output = time.monotonic() + maximum, time.monotonic()
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise ValueError(f"AI turn exceeded {maximum:g}s")
-            try:
-                raw = await asyncio.wait_for(proc.stdout.readline(), min(idle if prompt_sent else 30, remaining))
-            except asyncio.TimeoutError:
-                if not prompt_sent:
-                    raise ValueError("Pi did not confirm its permission policy; repair the runtime in Settings")
-                if time.monotonic() - last_output < idle / 2 and time.monotonic() < deadline:
-                    continue
-                raise ValueError("AI runtime stopped responding; retry this connection")
-            if not raw:
-                break
+        deadline = time.monotonic() + maximum
+        async for raw in harness_stream.lines(proc.stdout, idle=idle, deadline=deadline, maximum=maximum,
+                                              awaiting_policy=lambda: not prompt_sent):
             line = run.redact(raw.decode(errors="replace"))
-            chunks.append(line)
-            last_output = time.monotonic()
-            if run.backend == "pi":
-                for event in pi_agent.events(line):
-                    if event.get("type") == "extension_ui_request" and event.get("method") == "notify" and event.get("message") == "roosta-policy-ready" and waiting_for_policy:
-                        waiting_for_policy = False
-                        proc.stdin.write(b'{"id":"roosta-state","type":"get_state"}\n')
-                        await proc.stdin.drain()
-                    if event.get("type") == "response" and event.get("id") == "roosta-state" and not prompt_sent:
-                        model = (event.get("data") or {}).get("model") or {}
-                        if (model.get("provider"), model.get("id")) != (run.connection["provider"], run.model):
-                            raise ValueError("Pi selected a different model; choose an exact compatible model in Settings")
-                        if "--thinking" in run.args and (event.get("data") or {}).get("thinkingLevel") != run.args[run.args.index("--thinking") + 1]:
-                            raise ValueError("Pi selected a different effort; choose a supported effort in Settings")
-                        proc.stdin.write((json.dumps({"id": "roosta-prompt", "type": "prompt", "message": prompt}) + "\n").encode())
-                        await proc.stdin.drain()
-                        prompt_sent = True
-                    if event.get("type") == "response" and event.get("success") is False:
-                        raise ValueError(repair_message(run.redact(str(event.get("error", "Pi command failed")))))
-                    if event.get("type") == "agent_settled" and prompt_sent:
-                        proc.stdin.close()
+            saw_output = saw_output or bool(line.strip())
+            stdout_rank = min(stdout_rank, _diagnostic_rank(line))
+            for event in pi_agent.events(line):
+                if run.backend != "pi":
+                    if event.get("type") == "result" and event.get("is_error"):
+                        failure = str(event.get("result") or event.get("errors") or "AI request failed")
+                    continue
+                if (error := pi_agent.completed_failure(event)) is not None:
+                    failure = error
+                if event.get("type") == "extension_ui_request" and event.get("method") == "notify" and event.get("message") == "roosta-policy-ready" and waiting_for_policy:
+                    waiting_for_policy = False
+                    proc.stdin.write(b'{"id":"roosta-state","type":"get_state"}\n')
+                    await proc.stdin.drain()
+                if event.get("type") == "response" and event.get("id") == "roosta-state" and not waiting_for_policy and not prompt_sent:
+                    model = (event.get("data") or {}).get("model") or {}
+                    if (model.get("provider"), model.get("id")) != (run.connection["provider"], run.model):
+                        raise ValueError("Pi selected a different model; choose an exact compatible model in Settings")
+                    if "--thinking" in run.args and (event.get("data") or {}).get("thinkingLevel") != run.args[run.args.index("--thinking") + 1]:
+                        raise ValueError("Pi selected a different effort; choose a supported effort in Settings")
+                    proc.stdin.write((json.dumps({"id": "roosta-prompt", "type": "prompt", "message": prompt}) + "\n").encode())
+                    await proc.stdin.drain()
+                    prompt_sent = True
+                if event.get("type") == "response" and event.get("success") is False:
+                    raise ValueError(repair_message(run.redact(str(event.get("error", "Pi command failed")))))
+                if event.get("type") == "agent_settled" and prompt_sent:
+                    proc.stdin.close()
             yield line
-        await asyncio.wait_for(proc.wait(), max(.1, deadline - time.monotonic()))
-        await stderr_task
+        try:
+            await asyncio.wait_for(asyncio.gather(proc.wait(), stderr_task), max(0, deadline - time.monotonic()))
+        except asyncio.TimeoutError:
+            raise ValueError(f"AI turn exceeded {maximum:g}s") from None
+        finished = True
         if not prompt_sent:
             raise ValueError("Pi permission policy did not load; no prompt was sent")
-        stdout = "".join(chunks)
-        failure = pi_agent.failure(stdout) if run.backend == "pi" else ""
-        if run.backend in (CLAUDE, CURSOR):
-            for event in pi_agent.events(stdout):
-                if event.get("type") == "result" and event.get("is_error"):
-                    failure = str(event.get("result") or event.get("errors") or "AI request failed")
-        if proc.returncode is not None and proc.returncode < 0 and not stdout.strip():
+        if proc.returncode is not None and proc.returncode < 0 and not saw_output:
             raise ValueError(f"The AI runtime was stopped by macOS (signal {-proc.returncode}) before it replied. "
                              "Endpoint security can kill a process over a word in the message, so try "
                              "rephrasing or removing a link.")
@@ -544,19 +546,16 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
             stderr = run.redact(b"".join(errors).decode(errors="replace"))
             if is_offline_failure(stderr):
                 raise ValueError(OFFLINE_MESSAGE)
-            raise ValueError(repair_message(run.redact(failure or stderr or stdout)))
+            if failure or stderr:
+                raise ValueError(repair_message(run.redact(failure or stderr)))
+            raise ValueError(_DIAGNOSTICS[stdout_rank][1])
     finally:
         async def cleanup():
-            if run.probe and proc is not None:
-                if stderr_task is not None:
-                    stderr_task.cancel()
-                    await asyncio.gather(stderr_task, return_exceptions=True)
+            if stderr_task is not None and not stderr_task.done():
+                stderr_task.cancel()
+                await asyncio.gather(stderr_task, return_exceptions=True)
+            if proc is not None and (run.probe or not finished):
                 await kill_group(proc)
-            else:
-                await terminate(proc)
-                if stderr_task is not None and not stderr_task.done():
-                    stderr_task.cancel()
-                    await asyncio.gather(stderr_task, return_exceptions=True)
         try:
             await _join_on_cancel(cleanup())
         finally:
