@@ -176,14 +176,19 @@ def command(action, workspace: Path, user: int | None):
                     return 1
                 store = ai_connections._keyring()
                 key = account(workspace, user)
+                if store.get_password(SERVICE, key) is not None:
+                    print(f"Remove the existing {SERVICE} entry for {key} from your OS keyring before configuring.")
+                    return 1
+                since = asyncio.run(telegram_time(token))
+                ready_at = time.monotonic() + 1
+                # Disconnect needs this binding even if the process dies inside the keyring.
+                paths.write_json(path, asdict(State(user, since)))
                 try:
                     store.set_password(SERVICE, key, token)
-                    since = asyncio.run(telegram_time(token))
-                    ready_at = time.monotonic() + 1
-                    paths.write_json(path, asdict(State(user, since)))
                 except BaseException:
-                    if not path.exists() and store.get_password(SERVICE, key) == token:
+                    if store.get_password(SERVICE, key) == token:
                         store.delete_password(SERVICE, key)
+                    path.unlink()
                     raise
                 while (remaining := ready_at - time.monotonic()) > 0:
                     time.sleep(remaining)

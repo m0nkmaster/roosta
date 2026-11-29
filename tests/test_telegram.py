@@ -63,6 +63,7 @@ def telegram_date(monkeypatch):
 def test_cli_binding_secret_and_runner_lock(tmp_path, monkeypatch, capsys, telegram_date):
     (tmp_path / ".roosta").mkdir()
     keyring = Mock()
+    keyring.get_password.side_effect = [None, "123:fixture"]
     monkeypatch.setattr(tg.ai_connections, "_keyring", lambda: keyring)
     monkeypatch.setattr(tg.getpass, "getpass", lambda _: "123:fixture")
     monkeypatch.setenv("ROOSTA_WORKSPACE", str(tmp_path))
@@ -88,36 +89,102 @@ def test_cli_binding_secret_and_runner_lock(tmp_path, monkeypatch, capsys, teleg
     assert "configured for user 42" in output and "fixture" not in output
 
 
-@pytest.mark.parametrize("interrupt_at", ["token_stored", "before_binding", "binding_committed"])
-def test_configure_interrupt_keeps_token_only_for_committed_binding(tmp_path, monkeypatch, telegram_date, interrupt_at):
+def test_configure_preserves_existing_credential(tmp_path, monkeypatch, telegram_date, capsys):
+    (tmp_path / ".roosta").mkdir()
+    key = tg.account(tmp_path, 42)
+    store = Mock()
+    store.get_password.return_value = "123:original"
+    monkeypatch.setattr(tg.ai_connections, "_keyring", lambda: store)
+    monkeypatch.setattr(tg.getpass, "getpass", lambda _: "123:replacement")
+
+    assert tg.command("configure", tmp_path, 42) == 1
+    store.get_password.assert_called_once_with(tg.SERVICE, key)
+    store.set_password.assert_not_called()
+    store.delete_password.assert_not_called()
+    assert not (tmp_path / tg.STATE).exists()
+    output = capsys.readouterr().out
+    assert tg.SERVICE in output and key in output and "keyring" in output
+    assert "123:original" not in output and "123:replacement" not in output
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_configure_rolls_back_interrupted_credential_write(tmp_path, monkeypatch, telegram_date, stored):
     (tmp_path / ".roosta").mkdir()
     tokens = {}
+    path = tmp_path / tg.STATE
 
-    def store(service, account, token):
-        tokens[service, account] = token
-        if interrupt_at == "token_stored":
-            raise KeyboardInterrupt
+    def save(service, key, token):
+        assert tg.State.load(path) == tg.State(42, 100)
+        if stored:
+            tokens[service, key] = token
+        raise KeyboardInterrupt
 
-    keyring = Mock(set_password=store, get_password=lambda *key: tokens.get(key),
+    keyring = Mock(set_password=save, get_password=lambda *key: tokens.get(key),
                    delete_password=lambda *key: tokens.pop(key))
     monkeypatch.setattr(tg.ai_connections, "_keyring", lambda: keyring)
     monkeypatch.setattr(tg.getpass, "getpass", lambda _: "123:fixture")
-    write = paths.write_json
-
-    def interrupt_write(path, data):
-        if interrupt_at == "binding_committed":
-            write(path, data)
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(paths, "write_json", interrupt_write)
     with pytest.raises(KeyboardInterrupt):
         tg.command("configure", tmp_path, 42)
+    assert not tokens and not path.exists()
 
-    committed = interrupt_at == "binding_committed"
-    assert (tmp_path / tg.STATE).exists() == committed
-    assert bool(tokens) == committed
+
+@pytest.mark.parametrize("stop_at", ["getMe", "before_install", "installed", "rollback"])
+def test_disconnect_after_abrupt_configure_exit(tmp_path, monkeypatch, stop_at):
+    (tmp_path / ".roosta").mkdir()
+    check = """
+import os, signal, sys
+from pathlib import Path
+from unittest.mock import Mock
+from roosta import telegram as tg
+
+root = Path.cwd()
+credential = root / "credential"
+def stop():
+    os.kill(os.getpid(), signal.SIGTERM)
+
+async def validate(token):
+    if sys.argv[1] == "getMe":
+        stop()
+    return 100
+
+def install(service, key, token):
+    if sys.argv[1] == "before_install":
+        stop()
+    credential.write_text(token)
+    if sys.argv[1] == "installed":
+        stop()
+    if sys.argv[1] == "rollback":
+        raise OSError("write reported failure")
+
+store = Mock(set_password=install, delete_password=lambda *_: stop(),
+             get_password=lambda *_: credential.read_text() if credential.exists() else None)
+tg.ai_connections._keyring = lambda: store
+tg.getpass.getpass = lambda _: "123:fixture"
+tg.telegram_time = validate
+tg.command("configure", root, 42)
+"""
+    child = subprocess.run([sys.executable, "-c", check, stop_at], cwd=tmp_path,
+                           env={**os.environ, "ROOSTA_WORKSPACE": str(tmp_path)}, timeout=10)
+    assert child.returncode == -signal.SIGTERM
+    path, credential = tmp_path / tg.STATE, tmp_path / "credential"
+    if stop_at == "getMe":
+        assert not path.exists()
+    else:
+        assert tg.State.load(path) == tg.State(42, 100)
+    if stop_at in ("installed", "rollback"):
+        assert credential.read_text() == "123:fixture"
+    else:
+        assert not credential.exists()
+    store = Mock()
+    store.get_password.side_effect = lambda *_: credential.read_text() if credential.exists() else None
+    store.delete_password.side_effect = lambda *_: credential.unlink()
+    monkeypatch.setattr(tg.ai_connections, "_keyring", lambda: store)
     assert tg.command("disconnect", tmp_path, None) == 0
-    assert not tokens and not (tmp_path / tg.STATE).exists()
+    if stop_at in ("installed", "rollback"):
+        store.delete_password.assert_called_once_with(tg.SERVICE, tg.account(tmp_path, 42))
+    else:
+        store.delete_password.assert_not_called()
+    assert not credential.exists() and not path.exists()
 
 
 @pytest.mark.parametrize("override", [False, True], ids=["saved", "explicit"])
@@ -1245,7 +1312,7 @@ def test_first_message_after_configure_passes_date_cutoff(tmp_path, monkeypatch,
     clock.sleep.side_effect = advance
     monkeypatch.setattr(tg, "time", clock)
     monkeypatch.setattr(tg.getpass, "getpass", lambda _: "123:fixture")
-    monkeypatch.setattr(tg.ai_connections, "_keyring", Mock)
+    monkeypatch.setattr(tg.ai_connections, "_keyring", lambda: Mock(get_password=lambda *_: None))
     assert tg.command("configure", tmp_path, 42) == 0
     state = tg.State.load(tmp_path / tg.STATE)
     assert state.since == 100
