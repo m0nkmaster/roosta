@@ -1,6 +1,8 @@
 """Latest unmodified agent binaries. Installation never runs a downloaded shell script."""
 from __future__ import annotations
 
+import asyncio
+from contextvars import ContextVar
 from functools import lru_cache
 import hashlib
 import json
@@ -8,10 +10,13 @@ import os
 import platform
 import re
 import shutil
+import signal
 import ssl
 import subprocess
 import tarfile
 import tempfile
+import threading
+import time
 import urllib.request
 from pathlib import Path
 
@@ -54,6 +59,55 @@ def binary_path(root: Path, runtime: str, release: str) -> Path:
     return root / f"{runtime}-{release}" / runtime
 
 
+_probe_stop = ContextVar("runtime_probe_stop", default=None)
+
+
+async def cancellable_readiness(check):
+    """Run the synchronous account check off-loop and join its probes on cancellation."""
+    stop = threading.Event()
+    token = _probe_stop.set(stop)
+    try:
+        job = asyncio.create_task(asyncio.to_thread(check))
+    finally:
+        _probe_stop.reset(token)
+    try:
+        return await asyncio.shield(job)
+    except asyncio.CancelledError:
+        stop.set()
+        await asyncio.gather(job, return_exceptions=True)
+        raise
+
+
+def _probe_command(args, *, timeout, input=None, **kwargs):
+    stop = _probe_stop.get()
+    if stop is None:
+        return subprocess.run(args, input=input, capture_output=True, text=True, timeout=timeout, **kwargs)
+    if stop.is_set():
+        raise asyncio.CancelledError
+    with subprocess.Popen(args, start_new_session=True, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, stdin=subprocess.PIPE if input is not None else None,
+                          **kwargs) as proc:
+        deadline = time.monotonic() + timeout
+        try:
+            while not stop.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                try:
+                    stdout, stderr = proc.communicate(input, timeout=min(remaining, 0.1))
+                    return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
+                except subprocess.TimeoutExpired:
+                    input = None  # communicate resumes the buffered write on the next call.
+            raise asyncio.CancelledError
+        finally:
+            if proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.communicate()
+
+
 def version(binary: str) -> str:
     try:
         resolved = Path(binary).resolve()
@@ -66,7 +120,7 @@ def version(binary: str) -> str:
 @lru_cache(maxsize=32)
 def _binary_version(binary: str, modified: int, size: int) -> str:
     try:
-        result = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=15)
+        result = _probe_command([binary, "--version"], timeout=15)
         match = re.search(r"\b\d+\.\d+\.\d+\b", result.stdout)
         return match.group() if result.returncode == 0 and match else ""
     except (OSError, subprocess.TimeoutExpired):
@@ -257,9 +311,9 @@ def default_model(provider: str) -> str:
         env = {"PATH": os.environ.get("PATH", ""), "HOME": str(Path.home()),
                "PI_CODING_AGENT_DIR": temporary, "PI_TELEMETRY": "0", "PI_SKIP_VERSION_CHECK": "1", key: "catalogue-only"}
         try:
-            result = subprocess.run([binary, "--mode", "rpc", "--offline", "--no-approve", "--no-extensions",
+            result = _probe_command([binary, "--mode", "rpc", "--offline", "--no-approve", "--no-extensions",
                                      "--session-dir", temporary], input='{"id":"state","type":"get_state"}\n',
-                                    cwd=temporary, env=env, capture_output=True, text=True, timeout=20)
+                                    cwd=temporary, env=env, timeout=20)
         except (OSError, subprocess.TimeoutExpired):
             return ""
     for line in result.stdout.splitlines():

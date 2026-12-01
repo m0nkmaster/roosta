@@ -508,11 +508,7 @@ SETUP_ITEM_ID = "roosta-setup"
 AI_SETUP_ITEM_ID = "roosta-ai-setup"
 
 
-def setup_item(board: BoardState | None = None) -> dict | None:
-    """The AI card while no AI connection can run; otherwise the first-run card, shown until
-    PROFILE.md names the user and kept once a setup conversation has started, because setup
-    writes the name in its first step. The card goes when setup ends with DONE (or the user
-    closes it), through the usual handled store."""
+def ai_setup_item() -> dict | None:
     title = situation = ""
     try:
         selected = ai_connections.get()
@@ -551,6 +547,16 @@ def setup_item(board: BoardState | None = None) -> dict | None:
             "action_type": "task", "action_owner": "user", "action_label": "Open AI settings",
             "links": [], "documents": [], "new": True,
         }
+    return None
+
+
+def setup_item(board: BoardState | None = None) -> dict | None:
+    """The AI card while no AI connection can run; otherwise the first-run card, shown until
+    PROFILE.md names the user and kept once a setup conversation has started, because setup
+    writes the name in its first step. The card goes when setup ends with DONE (or the user
+    closes it), through the usual handled store."""
+    if card := ai_setup_item():
+        return card
     if profile.load().name:
         if not (board and board.talked_on(SETUP_ITEM_ID)):
             return None

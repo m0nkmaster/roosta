@@ -1,6 +1,7 @@
 import asyncio, json, os, re, shutil, subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import signal
 import pytest
 import yaml
 from roosta import scheduler
@@ -123,6 +124,48 @@ def test_cursor_create_chat_drops_the_custom_config_dir(tmp_path, monkeypatch):
     assert captured["args"] == ("/x/agent", "create-chat")
     assert captured["kwargs"]["stdin"] == asyncio.subprocess.DEVNULL
     assert captured["kwargs"]["env"] == {"CURSOR_API_KEY": "key"}
+
+
+@pytest.mark.parametrize("phase", ["spawn", "communicate"])
+def test_cursor_create_chat_cancellation_reaps_helper(tmp_path, monkeypatch, phase):
+    async def run():
+        reached = asyncio.Event()
+        release_spawn = asyncio.Event()
+        killed = asyncio.Event()
+
+        class Child:
+            pid = 12345
+            returncode = None
+
+            async def communicate(self):
+                reached.set()
+                await killed.wait()
+                self.returncode = -signal.SIGKILL
+                return b"", b""
+
+        child = Child()
+
+        async def spawn(*args, **kwargs):
+            if phase == "spawn":
+                reached.set()
+                await release_spawn.wait()
+            return child
+
+        def killpg(pid, sig):
+            assert (pid, sig) == (child.pid, signal.SIGKILL)
+            killed.set()
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+        monkeypatch.setattr(os, "killpg", killpg)
+        task = asyncio.create_task(camod.create_chat("/x/agent", {}, str(tmp_path)))
+        await asyncio.wait_for(reached.wait(), 1)
+        task.cancel()
+        release_spawn.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 1)
+        assert child.returncode == -signal.SIGKILL
+
+    asyncio.run(run())
 
 
 from roosta import chat as cmod
@@ -280,18 +323,44 @@ def test_conversation_history_persists_until_cleared(tmp_path):
     assert history.read("chat:0123456789ab")
 
 
-def test_conversation_history_hides_control_markers_from_old_replies(tmp_path):
+@pytest.mark.parametrize("marker", ["STATE", "PAUSE", "DEFER", "REMIND", "DONE", "ERROR"])
+def test_conversation_history_hides_control_markers_from_old_replies(tmp_path, marker):
     path = tmp_path / "chat-history.json"
     path.write_text(json.dumps({
         "item-a": [{
             "role": "assistant",
-            "text": 'Draft ready.\n<<<PAUSE>>>{"kind":"message","draft":"Hi","target":"A"}>>>',
+            "text": f'Draft ready.\n<<<{marker}>>>{{"kind":"message","draft":"Hi","target":"A"}}>>>',
         }],
     }))
 
-    assert cmod.ConversationHistoryStore(path).read("item-a") == [
+    original = json.loads(path.read_text())["item-a"]
+    history = cmod.ConversationHistoryStore(path)
+    assert history.read("item-a") == [{"role": "assistant", "text": "Draft ready."}]
+    with pytest.raises(ValueError, match="Invalid conversation history"):
+        history.append("item-a", "user", "Telegram recovery", telegram_message_key="a" * 64)
+    history.append("item-a", "user", "Please revise it.")
+    assert json.loads(path.read_text())["item-a"][:-1] == original
+    assert _texts(history.read("item-a")) == [
         {"role": "assistant", "text": "Draft ready."},
+        {"role": "user", "text": "Please revise it."},
     ]
+
+
+@pytest.mark.parametrize("row", [
+    {"role": "assistant", "text": "Done.\n<<<DONE>>>{bad}"},
+    {"role": [], "text": "keep me"},
+    {"role": "user", "text": "  earlier  ", "extra": True},
+    None,
+])
+def test_desktop_append_preserves_raw_rows(tmp_path, row):
+    path = tmp_path / "chat-history.json"
+    path.write_text(json.dumps({"item": [row]}))
+    store = cmod.ConversationHistoryStore(path)
+    store.append("item", "user", "Next")
+    saved, appended = json.loads(path.read_text())["item"]
+    assert saved == row and appended["text"] == "Next"
+    with pytest.raises(ValueError, match="Invalid conversation history"):
+        store.append("item", "user", "Telegram recovery", telegram_message_key="a" * 64)
 
 
 def test_topic_store_tracks_item_continuity_and_rotates_bounded_sessions(tmp_path):
@@ -651,6 +720,15 @@ def test_history_mutations_preserve_unreadable_file(tmp_path, operation):
         else:
             store.clear("prior")
     assert path.read_text() == '{"prior":'
+
+
+def test_history_append_rejects_non_list_target(tmp_path):
+    path = tmp_path / "history.json"
+    path.write_text('{"chat":{"role":"user","text":"keep me"}}')
+    original = path.read_bytes()
+    with pytest.raises(ValueError, match="Invalid conversation history"):
+        cmod.ConversationHistoryStore(path).append("chat", "user", "follow-up")
+    assert path.read_bytes() == original
 
 
 def test_history_failure_before_replace_preserves_prior_messages(tmp_path, monkeypatch):
@@ -3823,3 +3901,70 @@ def test_closing_and_snoozing_a_card_need_no_ai_connection(monkeypatch, app_boar
     assert app_board.handled()["item-1"]["item"]["title"] == "Review"
     assert asyncio.run(appmod.api_board_snooze({"item_id": "item-2", "preset": "one_hour"})).status_code == 200
     assert "item-2" in app_board.snoozed()
+
+
+def test_approval_interrupted_after_delivery(tmp_path, monkeypatch, fake_chat_connection):
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    router._paused["draft"] = {"item_id": "item", "action": {
+        "kind": "message", "target": "outbox", "draft": "Hello"}}
+    monkeypatch.setattr(appmod, "chat_router", router)
+    delivered = asyncio.Event()
+    outbox = []
+
+    async def stream(run, prompt):
+        outbox.append("Hello")
+        delivered.set()
+        await asyncio.Future()
+        yield ""
+
+    monkeypatch.setattr(appmod.ai_backend, "stream", stream)
+
+    async def run():
+        request = asyncio.create_task(appmod.api_board_approve("draft", {"approved": True}))
+        await asyncio.wait_for(delivered.wait(), 2)
+        sender, = router.begin_shutdown()
+        sender.cancel()
+        result = await request
+        assert json.loads(result.body) == {"ok": False, "delivery": "unknown"}
+        assert not router.pending_approvals() and outbox == ["Hello"]
+
+    asyncio.run(run())
+
+
+def test_approval_button_reports_unknown_and_lost_response():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    html = (STATIC / "assistant.html").read_text()
+    verbs = html[html.index("function approvalVerbs"):html.index("function renderApproval")]
+    resolve = html[html.index("async function resolve("):html.index("document.getElementById('rail').addEventListener",
+                                                                   html.index("async function resolve("))]
+    subprocess.run([node, "-e", verbs + resolve + """
+const assert = require('node:assert/strict');
+(async () => {
+  for(const respond of [() => ({json:async()=>({ok:false,delivery:'unknown'})}),
+                        () => { throw Error('connection lost'); }]){
+    const button = {};
+    let attempts = 0;
+    global.fetch = async () => { attempts++; return respond(); };
+    await resolve('item','run',true,null,{querySelector:()=>button},'message',null);
+    assert.equal(button.textContent,'Delivery unconfirmed. Check the destination before retrying.');
+    assert.equal(attempts,1);
+  }
+})();
+"""], check=True)
+
+
+def test_chat_admission_during_restart(tmp_path, monkeypatch):
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    monkeypatch.setattr(appmod, "chat_router", router)
+
+    def shutdown_during_readiness(board):
+        router.begin_shutdown()
+
+    monkeypatch.setattr(appmod, "setup_item", shutdown_during_readiness)
+    response = asyncio.run(appmod.api_board_chat({"item_id": "chat:123456789abc", "message": "first"}))
+    assert response.status_code == 503
+    error = json.loads(response.body)["error"]
+    assert "message was not started" in error and "Retry after restart" in error
+    assert not router.active_items() and not router.conversation_history("chat:123456789abc")

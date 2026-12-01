@@ -2,6 +2,14 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.25.1 - 2026-12-01
+
+- Interrupted approvals now ask you to check the destination before retrying. Chats caught by a restart tell you when to resend, and Telegram releases its AI readiness checks during shutdown.
+
+## 0.25.0 - 2026-11-28
+
+- Connect a Telegram bot to chat privately with your Roosta workspace. Conversations also appear in Chats, where you can review and approve actions.
+
 ## 0.24.0 - 2026-11-28
 
 - Workers can use `curl` and `wget` again, so they can read web pages and Roosta's own board and task status without being blocked. Sending, posting and pushing still wait for your approval.
