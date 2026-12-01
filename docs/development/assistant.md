@@ -223,9 +223,12 @@ characters). `commands.invocation` looks up the chosen skill again through the c
 adds an exact-file `voice` and bounded initial project context. ChatRouter lists that explicit skill
 route in the invocation prompt so a lower-precedence custom choice is not rediscovered by name;
 ordinary turns retain normal discovery. Dispatch, connection identity, progress, history and
-approvals are unchanged. IDs must be fresh general chats:
-existing sessions/history or an active turn return 409, including concurrent double activation after
-catalogue IO. Ordinary chat messages, including leading slashes, are never parsed as commands.
+approvals are unchanged. Skill invocations can use an existing conversation; the explicit route applies
+to this turn only and preserves its history, account and selected context. Project refresh still requires
+a fresh general chat. Any explicit invocation during an active turn returns 409 instead of queuing,
+including concurrent double activation after catalogue IO. The inline composer binds an exact catalogue
+ID without sending, displays a removable source/file label, and dispatches only through normal Send.
+Ordinary chat messages, including leading slashes after dismissal, are never parsed as commands.
 Source/skill changes or unavailable targets return actionable errors without scheduling anything.
 The selected skill is subordinate to installed actor/output protocols and safe permissions; even
 skills designed as unrestricted workers cannot bypass PAUSE/sender approval in this actor turn.

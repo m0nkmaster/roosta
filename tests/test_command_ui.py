@@ -20,13 +20,14 @@ def fixture_page(tmp_path, handoff=False):
 localStorage.clear(); sessionStorage.clear();
 window.setInterval=()=>0;
 const requests=[];
-let unavailable=false;
+let unavailable=false, delayTargets=false;
+const targetWaiters=[];
 const state={document:{items:[],later:[],closed:[]},agent_up:true,chats:[],chat_histories:{},health:{ok:true},active_chat_ids:[]};
 window.fetch=async (url,options={})=>{
   const body=options.body?JSON.parse(options.body):null;
   if(options.method==='POST') requests.push({url,body});
   let value={};
-  if(url==='/api/commands/targets') { if(unavailable)throw Error('Catalogue unavailable');value=sample; }
+  if(url==='/api/commands/targets') { if(unavailable)throw Error('Catalogue unavailable');if(delayTargets)await new Promise(resolve=>targetWaiters.push(resolve));value=sample; }
   else if(url.startsWith('/api/board?')) value=state;
   else if(url==='/api/changelog') value={version:'0.25.0'};
   else if(url==='/api/pages') value=[];
@@ -60,6 +61,9 @@ window.addEventListener('load',async()=>{
   check(q('[data-command-button]'),'Visible shared-header command button');
   const outside=document.createElement('button');outside.textContent='Outside';document.body.append(outside);outside.focus();
   key(outside,'/');check(q('dialog').open,'Global keyboard slash discovers commands');
+  check(q('#command-options').children.length===7,'Global slash shows immediate options');
+  type(q('#command-search'),'c');check(q('#command-options').textContent.includes('/chat'),'Global slash then c filters progressively');
+  check(q('#command-options').children.length<7,'Global query narrows options');
   outside.focus();check(q('dialog').contains(document.activeElement),'Modal keeps focus inside');
   key(q('#command-search'),'Escape');check(document.activeElement===outside,'Global cancellation focus restored');outside.remove();
   const oldId=activeId, composer=q('#input');
@@ -77,12 +81,83 @@ window.addEventListener('load',async()=>{
   const editor=document.createElement('textarea');document.body.append(editor);editor.focus();key(editor,'/');check(!q('dialog').open,'Document editing slash preserved');editor.remove();
   const rich=document.createElement('div');rich.contentEditable='true';document.body.append(rich);rich.focus();key(rich,'/');check(!q('dialog').open,'Contenteditable slash preserved');rich.remove();
   composer.value='/tmp/file';composer.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertFromPaste'}));check(!q('dialog').open,'Pasted path preserved');
-  composer.value='/';composer.focus();composer.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));
-  check(q('dialog').open,'Leading composer slash opens commands');
-  key(q('#command-search'),'Escape');check(composer.value==='/' && document.activeElement===composer,'Cancel restores composer and literal slash');
+  composer.value='/';composer.focus();composer.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));await settle();
+  check(!q('dialog').open && composer.getAttribute('aria-expanded')==='true','Leading composer slash opens inline skills, not modal');
+  key(composer,'Escape');check(composer.value==='/' && document.activeElement===composer,'Cancel restores composer and literal slash');
   type(composer,'/literal message');q('#send-message').click();await settle();
   check(requests.some(r=>r.url==='/api/board/chat'&&r.body.message==='/literal message'&&!r.body.invocation),'Literal slash is sent unchanged');
-  type(composer,'Keep this cancellation draft');
+  // Both the existing-chat composer and the new-chat box use the canonical skill list.
+  for(const mode of ['existing','new']){
+    const node=mode==='existing'?composer:q('#ask-box');
+    if(mode==='new')setRailTab('chats');
+    const panel=()=>node.previousElementSibling, options=()=>panel().querySelector('[role=listbox]');
+    type(node,'');node.focus();node.value='/';
+    delayTargets=true;
+    node.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));
+    type(node,'/research');
+    targetWaiters.pop()();await settle();
+    check(options().children.length===2,'Latest async filter wins');
+    type(node,'/not-found');await settle();
+    const beforeLoading=requests.length;key(node,'Enter');
+    check(requests.length===beforeLoading&&!panel().textContent.includes('Skill: research'),'Enter while loading cannot choose stale results or send');
+    targetWaiters.pop()();await settle();delayTargets=false;
+    while(targetWaiters.length){targetWaiters.pop()();await settle();}
+    check(options().children.length===0,'Stale async response cannot replace latest query');
+    type(node,'/rese');await settle();
+    check(options().textContent.includes('workspace .agents')&&options().textContent.includes('user .agents'),'Duplicate names display both sources');
+    check(options().textContent.includes('Research locally')&&options().textContent.includes('/home/.agents/skills/research/SKILL.md'),'Descriptions and exact paths visible');
+    check(document.activeElement===node,'Filtering keeps composer focus');
+    check(options().getBoundingClientRect().right<=innerWidth&&node.getBoundingClientRect().width>100,'Inline suggestions and textarea fit the viewport');
+    const beforeInline=requests.filter(r=>r.url==='/api/board/chat').length;
+    key(node,'ArrowDown');check(node.getAttribute('aria-activedescendant').endsWith('-1'),'Arrow selects second source');
+    key(node,'ArrowUp');check(node.getAttribute('aria-activedescendant').endsWith('-0'),'Arrow up returns');
+    key(node,'ArrowDown');
+    type(node,'/research Preserve my task\nwith details');await settle();key(node,'ArrowDown');
+    if(mode==='existing'){
+      writePreference('assistant-context:'+activeId,['notes/plan.md']);
+      setPendingUploads(activeId,[{id:'abcdef012345',name:'evidence.txt',size:10}]);renderUploads(activeId);
+    }
+    key(node,mode==='existing'?'Tab':'Enter');await settle();
+    check(requests.filter(r=>r.url==='/api/board/chat').length===beforeInline,'Choosing never sends');
+    check(node.value==='Preserve my task\nwith details','Selection preserves task text');
+    check(panel().textContent.includes('Skill: research — user .agents'),'Bound exact source displayed');
+    check(document.activeElement===node&&node.getAttribute('aria-expanded')==='false','Selection retains composer focus');
+    if(mode==='existing'){
+      check(contextFor(activeId)[0]==='notes/plan.md'&&pendingUploads(activeId)[0].id==='abcdef012345','Binding preserves attachments and context');
+      // Re-rendering a conversation preserves its task and explicit source choice.
+      openItem(activeId);await settle();
+      const restored=q('#input');
+      check(restored.value==='Preserve my task\nwith details'&&restored.previousElementSibling.textContent.includes('user .agents'),'Draft and binding survive rerender');
+      q('#send-message').click();q('#send-message').click();
+    }else{ q('#send-new-chat').click();q('#send-new-chat').click(); }
+    await settle();
+    const sentInline=requests.filter(r=>r.url==='/api/board/chat').slice(beforeInline);
+    check(sentInline.length===1&&sentInline[0].body.invocation.skill_id==='user','Only explicit Send invokes selected source once');
+    check(sentInline[0].body.message==='Preserve my task\nwith details','Send preserves task');
+    if(mode==='existing')check(sentInline[0].body.uploads[0]==='abcdef012345'&&sentInline[0].body.context_paths[0]==='notes/plan.md','Send includes original uploads/context');
+    const fresh=mode==='existing'?q('#input'):node;
+    type(fresh,'');fresh.focus();fresh.value='/';fresh.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));await settle();
+    type(fresh,'/research Keep after removal');await settle();key(fresh,'Enter');
+    fresh.previousElementSibling.querySelector('button').click();
+    check(fresh.value==='Keep after removal'&&document.activeElement===fresh,'Remove skill preserves draft and restores focus');
+    type(fresh,'');fresh.value='/';delayTargets=true;
+    fresh.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));
+    key(fresh,'Escape');
+    while(targetWaiters.length){targetWaiters.pop()();await settle();}delayTargets=false;
+    check(fresh.getAttribute('aria-expanded')==='false','Late reply cannot reopen dismissed suggestions');
+    type(fresh,'/literal after escape');
+    check(fresh.getAttribute('aria-expanded')==='false','Dismissal keeps later text literal');
+    if(mode==='existing')q('#send-message').click();else q('#send-new-chat').click();await settle();
+    check(requests.at(-1).body?.invocation===undefined,'Dismissed message has no invocation');
+    const editable=mode==='existing'?q('#input'):node;
+    for(const text of ['/tmp/path','https://host/path','text /research','`/research`']){
+      type(editable,text);check(editable.getAttribute('aria-expanded')==='false','Paths, URLs, embedded slashes and code stay literal');
+    }
+    type(editable,'');editable.value='/';editable.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText',isComposing:true}));await settle();
+    check(editable.getAttribute('aria-expanded')==='false','IME does not activate suggestions');
+  }
+  // The pane was rerendered during inline interaction; use its current composer below.
+  type(q('#input'),'Keep this cancellation draft');
   // Deterministic actions and named, disambiguated targets.
   open();await choose('run');await choose('Garden keeper');
   check(q('.command-dialog').textContent.includes('workspace-gardener'),'Preview names worker skill');
@@ -103,10 +178,10 @@ window.addEventListener('load',async()=>{
   check(q('.command-dialog').textContent.includes('/home/.agents/skills/research/SKILL.md'),'Exact selected skill shown');
   type(q('#command-task'),'Research the pilot');
   const invocation=q('.command-dialog .btn-primary');invocation.click();invocation.click();await settle();
-  const invoked=requests.filter(r=>r.body?.invocation?.skill_id==='user');
+  const invoked=requests.filter(r=>r.body?.invocation?.skill_id==='user'&&r.body.message==='Research the pilot');
   check(invoked.length===1 && invoked[0].body.message==='Research the pilot','Explicit invocation dispatches once');
   check(invoked[0].body.item_id!==oldId,'Invocation has a distinct chat');
-  check(localStorage.getItem('assistant-draft:'+oldId).includes('Keep this cancellation draft'),'Original draft survives command');
+  check(Object.keys(localStorage).some(k=>k.startsWith('assistant-draft:')&&localStorage.getItem(k).includes('Keep this cancellation draft')),'Original draft survives command');
   check(!requests.some(r=>r.url.includes('/settings')||r.url.includes('schedule')),'No implicit schedule');
   // Project refresh is the named owning action with a visible bounded output scope.
   open();await choose('refresh project');await choose('Pilot');

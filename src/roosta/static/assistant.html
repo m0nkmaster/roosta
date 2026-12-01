@@ -35,6 +35,9 @@
     padding:.4rem .5rem;border-radius:5px}
   .rail-tabs button[aria-selected="true"]{background:var(--console-selected);color:var(--text)}
   .rail-tabs b{margin-left:.3rem;font-weight:500;color:var(--tertiary)}
+  .skill-composer-host{flex:1;min-width:0}
+  .skill-options{max-height:14rem;overflow:auto}
+  .skill-composer{min-width:0;overflow-wrap:anywhere}
   .ask-box{font-size:.8125rem;width:100%;margin:0 0 .6rem;resize:none;field-sizing:content;min-height:2.4rem;max-height:8rem}
   .chat-when{font-size:.65rem;color:var(--tertiary)}
   .rail-search{font-size:.8125rem;width:100%}
@@ -249,6 +252,7 @@
         <button type="button" role="tab" id="tab-inbox" data-tab="inbox" aria-selected="true">Inbox<b id="inbox-count"></b></button>
         <button type="button" role="tab" id="tab-chats" data-tab="chats" aria-selected="false">Chats</button></div>
       <textarea id="ask-box" class="form-control ask-box" hidden placeholder="Ask anything…" aria-label="Start a new chat"></textarea>
+      <button id="send-new-chat" type="button" class="btn btn-primary btn-sm mb-2" hidden>Send</button>
       <input id="search" class="form-control rail-search" type="search" autocomplete="off" placeholder="Search inbox…" aria-label="Search the rail">
 
     </div>
@@ -1132,6 +1136,7 @@ function renderRail(){
   document.getElementById('inbox-count').textContent=items.length?String(items.length):'';
   document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===railTab)));
   document.getElementById('ask-box').hidden=railTab!=='chats';
+  document.getElementById('send-new-chat').hidden=railTab!=='chats';
   searchInput.placeholder=railTab==='chats'?'Search chats…':'Search inbox…';
   if(railTab==='chats'){ rail.innerHTML=renderChats(); return; }
   let html=`<div class="rail-toolbar"><span>Needs you <b>${items.length}</b></span>
@@ -1383,9 +1388,13 @@ function openItem(id){
     autosizeComposer(input);
     input.focus();
   }
+  window.roostaSkillComposers?.attach(input,id);
   const sendInput=()=>{
-    const value=input.value.trim();
-    if(!uploadingState(id).busy.length&&(value||pendingUploads(id).length)&&send(id,value)){ input.value=''; localStorage.removeItem(draftKey); autosizeComposer(input); }
+    const value=input.value.trim(), picker=window.roostaSkillComposers?.for(input), skill=picker?.selected();
+    if(skill&&!value) return; // An explicit invocation always needs a task.
+    if(!uploadingState(id).busy.length&&(value||pendingUploads(id).length)&&send(id,value,skill?{invocation:{skill_id:skill.id}}:{})){
+      picker?.clear(); input.value=''; localStorage.removeItem(draftKey); autosizeComposer(input);
+    }
   };
   document.getElementById('send-message').onclick=sendInput;
   if(!persistent&&!aiSetup){
@@ -1399,10 +1408,11 @@ function openItem(id){
   input.addEventListener('keydown',e=>{
     if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendInput();}});
 }
-function askNewChat(text){
-  const message=String(text||'').trim(); if(!message) return;
+function askNewChat(text,extra={}){
+  const message=String(text||'').trim(); if(!message) return false;
   trackUsage('chat_started',{});
-  if(openItem(NEW_CHAT)!==false) send(activeId,message);
+  if(openItem(NEW_CHAT)!==false) return send(activeId,message,extra);
+  return false;
 }
 async function closeItem(id){
   if(activeId===id && !docEditor.leave()) return;
@@ -1464,6 +1474,8 @@ function dropItem(id){
 // The user has switched to another topic. Per-item busy allows parallel turns.
 function send(id,message,extra={}){
   const c=convo(id);
+  // Ordinary messages may queue; an explicit skill must never be double-dispatched.
+  if(extra.invocation&&(c.busy||activeChats.has(id))) return false;
   const uploads=pendingUploads(id), sent=Boolean(message||uploads.length);
   if(uploads.length){ setPendingUploads(id,[]); renderUploads(id); }
   const payload=JSON.stringify({...extra,item_id:id,message,context_paths:contextFor(id),
@@ -1701,9 +1713,20 @@ searchInput.addEventListener('input',()=>{
 document.querySelector('.rail-tabs').addEventListener('click',e=>{
   const tab=e.target.closest('[data-tab]'); if(tab) setRailTab(tab.dataset.tab); });
 const askBox=document.getElementById('ask-box');
+function attachSkillComposers(){
+  window.roostaSkillComposers?.attach(askBox,'new-chat-box');
+  const input=document.getElementById('input');
+  if(input&&activeId) window.roostaSkillComposers?.attach(input,activeId);
+}
+window.addEventListener('roosta-commands-ready',attachSkillComposers);
+attachSkillComposers();
+function sendNewChat(){
+  const picker=window.roostaSkillComposers?.for(askBox), skill=picker?.selected();
+  if(askNewChat(askBox.value,skill?{invocation:{skill_id:skill.id}}:{})){ askBox.value=''; picker?.clear(); }
+}
+document.getElementById('send-new-chat').onclick=sendNewChat;
 askBox.addEventListener('keydown',e=>{
-  if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){
-    e.preventDefault(); const text=askBox.value; askBox.value=''; askNewChat(text); }});
+  if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); sendNewChat(); }});
 document.getElementById('rail').addEventListener('change',e=>{
   const order=e.target.closest('[data-order]');
   if(order){ orderMode=order.value; writePreference(ORDER_KEY,orderMode);

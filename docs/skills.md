@@ -16,7 +16,11 @@ In Settings → Workspace and runner, **Review customisations** opens an unsent 
 - Roosta keeps the old lock and archives recognised generated operating models before installing a small pointer. Edited operating models and workspace instructions stay in place.
 
 **Invoke once, without a worker.** Open Commands → `/skill`, search by name/description, choose a
-source-labelled installation and enter the task/context before confirming. The catalogue includes
+source-labelled installation and enter the task/context before confirming. In either chat composer,
+type `/` for inline suggestions, filter by name/description, and use arrows then Enter/Tab to bind an
+exact source without sending. The task stays editable, with attachments and context intact. Remove
+skill clears only the binding; Escape dismisses suggestions and keeps slash-prefixed messages literal.
+Normal Send invokes the bound skill for one turn, including in an existing chat. The catalogue includes
 unscheduled workspace and user skills from `.agents`, `.claude` and `.cursor` roots. Linked copies
 are deduplicated; independent same-named custom skills remain explicit choices. Normal name lookup
 is unchanged: an active workspace fork wins over installed core, then custom workspace and user

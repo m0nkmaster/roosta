@@ -105,12 +105,20 @@ See [Assistant contracts](assistant.md) and [Office rendering](office.md) for pa
 ## Commands (browser and desktop)
 
 `nav-count.js` loads `commands.js` for every shared header, including custom pages. The visible
-**Commands /** button, `/` outside editable content and a typed leading `/` in the Assistant composer
-open the same native modal dialog. Pasted paths, URLs, code, document editors and contenteditable
-fields retain their slashes. Escape/Cancel restores focus and leaves the original composer draft
-untouched; Escape then Send sends slash-prefixed chat text literally. Search filters command names,
-descriptions and readable targets; arrows select, Enter advances, and native dialog Tab containment
-keeps keyboard focus inside. Confirmation views focus the task field or action button.
+**Commands /** button and `/` outside editable content open the native modal dialog with immediate
+options and progressive filtering (including `/` then `c`). Search filters command names, descriptions
+and readable targets; arrows select, Enter advances, and native dialog Tab containment keeps keyboard
+focus inside. Escape/Cancel restores focus and preserves drafts. Confirmation views focus the task field
+or action button. Editable content, pasted paths, URLs, code and IME composition retain their slashes.
+
+A typed initial `/` in either Assistant composer instead opens an inline skill list from the same
+canonical catalogue. The slash/query stays in the textarea with focus; name, description, source and
+exact path distinguish independent copies. Arrows navigate; Enter/Tab bind a choice without sending
+and remove only the query prefix, preserving task text, uploads and context. A visible removable binding
+survives conversation re-renders. Only normal Send (or the normal Enter send shortcut after selection)
+invokes it once for that turn. Escape keeps the draft literal until cleared; paths/embedded slashes do
+not activate suggestions. Request generations discard stale catalogue replies, including after dismissal
+or a composer is replaced. Bindings never fall back to another source or create a schedule.
 
 Core commands are `/chat`, `/run`, `/refresh board`, `/refresh project`, `/open`, `/help`, plus
 `/skill` for explicit one-off invocation. Other proposed commands are follow-ups. `/chat` always
@@ -245,6 +253,9 @@ readable through a collapsed, dated **Previous conversation** disclosure. Automa
 24-turn rotation displays a small context refresh indicator in the conversation header.
 
 ## Release notices
+
+Dashboard version changes must keep `CHANGELOG.md` and `src/roosta/CHANGELOG.md` byte-identical,
+and align `src/roosta/__init__.py` with both desktop package manifests; release tests check all five.
 
 The shared header checks the cached release status on page load and once a minute.
 A newer release gets a dismissible notice once per release per tab session, with release

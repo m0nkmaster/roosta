@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.0 - 2026-12-01
+
+- Chat composers now suggest skills inline after a leading `/`, with descriptions and exact source labels. Choose with arrows and Enter/Tab without sending, keep your task, files and context, and remove the skill binding at any time. Normal Send runs the selected skill for one turn, including in an existing chat, with the same approval boundaries.
+- Global `/` still opens Commands immediately outside editable content. Escape keeps slash-prefixed chat messages literal; paths, URLs, code and IME input are not commands.
+
 ## 0.25.0 - 2026-12-01
 
 - Open Commands from the shared header, / outside editable content or a leading / in chat. Start distinct chats, run named workers, refresh the board or a selected project, open local pages and documents, and discover help with keyboard navigation.

@@ -109,6 +109,14 @@ def test_selected_source_reaches_actual_actor_prompt(catalogue, monkeypatch, fak
     assert 'Explicit one-off skill route for this turn only' in prompt
     assert 'PAUSE/sender' in prompt
     assert 'Research the pilot' in prompt
+    sid = router._sessions.get(item['id'])
+    async def followup():
+        ordinary = {'id': item['id'], 'title': 'Research'}
+        return [event async for event in router.run_turn(item['id'], ordinary, 'Discuss the result')]
+    asyncio.run(followup())
+    assert router._sessions.get(item['id']) == sid
+    assert len(calls) == 2
+    assert 'Explicit one-off skill route for this turn only' not in calls[-1][1]
 
 
 def test_project_refresh_scope_and_authored_bytes(catalogue):
@@ -149,9 +157,10 @@ def test_invocation_api_validation_duplicate_activation_and_origin(catalogue, mo
     skill(core, 'research')
     choice = skills.invocation_catalogue(workspace, core)[0]
     calls, active = [], set()
+    existing = 'chat:2123456789ab'
     class Router:
-        sessions = SimpleNamespace(has_item=lambda item: item in active)
-        conversation_history = lambda self, item: []
+        sessions = SimpleNamespace(has_item=lambda item: item in active or item == existing)
+        conversation_history = lambda self, item: [{'role': 'user', 'text': 'Earlier task'}] if item == existing else []
         active_items = lambda self: list(active)
         def start_turn(self, item_id, item, message):
             calls.append((item_id, item, message))
@@ -179,6 +188,16 @@ def test_invocation_api_validation_duplicate_activation_and_origin(catalogue, mo
             assert item['invoked_skill']['path'] == choice['path']
             assert 'External writes must pause for approval' in item['voice']
             assert not (workspace / '.roosta/tasks.yaml').exists()
+            # Inline skills are a one-turn route in an existing chat, not a new conversation.
+            existing_body = {**body, 'item_id': existing, 'message': 'Use our earlier context'}
+            responses = await asyncio.gather(*(client.post('/api/board/chat', json=existing_body) for _ in range(2)))
+            assert sorted(r.status_code for r in responses) == [200, 409]
+            assert len(calls) == 2 and calls[-1][0] == existing
+            assert calls[-1][1]['invoked_skill']['id'] == choice['id']
+            assert calls[-1][2] == 'Use our earlier context'
+            active.remove(existing)
+            response = await client.post('/api/board/chat', json={**existing_body, 'invocation': {'project': 'projects/pilot/README.md'}})
+            assert response.status_code == 409  # project command still requires a fresh chat
             # No slash parsing in the endpoint: literal slash messages are ordinary chat.
             response = await client.post('/api/board/chat', json={'item_id': 'chat:1123456789ab', 'message': '/run literal text'})
             assert response.status_code == 200 and calls[-1][2] == '/run literal text'

@@ -238,12 +238,101 @@
       if (event.key !== '/' || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || editable(event.target) || document.querySelector('dialog[open]')) return;
       event.preventDefault(); open('', event.target);
     });
-    // Only the slash keystroke at the start of a chat composer, not pastes, paths or document editors.
-    document.addEventListener('input', event => {
-      if (!['input', 'ask-box'].includes(event.target.id) || event.target.value !== '/' || event.data !== '/' || event.inputType !== 'insertText' || event.isComposing) return;
-      open('', event.target);
-    });
+    window.dispatchEvent(new Event('roosta-commands-ready'));
   }
+  // Inline skill picking is separate from the global command dialog. Bindings are per draft,
+  // not inferred from message text; a dismissed slash is always ordinary text.
+  const bindings = new Map(), controllers = new WeakMap();
+  function attachSkillComposer(input, draft) {
+    if (controllers.has(input)) return controllers.get(input);
+    const panel = el('div', '', 'skill-composer'); panel.hidden = true;
+    const visibility = new MutationObserver(() => { if (input.hidden) close(); syncPanel(); });
+    visibility.observe(input, {attributes: true, attributeFilter: ['hidden']});
+    const bound = el('div', '', 'mb-2');
+    const options = el('div', '', 'list-group skill-options');
+    options.id = 'skill-options-' + crypto.randomUUID(); options.setAttribute('role', 'listbox');
+    options.setAttribute('aria-label', 'Skill suggestions');
+    const notice = el('div', '', 'text-secondary small'); notice.setAttribute('role', 'status');
+    panel.append(bound, options, notice);
+    const host = el('div', '', 'skill-composer-host'); input.before(host); host.append(panel, input);
+    input.setAttribute('role', 'combobox'); input.setAttribute('aria-autocomplete', 'list');
+    input.setAttribute('aria-controls', options.id);
+    let active = false, dismissed = false, token = 0, choices = [], cursor = 0;
+    const query = () => /^\/([a-z0-9_-]*)(?=\s|$)/i.exec(input.value);
+    function syncPanel() { panel.hidden = input.hidden || !(active || bindings.has(draft)); }
+    function close() {
+      active = false; token++; choices = []; options.replaceChildren(); options.hidden = true;
+      notice.textContent = ''; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); syncPanel();
+    }
+    function showBound() {
+      bound.replaceChildren(); const selected = bindings.get(draft); bound.hidden = !selected; syncPanel();
+      if (!selected) return;
+      bound.append(el('span', `Skill: ${selected.name} — ${selected.source} · ${selected.path} `));
+      const remove = el('button', 'Remove skill', 'btn btn-sm btn-ghost-secondary'); remove.type = 'button';
+      remove.onclick = () => { bindings.delete(draft); showBound(); input.focus(); }; bound.append(remove);
+    }
+    function highlight() {
+      [...options.children].forEach((node, i) => {
+        node.setAttribute('aria-selected', String(i === cursor)); node.classList.toggle('active', i === cursor);
+      });
+      const current = options.children[cursor];
+      if (current) { input.setAttribute('aria-activedescendant', current.id); current.scrollIntoView({block: 'nearest'}); }
+      else input.removeAttribute('aria-activedescendant');
+    }
+    function select(choice) {
+      const match = query(); if (!active || !match) return;
+      bindings.set(draft, choice);
+      // Remove only the slash/query and its separating space, never the task or context.
+      input.value = input.value.slice(match[0].length).replace(/^[ \t]+/, '');
+      close(); dismissed = true; showBound(); input.dispatchEvent(new Event('input', {bubbles: true})); input.focus();
+    }
+    async function suggest() {
+      const match = query(); if (!active || !match) { close(); return; }
+      const request = ++token;
+      choices = []; options.replaceChildren(); options.hidden = true;
+      input.setAttribute('aria-expanded', 'true'); input.removeAttribute('aria-activedescendant');
+      notice.textContent = 'Loading skills…'; syncPanel();
+      try {
+        const result = await json('/api/commands/targets');
+        if (request !== token || !active || !input.isConnected || !query()) return;
+        const filter = match[1].toLowerCase();
+        choices = result.skills.filter(s => `${s.name} ${s.description} ${s.source} ${s.path}`.toLowerCase().includes(filter));
+        cursor = 0; options.replaceChildren(); options.hidden = false; input.setAttribute('aria-expanded', 'true');
+        choices.forEach((choice, i) => {
+          const option = el('div', '', 'list-group-item list-group-item-action');
+          option.id = options.id + '-' + i; option.setAttribute('role', 'option');
+          option.append(el('strong', choice.name), el('small', choice.description, 'd-block'),
+            el('small', `${choice.source} · ${choice.path}`, 'd-block text-secondary'));
+          option.onmousedown = e => e.preventDefault(); option.onclick = () => select(choice); options.append(option);
+        });
+        notice.textContent = choices.length ? '↑/↓ navigate · Enter/Tab choose · Escape dismiss · Send runs the selected skill' : 'No matching skills. Escape keeps literal text.';
+        highlight();
+      } catch (error) { if (request === token && active) notice.textContent = error.message; }
+    }
+    input.addEventListener('input', event => {
+      if (event.isComposing) { close(); return; }
+      if (!input.value) dismissed = false;
+      if (!active && !dismissed && event.data === '/' && event.inputType === 'insertText' && input.value === '/') active = true;
+      if (active) suggest();
+    });
+    input.addEventListener('compositionstart', close);
+    input.addEventListener('blur', close);
+    input.addEventListener('keydown', event => {
+      if (!active || event.isComposing) return;
+      if (!query()) { close(); return; }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); dismissed = true; close(); }
+      else if (['ArrowDown', 'ArrowUp', 'Enter', 'Tab'].includes(event.key)) {
+        // Enter never leaks through to Send while suggestions are loading or empty.
+        if (event.key === 'Tab' && !choices.length) { dismissed = true; close(); return; }
+        event.preventDefault(); event.stopImmediatePropagation();
+        if (event.key === 'Enter' || event.key === 'Tab') { if (choices[cursor]) select(choices[cursor]); }
+        else { cursor = (cursor + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % (choices.length || 1); highlight(); }
+      }
+    }, true);
+    const controller = {selected: () => bindings.get(draft), clear: () => { bindings.delete(draft); close(); showBound(); }};
+    controllers.set(input, controller); close(); showBound(); return controller;
+  }
+  window.roostaSkillComposers = {attach: attachSkillComposer, for: input => controllers.get(input)};
   window.roostaCommands = {open};
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready); else ready();
 })();

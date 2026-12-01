@@ -1157,9 +1157,13 @@ async def api_board_chat(body: dict, request: Request = None):
                 for file in files]}
     if "invocation" in body:
         local_ai_settings(request)
-        if (not is_general_chat_id(item_id) or chat_router.sessions.has_item(item_id)
-                or chat_router.conversation_history(item_id) or item_id in chat_router.active_items()):
-            return JSONResponse({"error": "An invocation needs a fresh chat. Open Commands again; do not resend."}, status_code=409)
+        # Skill selection is a one-turn route, including in an existing conversation.
+        # Project refresh remains a fresh-chat action. Never queue an explicit invocation.
+        fresh_only = isinstance(body["invocation"], dict) and "project" in body["invocation"]
+        if (item_id in chat_router.active_items() or (fresh_only and (
+                not is_general_chat_id(item_id) or chat_router.sessions.has_item(item_id)
+                or chat_router.conversation_history(item_id)))):
+            return JSONResponse({"error": "Wait for the current turn, or start a fresh chat for project refresh. No invocation was queued."}, status_code=409)
         message = body.get("message")
         if not isinstance(message, str) or not message.strip() or len(message) > 16000:
             return JSONResponse({"error": "Provide a task or context (up to 16000 characters)."}, status_code=400)
@@ -1168,7 +1172,8 @@ async def api_board_chat(body: dict, request: Request = None):
         except (ValueError, OSError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         # Re-check after catalogue IO: simultaneous activations must not queue a second invocation.
-        if chat_router.sessions.has_item(item_id) or item_id in chat_router.active_items():
+        if (item_id in chat_router.active_items() or (fresh_only and (
+                chat_router.sessions.has_item(item_id) or chat_router.conversation_history(item_id)))):
             return JSONResponse({"error": "This invocation already started. Open its chat to see progress."}, status_code=409)
         item = {**item, **selected, "context_documents": item.get("context_documents", []) + selected["context_documents"]}
     handle = chat_router.start_turn(item["id"], item, str(body.get("message", "")))
