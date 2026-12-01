@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import shutil
@@ -19,6 +20,7 @@ from roosta import ai_settings
 from roosta import board
 from roosta import task_config
 from roosta import ai_backend, ai_connections as connections, ai_runtime, app, chat, pi_agent
+from roosta import claude_code, permissions
 
 
 @pytest.fixture
@@ -119,18 +121,20 @@ def test_claude_accounts_have_separate_auth_and_sessions(accounts, tmp_path):
 
 @pytest.mark.parametrize('profile', ['safe', 'unrestricted'])
 def test_claude_package_and_private_permissions(accounts, tmp_path, monkeypatch, profile):
+    office = tmp_path / 'line\nbreak'
+    monkeypatch.setattr(connections, 'CONNECTIONS_DIR', office / '.roosta/accounts')
+    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', office / '.roosta/runtimes')
     account = accounts[0]('anthropic', auth='cli')
     package = tmp_path / 'checkout/src/roosta'
     package.mkdir(parents=True)
     alias = tmp_path / 'installed'
     alias.symlink_to(package)
     monkeypatch.setattr(paths, 'APP_ROOT', alias)
-    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', tmp_path / 'checkout/.roosta/runtimes')
     projects = connections.directory(account['id']) / 'claude/projects/test'
     projects.mkdir(parents=True)
     settings = {}
     for editable in (False, True):
-        workspace = package.parents[1] if editable else tmp_path / 'office'
+        workspace = package.parents[1] if editable else office
         sid = ''
         for flag in ('--session-id', '--resume'):
             run = ai_backend.prepare(account['id'], str(workspace), profile=profile, session_id=sid)
@@ -146,6 +150,51 @@ def test_claude_package_and_private_permissions(accounts, tmp_path, monkeypatch,
                 for root in (connections.CONNECTIONS_DIR, ai_runtime.RUNTIME_ROOT):
                     assert f'{tool}(/{root.resolve()}/**)' in permissions['deny']
     assert settings[False] != settings[True]
+
+
+@pytest.mark.parametrize('profile', ['safe', 'unrestricted'])
+@pytest.mark.parametrize('editable', [False, True])
+def test_run_policy_protects_private_roots_and_installed_package(accounts, tmp_path, monkeypatch, profile, editable):
+    package = tmp_path / 'checkout/src/roosta'
+    package.mkdir(parents=True)
+    (tmp_path / 'installed').symlink_to(package)
+    monkeypatch.setattr(paths, 'APP_ROOT', tmp_path / 'installed')
+    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', tmp_path / 'runtimes')
+    workspace = package.parents[1] if editable else tmp_path / 'office'
+    policy = permissions.for_run(profile, workspace)
+    roots = [str(connections.CONNECTIONS_DIR.resolve()), str((tmp_path / 'runtimes').resolve())]
+    assert policy['protected'] == roots and policy['unrestricted'] == (profile == 'unrestricted')
+    assert {f'{tool}({root}/**)' for root in roots for tool in ('Read', 'Write')} <= set(policy['deny'])
+    assert (f'Write({package.resolve()}/**)' in policy['deny']) == (not editable)
+    assert policy.get('readOnlyRoot') == (None if editable else str(package.resolve()))
+    assert ('Shell(git:push*)' in policy['deny']) == (profile == 'safe')
+    with pytest.raises(ValueError, match='permission profile'):
+        permissions.for_run('git-push', workspace)
+
+
+@pytest.mark.parametrize('provider', ['anthropic', 'cursor', 'openai'])
+@pytest.mark.parametrize('profile', ['safe', 'unrestricted'])
+def test_every_runtime_enforces_the_same_run_policy(accounts, tmp_path, monkeypatch, provider, profile):
+    connectors = tmp_path / 'connectors.yaml'
+    connectors.write_text('connectors:\n  - id: chat\n    deny: ["chat publish"]\n')
+    monkeypatch.setattr(paths, 'CONNECTORS_FILE', connectors)
+    account = accounts[0](provider, **({'auth': 'cli'} if provider == 'anthropic' else {}))
+    workspace = tmp_path / 'office'
+    run = ai_backend.prepare(account['id'], str(workspace), profile=profile)
+    policy = permissions.for_run(profile, workspace)
+    assert ('Shell(chat:publish*)' in policy['deny']) == (profile == 'safe')
+    if run.backend == 'claude':
+        allow, deny, keywords = claude_code.translate_permissions(policy)
+        settings = json.loads(Path(run.args[run.args.index('--settings') + 1]).read_text())
+        assert settings['permissions'] == {'allow': claude_code.BASE_ALLOW + allow, 'deny': deny}
+        assert shlex.split(settings['hooks']['PreToolUse'][0]['hooks'][0]['command'])[2:] == keywords
+    elif run.backend == 'cursor':
+        config = json.loads((Path(run.env['CURSOR_CONFIG_DIR']) / 'cli-config.json').read_text())
+        assert config['permissions'] == {'allow': policy['allow'], 'deny': policy['deny']}
+    else:
+        assert json.loads(run.env['ROOSTA_PI_POLICY']) == policy
+    with pytest.raises(ValueError, match='permission profile'):  # Cursor and Pi used to fall back to safe
+        ai_backend.prepare(account['id'], str(workspace), profile='git-push')
 
 
 def test_untested_default_works_and_disconnect_never_falls_back(accounts):
@@ -243,11 +292,15 @@ def test_pi_package_and_private_permissions(accounts, tmp_path, monkeypatch, pro
     helper.touch()
     (package / 'pi_guard.mjs').symlink_to(paths.APP_ROOT / 'pi_guard.mjs')
     monkeypatch.setattr(paths, 'APP_ROOT', package)
-    runtime = checkout / '.roosta/runtimes'
-    runtime.mkdir(parents=True)
-    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', runtime)
     workspace = checkout if editable else tmp_path / 'office'
-    workspace.mkdir(exist_ok=True)
+    runtime = workspace / '.roosta/runtimes*'
+    runtime.mkdir(parents=True)
+    sibling = runtime.with_name('runtimes-local')
+    sibling.mkdir()
+    (sibling / 'data').touch()
+    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', runtime)
+    (workspace / 'notes.md').touch()
+    (package / 'office').symlink_to(workspace, target_is_directory=True)
     (workspace / 'core').symlink_to(package)
     (package / 'runtime').symlink_to(runtime)
     (runtime / 'data').touch()
@@ -267,10 +320,12 @@ for (const name of ['skills/setup/SKILL.md', 'skills/setup/references/starter-ta
 }
 for (const tool of ['read', 'edit', 'write']) {
   for (const root of [accounts, runtime, 'core/runtime']) assert(blocked(tool, root + '/data'));
+  assert.equal(blocked(tool, '.roosta/runtimes-local/data'), false);
   for (const target of [pkg, 'core/skills/setup/SKILL.md', 'new-file']) {
     assert.equal(blocked(tool, target), tool !== 'read' && editable === 'False');
   }
   assert.equal(blocked(tool, pkg + '-sibling/file'), false);
+  assert.equal(blocked(tool, pkg + '/office/notes.md'), false);
 }
 for (const root of [accounts, runtime]) assert(blocked('bash', 'cat ' + root + '/data'));
 assert.equal(blocked('bash', 'ls -l ' + pkg + '/skills && python3 -B ' + pkg + '/skills/workspace-learner/sessions.py status'), false);

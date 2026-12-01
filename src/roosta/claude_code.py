@@ -1,7 +1,7 @@
 """Claude Code headless CLI integration for dashboard tasks and conversations.
 
-`ai_backend.py` dispatches to it like the Cursor and Pi integrations. The shared
-`permissions` policy is translated into Claude settings plus an MCP hook, so every
+`ai_backend.py` dispatches to it like the Cursor and Pi integrations. Each run's
+`permissions.for_run` policy is translated into Claude settings plus an MCP hook, so every
 runtime enforces one set of rules.
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ import sys
 import uuid
 from pathlib import Path
 
-from roosta import paths, permissions
+from roosta import paths
 from roosta.ai_runtime import agent_path
 
 DASHBOARD_ROOT = Path(__file__).resolve().parent
@@ -23,14 +23,12 @@ CLAUDE_BIN = str(Path.home() / ".local" / "bin" / "claude")
 if not Path(CLAUDE_BIN).is_file():
     CLAUDE_BIN = shutil.which("claude") or CLAUDE_BIN
 CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
-CLAUDE_CONFIG_DIR = paths.CACHE_DIR / "claude-config"
 GUARD_SCRIPT = DASHBOARD_ROOT / "claude_guard.py"
 WORKSPACE_ENV_FILE = paths.WORKSPACE / ".env"
 CLAUDE_MODEL_ENV = "CLAUDE_MODEL"
 CLAUDE_GENERAL_CHAT_MODEL_ENV = "CLAUDE_GENERAL_CHAT_MODEL"
 # The one permitted model hardcode: unversioned aliases offered only when Claude Code cannot list its models.
 CLAUDE_FALLBACK_ALIASES = ("fable", "opus", "sonnet", "haiku")
-PROFILES = ("safe", "unrestricted")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # Argv-safety format only: a model may carry a reasoning effort, `<model>@<effort>`, passed as
 # `--effort`. Which models and efforts exist is decided by Claude Code's own list.
@@ -111,10 +109,12 @@ def translate_permissions(cursor_permissions: dict) -> tuple[list[str], list[str
     keywords: list[str] = []
     for bucket, target in (("allow", allow), ("deny", deny)):
         for entry in cursor_permissions.get(bucket, []):
-            match = re.fullmatch(r"(Read|Write|Shell|Mcp)\((.*)\)", entry)
+            match = re.fullmatch(r"(Read|Write|Shell|Mcp)\((.*)\)", entry, re.DOTALL)
             if not match:
                 continue
             kind, body = match.groups()
+            if kind in ("Read", "Write") and body.startswith("/"):
+                body = "/" + body  # Claude spells an absolute path `//path`; `/path` is project-relative
             if kind == "Read":
                 if body != "**":
                     target.append(f"Read({body})")
@@ -132,13 +132,9 @@ def translate_permissions(cursor_permissions: dict) -> tuple[list[str], list[str
     return allow, deny, keywords
 
 
-def claude_settings(profile: str = "safe", config_dir: Path | None = None) -> Path:
-    """Write the gitignored Claude settings file for one permission profile."""
-    if profile not in PROFILES:
-        raise ValueError(f"unknown Claude permission profile: {profile}")
-    allow, deny, keywords = [], [], []
-    if profile != "unrestricted":
-        allow, deny, keywords = translate_permissions(permissions.safe())
+def claude_settings(policy: dict, path: Path) -> Path:
+    """Write Claude settings for one run's `permissions.for_run` policy."""
+    allow, deny, keywords = translate_permissions(policy)
     guard = shlex.join([sys.executable, "--claude-guard"] if getattr(sys, "frozen", False)
                        else [sys.executable, str(GUARD_SCRIPT)])
     if keywords:
@@ -153,16 +149,7 @@ def claude_settings(profile: str = "safe", config_dir: Path | None = None) -> Pa
             ]
         },
     }
-    directory = Path(config_dir or CLAUDE_CONFIG_DIR)
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = directory / f"settings-{profile}.json"
-    rendered = json.dumps(settings, indent=2)
-    try:
-        if path.read_text() == rendered:
-            return path
-    except OSError:
-        pass
-    paths.write_atomic(path, rendered)
+    paths.write_json(path, settings)
     return path
 
 
@@ -238,9 +225,9 @@ def read_claude_transcript(session_id: str, projects: Path | None = None) -> lis
 
 def claude_args(
     *,
+    settings: Path,
     session_id: str | None = None,
     model: str | None = None,
-    profile: str = "safe",
     partial: bool = False,
     binary: str = CLAUDE_BIN,
     projects: Path | None = None,
@@ -260,7 +247,7 @@ def claude_args(
         "--permission-mode",
         "dontAsk",
         "--settings",
-        str(claude_settings(profile)),
+        str(settings),
     ]
     if is_claude_effort_only(model):
         name, effort = claude_model().partition("@")[0], model[1:]

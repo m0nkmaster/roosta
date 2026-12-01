@@ -73,7 +73,7 @@ Paths below are relative to `src/roosta/` unless stated otherwise.
 | `ai_backend.py`, `ai_connections.py`, `ai_runtime.py` | AI dispatch, named accounts, credential references and managed runtimes |
 | `ai_settings.py` | Worker runtime checks and options, model lists and validation, Settings setup jobs |
 | `workspace_settings.py` | How Roosta is run, skill ownership and the workspace folder browser |
-| `permissions.py`, `permissions.json` | The `safe` worker policy every runtime enforces, plus connector denials |
+| `permissions.py`, `permissions.json` | Each run's worker policy (profile, connector denials, protected roots) that every runtime enforces |
 | `pi_agent.py`, `pi_guard.mjs` | Pi RPC transport and permission hook |
 | `cursor_agent.py`, `cursor_sessions.py` | Cursor invocation, CLI config, transcript reading |
 | `claude_code.py`, `claude_guard.py` | Claude invocation, stream parsing, permission settings/hook |
