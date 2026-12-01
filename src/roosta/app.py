@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from roosta import attachments, document_editor, updates
+from roosta import attachments, commands, document_editor, updates
 from roosta import connectors as connectors_mod
 from roosta import cli, paths, profile, skills
 from roosta import __version__
@@ -662,6 +662,13 @@ def skill_preview(skill: str, working_dir) -> JSONResponse:
     return JSONResponse({"skill": skill, "content": content}, headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/commands/targets", dependencies=[Depends(local_ai_settings)])
+async def api_command_targets():
+    catalogue = await asyncio.to_thread(commands.targets, paths.WORKSPACE, paths.CORE_SKILLS_DIR)
+    catalogue["workers"] = runner.get_states()
+    return JSONResponse(catalogue, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/skills/unscheduled")
 async def api_unscheduled_skills():
     """Workspace skills that no worker runs yet, so the Workers page can offer to schedule them."""
@@ -724,7 +731,8 @@ async def api_task_run(task_id: str):
     """Trigger an immediate run of a task, bypassing its interval gate."""
     if not runner.trigger(task_id):
         return JSONResponse({"error": "not found"}, status_code=404)
-    return JSONResponse({"triggered": True})
+    state = runner.get_state(task_id) or {}
+    return JSONResponse({"triggered": True, "status": "running" if state.get("status") == "running" else "queued"})
 
 
 @app.post("/api/tasks/{task_id}/cancel")
@@ -968,7 +976,8 @@ async def api_board_count():
 async def api_board_refresh():
     if not runner.trigger("assistant"):
         return JSONResponse({"error": "assistant task not configured"}, status_code=404)
-    return JSONResponse({"triggered": True})
+    state = runner.get_state("assistant") or {}
+    return JSONResponse({"triggered": True, "status": "running" if state.get("status") == "running" else "queued"})
 
 
 @app.post("/api/notify")
@@ -1087,7 +1096,7 @@ async def api_board_unsnooze(body: dict):
 
 
 @app.post("/api/board/chat")
-async def api_board_chat(body: dict):
+async def api_board_chat(body: dict, request: Request = None):
     if chat_router is None and not await ensure_chat_router():
         return chat_unavailable()
     if not isinstance(body, dict) or "item_id" not in body:
@@ -1146,6 +1155,22 @@ async def api_board_chat(body: dict):
                  "path": Path(file["path"]).relative_to(workspace).as_posix()
                          if Path(file["path"]).is_relative_to(workspace) else file["path"]}
                 for file in files]}
+    if "invocation" in body:
+        local_ai_settings(request)
+        if (not is_general_chat_id(item_id) or chat_router.sessions.has_item(item_id)
+                or chat_router.conversation_history(item_id) or item_id in chat_router.active_items()):
+            return JSONResponse({"error": "An invocation needs a fresh chat. Open Commands again; do not resend."}, status_code=409)
+        message = body.get("message")
+        if not isinstance(message, str) or not message.strip() or len(message) > 16000:
+            return JSONResponse({"error": "Provide a task or context (up to 16000 characters)."}, status_code=400)
+        try:
+            selected = await asyncio.to_thread(commands.invocation, body["invocation"], paths.WORKSPACE, paths.CORE_SKILLS_DIR)
+        except (ValueError, OSError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        # Re-check after catalogue IO: simultaneous activations must not queue a second invocation.
+        if chat_router.sessions.has_item(item_id) or item_id in chat_router.active_items():
+            return JSONResponse({"error": "This invocation already started. Open its chat to see progress."}, status_code=409)
+        item = {**item, **selected, "context_documents": item.get("context_documents", []) + selected["context_documents"]}
     handle = chat_router.start_turn(item["id"], item, str(body.get("message", "")))
     if handle.queued:
         return JSONResponse({"queued": True, "position": handle.position}, status_code=202)

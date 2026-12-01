@@ -102,6 +102,37 @@ See [Assistant contracts](assistant.md) and [Office rendering](office.md) for pa
   changes without a runner restart or Electron rebuild. Electron's logs and recovery windows retain
   their separate styles.
 
+## Commands (browser and desktop)
+
+`nav-count.js` loads `commands.js` for every shared header, including custom pages. The visible
+**Commands /** button, `/` outside editable content and a typed leading `/` in the Assistant composer
+open the same native modal dialog. Pasted paths, URLs, code, document editors and contenteditable
+fields retain their slashes. Escape/Cancel restores focus and leaves the original composer draft
+untouched; Escape then Send sends slash-prefixed chat text literally. Search filters command names,
+descriptions and readable targets; arrows select, Enter advances, and native dialog Tab containment
+keeps keyboard focus inside. Confirmation views focus the task field or action button.
+
+Core commands are `/chat`, `/run`, `/refresh board`, `/refresh project`, `/open`, `/help`, plus
+`/skill` for explicit one-off invocation. Other proposed commands are follow-ups. `/chat` always
+mints a distinct conversation, with optional document/project context and an unsent topic draft.
+`/open` uses built-in page destinations even if catalogue loading fails; local navigation needs no AI.
+`/run` and board refresh use the existing Run now endpoints and show queued/running/result/error
+state. Repeated confirmation is disabled; the shared runner coalesces queued/running triggers.
+
+`GET /api/commands/targets` is a local/same-origin, no-store catalogue of workers, validated visible
+Markdown, projects and source-labelled skills. `commands.py` re-resolves IDs before invocation;
+request-supplied paths cannot select arbitrary skill files. Project refresh names `project-refresh`
+as its owner, previews its README/linked-source scope and derived `projects/<slug>/refresh.md`
+output, and preserves authored notes and the README. It is not a page reload or a worker fan-out.
+Skill and project confirmation show task/context before starting a fresh actor chat, with existing
+account identity, safe permissions and Send/Cancel external-write approvals. No task/schedule is
+created. See [Assistant invocation contract](assistant.md#explicit-one-off-skill-invocations).
+
+Static regression fixtures in `tests/test_command_ui.py` use the actual shared header, commands,
+Assistant and local styles with mocked APIs at 1440 and 480 pixels; no live harness or connected
+service is exercised. Run Python tests from a worktree with `PYTHONPATH="$PWD/src"` when reusing
+another checkout's editable virtualenv, or Python will import that other checkout instead.
+
 ## Custom pages
 
 - **Custom pages** - static HTML/JS in the workspace's `.roosta/pages/<name>/`, served at

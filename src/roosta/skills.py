@@ -390,6 +390,50 @@ def find_skill_files(skill: str, working_dir: str | Path, workspace: Path, core:
                               if (root / "skills" / skill / "SKILL.md").is_file()))
 
 
+def invocation_catalogue(workspace: Path, core: Path) -> list[dict]:
+    """Explicit choices, without changing ordinary name resolution or core precedence."""
+    import hashlib
+    from roosta.workspace import read_document, metadata
+
+    roots = [("installed", core), ("workspace fork", workspace / FORKS)]
+    roots += [(f"{scope} {agent}", base / agent / "skills")
+              for scope, base in (("workspace", workspace), ("user", Path.home()))
+              for agent in (".agents", ".claude", ".cursor")]
+    result, seen = [], set()
+    for source, root in roots:
+        try:
+            entries = sorted(root.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.name
+            if not valid_name(name) or name in {"actor", "sender"}:
+                continue
+            try:
+                file = entry / "SKILL.md"
+                canonical = find_skill_files(name, workspace, workspace, core)
+                # Installed names and forks keep their canonical owner, even for explicit use.
+                if source not in {"installed", "workspace fork"} and (
+                    (core / name / "SKILL.md").is_file() or (workspace / FORKS / name).exists()
+                ):
+                    continue
+                if source in {"installed", "workspace fork"} and (not canonical or file != canonical[0]):
+                    continue
+                _, text, _ = read_document(root, f"{name}/SKILL.md")
+                resolved = file.resolve()
+                if resolved in seen:
+                    continue  # linked .claude/.agents copies are one choice
+                seen.add(resolved)
+                description = metadata(text).get("description", "")
+                result.append({"id": hashlib.sha256(str(file).encode()).hexdigest()[:24],
+                               "name": name, "source": source, "path": str(file),
+                               "description": description if isinstance(description, str) else "",
+                               "preferred": bool(canonical and canonical[0].resolve() == resolved)})
+            except (OSError, ValueError, UnicodeError, RuntimeError):
+                continue
+    return sorted(result, key=lambda row: (row["name"].lower(), row["source"]))
+
+
 def extension_file(name: str, workspace: Path, core: Path) -> Path | None:
     if not valid_name(name):
         return None

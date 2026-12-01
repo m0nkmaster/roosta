@@ -1,0 +1,186 @@
+"""Command targets use disposable workspaces and fake turns, never connected services."""
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from roosta import app as appmod, commands, skills
+from roosta.chat import TurnHandle
+from roosta.scheduler import TaskRunner
+from roosta.task_config import TaskState
+
+
+def skill(root, name, description='A useful job'):
+    file = root / name / 'SKILL.md'
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(f'---\nname: {name}\ndescription: {description}\n---\n\n# Instructions\n')
+    return file
+
+
+@pytest.fixture
+def catalogue(tmp_path, monkeypatch):
+    workspace, home, core = (tmp_path / name for name in ('workspace', 'home', 'core'))
+    for path in (workspace, home, core):
+        path.mkdir()
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
+    from roosta import paths
+    monkeypatch.setattr(paths, 'WORKSPACE', workspace)
+    monkeypatch.setattr(paths, 'CORE_SKILLS_DIR', core)
+    return workspace, home, core
+
+
+def test_catalogue_explicit_sources_and_normal_precedence(catalogue):
+    workspace, home, core = catalogue
+    local = skill(workspace / '.agents/skills', 'research')
+    user = skill(home / '.agents/skills', 'research')
+    skill(home / '.cursor/skills', 'user-only')
+    (workspace / '.claude').symlink_to(workspace / '.agents', target_is_directory=True)
+    rows = skills.invocation_catalogue(workspace, core)
+    research = [s for s in rows if s['name'] == 'research']
+    assert len(research) == 2
+    assert {s['source'] for s in research} == {'workspace .agents', 'user .agents'}
+    assert len({s['id'] for s in research}) == 2
+    assert next(s for s in research if s['preferred'])['path'] == str(local)
+    assert skills.find_skill_files('research', workspace, workspace, core)[0] == local
+    selected = commands.invocation({'skill_id': next(s['id'] for s in research if s['path'] == str(user))}, workspace, core)
+    assert str(user) in selected['voice']
+    assert 'PAUSE/sender' in selected['voice'] and 'Do not create a schedule' in selected['voice']
+    assert skills.find_skill_files('research', workspace, workspace, core)[0] == local
+    assert any(s['name'] == 'user-only' for s in rows)
+    assert not (workspace / '.roosta/tasks.yaml').exists()
+
+
+def test_core_and_fork_owners_stay_canonical(catalogue):
+    workspace, home, core = catalogue
+    installed = skill(core, 'setup')
+    skill(home / '.agents/skills', 'setup')
+    skill(workspace / '.agents/skills', 'setup')
+    skill(core, 'actor')
+    skill(core, 'sender')
+    rows = skills.invocation_catalogue(workspace, core)
+    assert len(rows) == 1 and rows[0]['path'] == str(installed)
+    fork = skill(workspace / skills.FORKS, 'setup')
+    rows = skills.invocation_catalogue(workspace, core)
+    assert len(rows) == 1 and rows[0]['path'] == str(fork)
+    assert rows[0]['source'] == 'workspace fork'
+
+
+def test_bad_skills_and_disappearing_selection_are_not_invoked(catalogue):
+    workspace, home, core = catalogue
+    outside = skill(home, 'outside')
+    linked = workspace / '.agents/skills/escaped'
+    linked.parent.mkdir(parents=True)
+    linked.symlink_to(outside.parent, target_is_directory=True)
+    bad = skill(workspace / '.agents/skills', 'bad')
+    bad.write_bytes(b'\xff')
+    assert skills.invocation_catalogue(workspace, core) == []
+    good = skill(core, 'good')
+    choice = skills.invocation_catalogue(workspace, core)[0]
+    good.unlink()
+    for raw in ({'skill_id': choice['id']}, {'path': str(outside)}, None,
+                {'skill_id': 'unknown'}, {'project': '../../private/a.md'}):
+        with pytest.raises(ValueError):
+            commands.invocation(raw, workspace, core)
+
+
+def test_selected_source_reaches_actual_actor_prompt(catalogue, monkeypatch, fake_chat_connection):
+    import uuid
+    from test_chat_context import router_at, capture_turns, use_sessions
+    workspace, home, core = catalogue
+    skill(workspace / '.agents/skills', 'research')
+    user = skill(home / '.agents/skills', 'research')
+    selected = next(row for row in skills.invocation_catalogue(workspace, core) if row['source'] == 'user .agents')
+    item = {'id': 'chat:0123456789ab', 'title': 'Research',
+            **commands.invocation({'skill_id': selected['id']}, workspace, core)}
+    router = router_at(workspace)
+    async def create():
+        return str(uuid.uuid4())
+    use_sessions(monkeypatch, create)
+    calls = capture_turns(monkeypatch)
+    async def run():
+        return [event async for event in router.run_turn(item['id'], item, 'Research the pilot')]
+    asyncio.run(run())
+    assert len(calls) == 1
+    prompt = calls[0][1]
+    assert f'research: {user}\n' in prompt
+    assert 'Explicit one-off skill route for this turn only' in prompt
+    assert 'PAUSE/sender' in prompt
+    assert 'Research the pilot' in prompt
+
+
+def test_project_refresh_scope_and_authored_bytes(catalogue):
+    workspace, home, core = catalogue
+    readme = workspace / 'projects/pilot/README.md'
+    readme.parent.mkdir(parents=True)
+    original = b'---\ntitle: Pilot launch\n---\n# Pilot\n\nAuthored notes.\n'
+    readme.write_bytes(original)
+    skill(core, 'project-refresh')
+    targets = commands.targets(workspace, core)
+    assert targets['projects'][0]['name'] == 'Pilot launch'
+    result = commands.invocation({'project': 'projects/pilot/README.md'}, workspace, core)
+    assert result['invoked_skill']['name'] == 'project-refresh'
+    assert 'projects/pilot/refresh.md' in result['voice']
+    assert 'Do not edit authored notes or the README' in result['voice']
+    assert result['context_documents'][0]['path'] == 'projects/pilot/README.md'
+    assert readme.read_bytes() == original
+    assert not (readme.parent / 'refresh.md').exists()  # preview never runs AI or writes content
+    with pytest.raises(ValueError):
+        commands.invocation({'project': 'projects/pilot/README.md', 'skill_id': 'x'}, workspace, core)
+
+
+def test_trigger_coalesces_running_and_queued_work():
+    runner = TaskRunner.__new__(TaskRunner)
+    runner._triggers = {'worker': asyncio.Event()}
+    runner._states = {'worker': TaskState(id='worker', skill='test', interval=1800, status='idle')}
+    assert runner.trigger('unknown') is False
+    assert runner.trigger('worker') and runner.trigger('worker')
+    assert runner._triggers['worker'].is_set()
+    runner._triggers['worker'].clear()
+    runner._states['worker'].status = 'running'
+    assert runner.trigger('worker') and runner.trigger('worker')
+    assert not runner._triggers['worker'].is_set()
+
+
+def test_invocation_api_validation_duplicate_activation_and_origin(catalogue, monkeypatch):
+    workspace, home, core = catalogue
+    skill(core, 'research')
+    choice = skills.invocation_catalogue(workspace, core)[0]
+    calls, active = [], set()
+    class Router:
+        sessions = SimpleNamespace(has_item=lambda item: item in active)
+        conversation_history = lambda self, item: []
+        active_items = lambda self: list(active)
+        def start_turn(self, item_id, item, message):
+            calls.append((item_id, item, message))
+            active.add(item_id)
+            queue = asyncio.Queue()
+            queue.put_nowait({'kind': '_close'})
+            return TurnHandle(events=queue)
+    monkeypatch.setattr(appmod, 'chat_router', Router())
+    monkeypatch.setattr(appmod, 'setup_item', lambda board: None)
+    async def scenario():
+        async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url='http://localhost') as client:
+            body = {'item_id': 'chat:0123456789ab', 'message': 'Research this task', 'invocation': {'skill_id': choice['id']}}
+            # Browser-origin guard applies to explicit invocations as to approved sends.
+            assert (await client.post('/api/board/chat', json=body, headers={'Origin': 'https://other.invalid'})).status_code == 403
+            assert not calls
+            response = await client.post('/api/board/chat', json={**body, 'message': ''})
+            assert response.status_code == 400
+            response = await client.post('/api/board/chat', json={**body, 'invocation': {'skill_id': 'missing'}})
+            assert response.status_code == 400
+            responses = await asyncio.gather(*(client.post('/api/board/chat', json=body) for _ in range(2)))
+            assert sorted(r.status_code for r in responses) == [200, 409]
+            assert len(calls) == 1
+            item = calls[0][1]
+            assert item['id'] == body['item_id']
+            assert item['invoked_skill']['path'] == choice['path']
+            assert 'External writes must pause for approval' in item['voice']
+            assert not (workspace / '.roosta/tasks.yaml').exists()
+            # No slash parsing in the endpoint: literal slash messages are ordinary chat.
+            response = await client.post('/api/board/chat', json={'item_id': 'chat:1123456789ab', 'message': '/run literal text'})
+            assert response.status_code == 200 and calls[-1][2] == '/run literal text'
+            assert 'invoked_skill' not in calls[-1][1]
+    asyncio.run(scenario())

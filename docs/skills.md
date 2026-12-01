@@ -15,4 +15,15 @@ In Settings → Workspace and runner, **Review customisations** opens an unsent 
 - Retired skills in the old lock survive as workspace forks. Other custom skills stay in place. Linked or incomplete trees remain available for review in Settings while other skills migrate.
 - Roosta keeps the old lock and archives recognised generated operating models before installing a small pointer. Edited operating models and workspace instructions stay in place.
 
+**Invoke once, without a worker.** Open Commands → `/skill`, search by name/description, choose a
+source-labelled installation and enter the task/context before confirming. The catalogue includes
+unscheduled workspace and user skills from `.agents`, `.claude` and `.cursor` roots. Linked copies
+are deduplicated; independent same-named custom skills remain explicit choices. Normal name lookup
+is unchanged: an active workspace fork wins over installed core, then custom workspace and user
+skills in the existing lookup order. Installed names cannot be shadowed by user copies, and
+`actor`/`sender` are not standalone choices. Selecting a lower-precedence custom copy applies only
+to this invocation, never reorders discovery. Additive core extensions still apply. The selected
+file is read with its own relative scripts/references, and actor permissions and external-action
+approvals always prevail. No worker or schedule is created by invoking a skill.
+
 For standalone agent sessions, run `roosta skills instructions [NAME]` in the workspace. It prints the same operating model and effective file routes as dashboard turns. A same-named project or global skill cannot shadow installed core.

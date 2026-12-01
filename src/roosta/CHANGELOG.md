@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.25.0 - 2026-12-01
+
+- Open Commands from the shared header, / outside editable content or a leading / in chat. Start distinct chats, run named workers, refresh the board or a selected project, open local pages and documents, and discover help with keyboard navigation.
+- Invoke an installed, workspace or user skill once with an explicit task and source preview, including skills without workers. Project refresh names its owning skill and keeps derived updates separate from authored notes. Existing permissions and external-action approvals still apply.
+
 ## 0.24.0 - 2026-11-28
 
 - Workers can use `curl` and `wget` again, so they can read web pages and Roosta's own board and task status without being blocked. Sending, posting and pushing still wait for your approval.

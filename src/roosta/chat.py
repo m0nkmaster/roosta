@@ -1014,7 +1014,14 @@ class ChatRouter:
                 return
             now = datetime.now(timezone.utc)
             me = profile.load()
-            prompt = skills.instructions("actor", self._workspace, Path(self._workspace)) + CHAT_PROMPT.format(
+            routing = skills.instructions("actor", self._workspace, Path(self._workspace))
+            selected = item.get("invoked_skill")
+            if selected:
+                # Explicit custom choices must be listed, not rediscovered by normal precedence.
+                routing += ("\nExplicit one-off skill route for this turn only (installed actor/sender "
+                            "protocols still apply):\n"
+                            f"{selected['name']}: {selected['path']}\n")
+            prompt = routing + CHAT_PROMPT.format(
                 user=me.user,
                 style=me.style(),
                 item=json.dumps(item),

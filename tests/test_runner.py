@@ -646,7 +646,7 @@ def test_http_manual_run_endpoint_starts_task(tmp_path, monkeypatch):
             async with AsyncClient(transport=transport, base_url="http://localhost") as client:
                 response = await client.post("/api/tasks/manual/run")
                 assert response.status_code == 200
-                assert response.json() == {"triggered": True}
+                assert response.json() == {"triggered": True, "status": "queued"}
 
                 await wait_until(started.is_set)
                 state = (await client.get("/api/tasks/manual")).json()
@@ -1204,7 +1204,7 @@ def test_http_cancel_endpoint_drops_queued_run(tmp_path, monkeypatch):
             await wait_until(first_started.is_set)
             transport = ASGITransport(app=appmod.app)
             async with AsyncClient(transport=transport, base_url="http://localhost") as client:
-                assert (await client.post("/api/tasks/manual/run")).json() == {"triggered": True}
+                assert (await client.post("/api/tasks/manual/run")).json() == {"triggered": True, "status": "queued"}
                 await wait_until(lambda: runner.get_state("manual")["queued"] is True)
                 response = await client.post("/api/tasks/manual/cancel")
                 assert response.status_code == 200

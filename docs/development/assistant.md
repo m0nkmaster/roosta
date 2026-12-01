@@ -210,6 +210,32 @@ With a future timezone-aware `due`, `/api/notify` instead persists a **file-back
 Endpoints acting on visible cards must resolve them through `collect_board_items`, which includes
 assistant task, sensor, pushed-notification and reminder sources.
 
+## Explicit one-off skill invocations
+
+Commands confirm the selected source/file and a task/context before dispatching a new `chat:<12 hex>`
+conversation. The Assistant adapter preserves the previous chat draft; a cross-page handoff uses a
+per-tab, once-consumed random `sessionStorage` key, never an auto-send `ask` link. `/chat` alone only
+prefills a draft. The desktop uses this same page/adapter; it has no second dispatcher.
+
+`POST /api/board/chat` optionally accepts `invocation: {skill_id}` or `{project: <README path>}`.
+Only this explicit path requires local/same-origin checks and a non-empty task (up to 16000
+characters). `commands.invocation` looks up the chosen skill again through the canonical catalogue,
+adds an exact-file `voice` and bounded initial project context. ChatRouter lists that explicit skill
+route in the invocation prompt so a lower-precedence custom choice is not rediscovered by name;
+ordinary turns retain normal discovery. Dispatch, connection identity, progress, history and
+approvals are unchanged. IDs must be fresh general chats:
+existing sessions/history or an active turn return 409, including concurrent double activation after
+catalogue IO. Ordinary chat messages, including leading slashes, are never parsed as commands.
+Source/skill changes or unavailable targets return actionable errors without scheduling anything.
+The selected skill is subordinate to installed actor/output protocols and safe permissions; even
+skills designed as unrestricted workers cannot bypass PAUSE/sender approval in this actor turn.
+
+The `project-refresh` skill owns source refresh: read the selected README and explicitly linked
+sources, then write only a derived overview/status/evidence file at `projects/<slug>/refresh.md`.
+The README and authored notes stay unchanged. An existing authored file at the derived destination
+must be preserved and a new destination requested; unavailable sources are reported as limitations.
+This does not trigger other workers or implicitly create a schedule.
+
 ## Recently closed + revive
 
 `mark_handled` stores a compact `item` snapshot (title, why,
