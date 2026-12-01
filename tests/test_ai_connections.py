@@ -174,11 +174,15 @@ def test_run_policy_protects_private_roots_and_installed_package(accounts, tmp_p
 
 @pytest.mark.parametrize('provider', ['anthropic', 'cursor', 'openai'])
 @pytest.mark.parametrize('profile', ['safe', 'unrestricted'])
-def test_every_runtime_enforces_the_same_run_policy(accounts, tmp_path, provider, profile):
+def test_every_runtime_enforces_the_same_run_policy(accounts, tmp_path, monkeypatch, provider, profile):
+    connectors = tmp_path / 'connectors.yaml'
+    connectors.write_text('connectors:\n  - id: chat\n    deny: ["chat publish"]\n')
+    monkeypatch.setattr(paths, 'CONNECTORS_FILE', connectors)
     account = accounts[0](provider, **({'auth': 'cli'} if provider == 'anthropic' else {}))
     workspace = tmp_path / 'office'
     run = ai_backend.prepare(account['id'], str(workspace), profile=profile)
     policy = permissions.for_run(profile, workspace)
+    assert ('Shell(chat:publish*)' in policy['deny']) == (profile == 'safe')
     if run.backend == 'claude':
         allow, deny, keywords = claude_code.translate_permissions(policy)
         settings = json.loads(Path(run.args[run.args.index('--settings') + 1]).read_text())
