@@ -29,7 +29,7 @@ from roosta import attachments, document_editor, telegram, updates
 from roosta import connectors as connectors_mod
 from roosta import cli, paths, profile, skills
 from roosta import __version__
-from roosta.chat import (ChatRouter, clip_body, ConversationHistoryStore, SessionMap, TopicStore,
+from roosta.chat import (ChatRouter, ChatShuttingDown, clip_body, ConversationHistoryStore, SessionMap, TopicStore,
                   is_general_chat_id, normalise_defer_until)
 from roosta import ai_backend
 from roosta import ai_connections, ai_runtime, ai_settings, office, pages, teletext
@@ -1191,7 +1191,10 @@ async def api_board_chat(body: dict):
                  "path": Path(file["path"]).relative_to(workspace).as_posix()
                          if Path(file["path"]).is_relative_to(workspace) else file["path"]}
                 for file in files]}
-    handle = chat_router.start_turn(item["id"], item, str(body.get("message", "")))
+    try:
+        handle = chat_router.start_turn(item["id"], item, str(body.get("message", "")))
+    except ChatShuttingDown as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
     if handle.queued:
         return JSONResponse({"queued": True, "position": handle.position}, status_code=202)
 

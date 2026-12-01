@@ -19,7 +19,7 @@ import warnings
 
 import httpx
 
-from roosta import ai_connections, paths, skills
+from roosta import ai_connections, ai_runtime, paths, skills
 from roosta.board import ai_setup_item
 from roosta.chat import ConversationHistoryStore, is_general_chat_id
 from roosta.chat_items import GENERAL_CHAT_ITEM
@@ -109,7 +109,7 @@ class State:
         entries = history.read(item, strict=True)
         setup = None
         if not entries:
-            setup = await asyncio.to_thread(ai_setup_item)
+            setup = await ai_runtime.cancellable_readiness(ai_setup_item)
             entries = history.read(item, strict=True)
         if entries:
             if entries[0]["role"] != "assistant" or entries[0]["text"] != NEW_CHAT:
@@ -372,7 +372,7 @@ async def process(message, state, workspace, router, history, api):
     elif state.switch_failed:
         answer = "The chat switch failed. Send /new to start a chat before resending your message."
     elif ((not state.item or not router.sessions.has_item(state.item))
-          and (setup := await asyncio.to_thread(ai_setup_item))):
+          and (setup := await ai_runtime.cancellable_readiness(ai_setup_item))):
         answer = f"{setup['title']} in Settings → AI connections and resend your message."
     else:
         if not state.item:

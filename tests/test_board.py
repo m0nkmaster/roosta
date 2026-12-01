@@ -3901,3 +3901,70 @@ def test_closing_and_snoozing_a_card_need_no_ai_connection(monkeypatch, app_boar
     assert app_board.handled()["item-1"]["item"]["title"] == "Review"
     assert asyncio.run(appmod.api_board_snooze({"item_id": "item-2", "preset": "one_hour"})).status_code == 200
     assert "item-2" in app_board.snoozed()
+
+
+def test_approval_interrupted_after_delivery(tmp_path, monkeypatch, fake_chat_connection):
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    router._paused["draft"] = {"item_id": "item", "action": {
+        "kind": "message", "target": "outbox", "draft": "Hello"}}
+    monkeypatch.setattr(appmod, "chat_router", router)
+    delivered = asyncio.Event()
+    outbox = []
+
+    async def stream(run, prompt):
+        outbox.append("Hello")
+        delivered.set()
+        await asyncio.Future()
+        yield ""
+
+    monkeypatch.setattr(appmod.ai_backend, "stream", stream)
+
+    async def run():
+        request = asyncio.create_task(appmod.api_board_approve("draft", {"approved": True}))
+        await asyncio.wait_for(delivered.wait(), 2)
+        sender, = router.begin_shutdown()
+        sender.cancel()
+        result = await request
+        assert json.loads(result.body) == {"ok": False, "delivery": "unknown"}
+        assert not router.pending_approvals() and outbox == ["Hello"]
+
+    asyncio.run(run())
+
+
+def test_approval_button_reports_unknown_and_lost_response():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    html = (STATIC / "assistant.html").read_text()
+    verbs = html[html.index("function approvalVerbs"):html.index("function renderApproval")]
+    resolve = html[html.index("async function resolve("):html.index("document.getElementById('rail').addEventListener",
+                                                                   html.index("async function resolve("))]
+    subprocess.run([node, "-e", verbs + resolve + """
+const assert = require('node:assert/strict');
+(async () => {
+  for(const respond of [() => ({json:async()=>({ok:false,delivery:'unknown'})}),
+                        () => { throw Error('connection lost'); }]){
+    const button = {};
+    let attempts = 0;
+    global.fetch = async () => { attempts++; return respond(); };
+    await resolve('item','run',true,null,{querySelector:()=>button},'message',null);
+    assert.equal(button.textContent,'Delivery unconfirmed. Check the destination before retrying.');
+    assert.equal(attempts,1);
+  }
+})();
+"""], check=True)
+
+
+def test_chat_admission_during_restart(tmp_path, monkeypatch):
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    monkeypatch.setattr(appmod, "chat_router", router)
+
+    def shutdown_during_readiness(board):
+        router.begin_shutdown()
+
+    monkeypatch.setattr(appmod, "setup_item", shutdown_during_readiness)
+    response = asyncio.run(appmod.api_board_chat({"item_id": "chat:123456789abc", "message": "first"}))
+    assert response.status_code == 503
+    error = json.loads(response.body)["error"]
+    assert "message was not started" in error and "Retry after restart" in error
+    assert not router.active_items() and not router.conversation_history("chat:123456789abc")

@@ -1730,3 +1730,61 @@ def test_reply_after_chat_switch_declined_before_claiming_text(tmp_path, server,
     assert saved.item != old and saved.pending is None and saved.offset == 10
     assert [row["text"] for row in history.read(saved.item)] == [tg.NEW_CHAT]
     reply.assert_not_awaited()
+
+
+@pytest.mark.parametrize("case", ["recover-new", "first-text"])
+def test_shutdown_reaps_readiness_probe_before_process_exit(tmp_path, case):
+    env = {**os.environ, "HOME": str(tmp_path), "ROOSTA_WORKSPACE": str(tmp_path),
+           "XDG_CONFIG_HOME": str(tmp_path), "PATH": str(tmp_path),
+           "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
+           "PYTHONPATH": str(Path(tg.__file__).resolve().parents[1])}
+    helper = tmp_path / "claude"
+    helper.write_text(f"#!{sys.executable}\nimport os, sys, time\nfrom pathlib import Path\n"
+                      "assert sys.argv[1:] == ['--version']\n"
+                      "Path('checking').write_text(str(os.getpid()))\ntime.sleep(10)\nprint('1.2.3')\n")
+    helper.chmod(0o700)
+    # asyncio.run joins the default executor after the Telegram task has exited.
+    child = """
+import asyncio, signal, sys, time
+from dataclasses import asdict
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
+from roosta import ai_connections, paths, telegram as tg
+from roosta.chat import ConversationHistoryStore
+
+async def main():
+    key = 'a' * 32
+    paths.write_json(ai_connections.CONNECTIONS_FILE, {'default': key, 'connections': [
+        dict(id=key, label='fixture', provider='anthropic', auth='api_key', connected=True)]})
+    root = Path.cwd()
+    history = ConversationHistoryStore(root / 'history.json')
+    state = tg.State(42, 1, 2, int(time.time()), last_private_update=1, last_private_message=1)
+    if sys.argv[1] == 'recover-new':
+        state.pending = {'new_item': state.new_item}
+        paths.write_json(root / tg.STATE, asdict(state))
+        job = tg.start(root, Mock(), history)
+    else:
+        job = asyncio.create_task(tg.process(('hello', None), state, root, None, history, AsyncMock()))
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, job.cancel)
+    try:
+        await job
+    except asyncio.CancelledError:
+        pass
+
+asyncio.run(main())
+"""
+    proc = subprocess.Popen([sys.executable, "-c", child, case], cwd=tmp_path, env=env)
+    marker = tmp_path / "checking"
+    try:
+        deadline = time.monotonic() + 5
+        while not (marker.exists() and marker.stat().st_size):
+            assert proc.poll() is None and time.monotonic() < deadline
+            time.sleep(0.01)
+        proc.terminate()
+        assert proc.wait(timeout=5) == 0
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(marker.read_text()), 0)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()

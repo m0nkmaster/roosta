@@ -1671,10 +1671,14 @@ function renderApproval(id,ai,runId,p){
 async function resolve(id,runId,approved,edit,div,kind,verb){
   const [,doing,done,failed]=approvalVerbs(kind,verb);
   div.querySelector('.approval-buttons').textContent=approved?doing:'Cancelling…';
-  let out={};
+  let out={delivery:"unknown"};
   try{ out=await (await fetch(`/api/board/chat/${runId}/approve`,{method:'POST',
     headers:{'Content-Type':'application/json'},body:JSON.stringify({approved,edit})})).json(); }catch(e){}
   const bb=div.querySelector('.approval-buttons');
+  if(approved && out.delivery==='unknown'){
+    if(bb) bb.textContent='Delivery unconfirmed. Check the destination before retrying.';
+    return;
+  }
   if(bb) bb.textContent = out.sent?done:(approved?failed:'Cancelled');
   // The sender's own summary carries the result, e.g. the new ticket key and link.
   if(approved && out.summary){

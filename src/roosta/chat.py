@@ -807,6 +807,10 @@ class TurnHandle:
     position: int = 0
 
 
+class ChatShuttingDown(RuntimeError):
+    pass
+
+
 class ChatRouter:
     """Isolated per-item conversations, each resumed through its own AI session."""
 
@@ -953,7 +957,7 @@ class ChatRouter:
     def start_turn(self, item_id: str, item: dict, message: str) -> TurnHandle:
         """Start a turn immediately, or queue it until the current turn finishes."""
         if self.shutdown_requested:
-            raise RuntimeError("Chat router is shutting down")
+            raise ChatShuttingDown("Chat router is shutting down. Your message was not started. Retry after restart.")
         active = self._active_runs.get(item_id)
         if active is not None:
             queue = self._message_queues.setdefault(item_id, deque())
@@ -1161,7 +1165,12 @@ class ChatRouter:
         task = asyncio.create_task(self._send_approved(run_id, paused, sender_action))
         self._sending[task] = item_id
         task.add_done_callback(self._sending.pop)
-        return await asyncio.shield(task)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if task.cancelled() and self.shutdown_requested:
+                return {"ok": False, "delivery": "unknown"}
+            raise
 
     async def _send_approved(self, run_id: str, paused: dict, sender_action: dict):
         action, item_id = paused["action"], paused["item_id"]
