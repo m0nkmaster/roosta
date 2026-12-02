@@ -64,7 +64,7 @@ def _linux_process(pid):
     return Process(pid, int(stat[19]), int(stat[1]), int(stat[3]), 0)
 
 
-def _snapshot():
+def _snapshot(owned=()):
     if sys.platform == "darwin":
         # PROC_RUID_ONLY returns bytes written. Grow if the table filled during enumeration.
         size = 256
@@ -77,14 +77,28 @@ def _snapshot():
                 break
             size *= 2
         return [p for pid in buf[:count // 4] if (p := _darwin_process(pid))]
-    return [p for name in os.listdir("/proc") if name.isdecimal() and (p := _linux_process(int(name)))]
+    known_pids = {pid for pid, _ in owned}
+    processes = []
+    for name in os.listdir("/proc"):
+        if not name.isdecimal():
+            continue
+        pid = int(name)
+        try:
+            p = _linux_process(pid)
+        except PermissionError:
+            if pid in known_pids:
+                raise
+            continue
+        if p:
+            processes.append(p)
+    return processes
 
 
-def _kill(p):
+def _signal(p, sig):
     if sys.platform == "darwin":
         token = (ctypes.c_uint32 * 8)()
         token[5], token[7] = p.pid, p.version
-        err = libproc.proc_signal_with_audittoken(token, signal.SIGKILL)
+        err = libproc.proc_signal_with_audittoken(token, sig)
         if err not in (0, errno.ESRCH):
             raise OSError(err, os.strerror(err))
     else:
@@ -92,7 +106,7 @@ def _kill(p):
             fd = os.pidfd_open(p.pid)
             try:
                 if _linux_process(p.pid) == p:
-                    signal.pidfd_send_signal(fd, signal.SIGKILL)
+                    signal.pidfd_send_signal(fd, sig)
             finally:
                 os.close(fd)
         except ProcessLookupError:
@@ -124,23 +138,44 @@ class WorkerProcesses:
             return
         pid = proc.pid
         p = _darwin_process(pid) if sys.platform == "darwin" else _linux_process(pid)
-        if p and p.session == pid:
+        parent = _darwin_process(os.getpid()).birth if sys.platform == "darwin" else os.getpid()
+        if proc.returncode is None:
+            if not p or p.session != pid or p.parent != parent:
+                raise OSError("Could not verify the spawned process identity")
             self.owned.add((p.pid, p.birth))
 
+    def _owned_sessions(self, processes):
+        # The table is read one PID at a time. Recheck anchors after collecting all members.
+        inspect = _darwin_process if sys.platform == "darwin" else _linux_process
+        return {p.session for p in processes if (p.pid, p.birth) in self.owned and inspect(p.pid) == p}
+
+    def signal_session(self, proc, sig):
+        if proc in self.unidentified:
+            self._identify(proc)
+            self.unidentified.remove(proc)
+        processes = [p for p in _snapshot(self.owned) if p.session == proc.pid]
+        if proc.pid in self._owned_sessions(processes):
+            for p in processes:
+                self.owned.add((p.pid, p.birth))
+                _signal(p, sig)
+
     def _sweep(self):
-        processes = _snapshot()
+        processes = _snapshot(self.owned)
         darwin = sys.platform == "darwin"
         parents = {(p.birth if darwin else p.pid): p for p in processes}
         owned_births = {birth for _, birth in self.owned}
+        before_births = {birth for _, birth in self.before} if darwin else set()
         # A session number alone can be reused. Anchor it to a living, identified member.
-        own_sessions = {p.session for p in processes if (p.pid, p.birth) in self.owned}
+        own_sessions = self._owned_sessions(processes)
         outside_sessions = {p.session for p in processes if (p.pid, p.birth) in self.before}
 
         def ownership(p):
             chain = set()
             while p and p not in chain:
-                if p.session in own_sessions or (darwin and p.parent in owned_births):
+                if (p.pid, p.birth) in self.owned or p.session in own_sessions or (darwin and p.parent in owned_births):
                     return True
+                if darwin and p.parent in before_births:
+                    return False
                 if p.session in outside_sessions:
                     if not darwin and chain:
                         # Linux reparents orphans to a subreaper (or PID 1). A new session
@@ -171,7 +206,7 @@ class WorkerProcesses:
                     verdict = True
             if verdict:
                 self.owned.add((p.pid, p.birth))
-                _kill(p)
+                _signal(p, signal.SIGKILL)
             if verdict is not False:
                 pending = True
         return pending

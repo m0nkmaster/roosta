@@ -517,6 +517,7 @@ def test_unchanged_precheck_after_offline_retry_resumes_interval_and_preserves_i
             assert state["status"] == "success"
             assert state["last_output"]["summary"] == "Nothing new since the last run"
             assert state["last_output"]["details"]["items"] == [item]
+            assert state["verified_at"] == state["last_run"] > state["output_at"]
             # The successful probe read disproves the earlier auth error.
             assert "error" not in state["last_output"]["details"]
             assert runner._activity().events == []
@@ -1642,17 +1643,17 @@ if not leader_exits:
             await wait_until(lambda: marker.exists() and marker.read_text(), timeout=5)
             if leader_exits:
                 await wait_until(lambda: any(p.returncode == 0 for p in ai_backend.LIVE_PROCESSES))
-            kill = worker_processes._kill
+            send_signal = worker_processes._signal
             attempted = threading.Event()
             allow = threading.Event()
 
-            def hold_child(process):
+            def hold_child(process, sig):
                 if process.pid == int(marker.read_text()) and not allow.is_set():
                     attempted.set()
                     return
-                kill(process)
+                send_signal(process, sig)
 
-            monkeypatch.setattr(worker_processes, "_kill", hold_child)
+            monkeypatch.setattr(worker_processes, "_signal", hold_child)
             sibling = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
                                        start_new_session=True)
             try:
@@ -1678,12 +1679,15 @@ if not leader_exits:
 
 
 def test_interrupted_output_keeps_board_precedence(tmp_path):
-    from roosta.board import merge_board_feed_items
+    from roosta.board import board_health, merge_board_feed_items
+
+    complete = asyncio.Event()
 
     async def execute(task):
-        await asyncio.Future()
+        await complete.wait()
+        return "success", {}, "", ""
 
-    task = task_config.TaskConfig(id="feed", skill="feed", interval=3600)
+    task = task_config.TaskConfig(id="feed", skill="feed", interval=3600, sensor=True)
     runner = make_runner(tmp_path, [task], execute)
     old = "2024-01-01T00:00:00+00:00"
     output = {"details": {"items": [{"id": "card", "title": "Old"}]}}
@@ -1700,8 +1704,13 @@ def test_interrupted_output_keeps_board_precedence(tmp_path):
                 await wait_until(lambda: runner.get_state("feed")["run_id"])
                 assert await runner.cancel_run("feed", runner.get_state("feed")["run_id"]) is None
                 saved = json.loads((runner._cache_dir / "feed.json").read_text())
+                assert board_health([saved])["degraded"][0]["reason"] == "stale"
                 assert saved["last_run"] > newer["last_run"]
                 assert merge_board_feed_items([], [saved, newer])[0]["title"] == "Corrected"
+            complete.set()
+            runner.trigger("feed")
+            await wait_until(lambda: runner.get_state("feed")["status"] == "success")
+            assert board_health([runner.get_state("feed")])["ok"]
         finally:
             await runner.stop()
 
@@ -1756,13 +1765,14 @@ def test_worker_cleanup_preserves_reused_pid_and_holds_for_unidentified_orphan(m
     recycled = processes.Process(20, 201, before.birth, 20, 3)
     orphan = processes.Process(30, 300, 299, 30, 4)
     table = [before, recycled, orphan]
-    monkeypatch.setattr(processes, "_snapshot", lambda: table)
-    monkeypatch.setattr(processes, "_kill", lambda p: pytest.fail(f"Signalled unrelated process {p}"))
+    monkeypatch.setattr(processes, "_snapshot", lambda owned: table)
+    monkeypatch.setattr(processes, "_signal", lambda p, sig: pytest.fail(f"Signalled unrelated process {p}"))
     owner = processes.WorkerProcesses()
     owner.before = {(before.pid, before.birth)}
     owner.owned.add((recycled.pid, 200))
     assert owner._sweep()
     table.remove(orphan)
+    table.remove(before)  # Only the saved fork-time identity identifies the recycled PID as unrelated.
     assert not owner._sweep()
 
 
@@ -1827,3 +1837,28 @@ def test_interrupted_worker_transcript_uses_allocated_provider_session(tmp_path,
             await runner.stop()
 
     asyncio.run(scenario())
+
+
+def test_linux_snapshot_skips_denied_outsider_but_checks_owned_pid(monkeypatch):
+    from roosta import worker_processes as processes
+
+    child = processes.Process(20, 200, os.getpid(), 20, 0)
+    denied = {30}
+
+    def inspect(pid):
+        if pid in denied:
+            raise PermissionError(pid)
+        return child if pid == child.pid else None
+
+    monkeypatch.setattr(processes, "sys", types.SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(processes.os, "listdir", lambda _: ["20", "30"])
+    monkeypatch.setattr(processes, "_linux_process", inspect)
+    owner = processes.WorkerProcesses()
+    owner.before_spawn()
+    assert owner.before == {(20, 200)}
+    denied.add(20)
+    proc = types.SimpleNamespace(pid=20, returncode=None)
+    owner.spawned(proc)
+    assert owner.unidentified == [proc]
+    with pytest.raises(PermissionError):
+        processes._snapshot({(20, 200)})

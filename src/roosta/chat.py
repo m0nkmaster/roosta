@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from roosta import attachments, paths, profile, skills
-from roosta import ai_backend, ai_connections
+from roosta import ai_backend, ai_connections, worker_processes
 
 if TYPE_CHECKING:
     from roosta.board_state import BoardState
@@ -999,6 +999,8 @@ class ChatRouter:
             publish({"kind": "progress", "label": label})
 
         async def produce() -> bool | None:
+            owner = worker_processes.WorkerProcesses()
+            worker_processes.current.set(owner)  # Scoped to this producer task, including session creation.
             partial = []
             try:
                 if self.shutdown_requested:
@@ -1015,6 +1017,7 @@ class ChatRouter:
                             self.active_progress.pop(item_id, None)
                         publish(event)
             except asyncio.CancelledError:
+                await owner.stop()
                 if run_id not in self._stopping_turns:
                     raise
                 reason = "Reply interrupted. Completed actions still apply."

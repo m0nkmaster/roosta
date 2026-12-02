@@ -697,10 +697,12 @@ def board_health(states: list[dict], now: datetime | None = None) -> dict:
                              "reason": "last run failed"})
             continue
         interval = s.get("interval") or 0
-        last_run = s.get("last_run") or ""
-        if interval and last_run:
+        verified_at = s.get("verified_at", s.get("last_run"))
+        if interval and s.get("last_run") and not verified_at:
+            degraded.append({"id": sid, "nickname": str(s.get("nickname") or "").strip(), "reason": "stale"})
+        if interval and verified_at:
             try:
-                last = datetime.fromisoformat(last_run)
+                last = datetime.fromisoformat(verified_at)
                 if last.tzinfo is None:
                     last = last.replace(tzinfo=timezone.utc)
                 if (current - last).total_seconds() > interval * BOARD_STALE_FACTOR:

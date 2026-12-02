@@ -353,7 +353,7 @@ def prepare(connection_id: str, workspace: str, *, model: str = "", session_id: 
 
 
 async def kill_group(proc) -> None:
-    if owner := worker_processes.current.get():
+    if owner := getattr(proc, "_roosta_owner", None):
         await owner.stop()
         # A pipe may have been passed to an unrelated process. The owned tree is gone.
         try:
@@ -381,6 +381,7 @@ async def spawn_group(*args, **kwargs):
         proc = await asyncio.create_subprocess_exec(*args, start_new_session=True, **kwargs)
         if owner:
             owner.spawned(proc)
+            proc._roosta_owner = owner
         return proc
 
     spawning = asyncio.create_task(spawn())
@@ -404,12 +405,19 @@ async def kill(proc) -> None:
 async def terminate(proc) -> None:
     if proc is None or proc.returncode is not None:
         return
+
+    def signal_session(sig):
+        if owner := getattr(proc, "_roosta_owner", None):
+            owner.signal_session(proc, sig)
+        else:
+            os.killpg(proc.pid, sig)
+
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
+        signal_session(signal.SIGTERM)
         await asyncio.wait_for(proc.wait(), 3)
     except (ProcessLookupError, asyncio.TimeoutError):
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            signal_session(signal.SIGKILL)
         except ProcessLookupError:
             pass
         await proc.wait()
