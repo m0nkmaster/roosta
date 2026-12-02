@@ -204,7 +204,7 @@ TASK_STATUS_ALIASES = {
 
 # Settings a task's state mirrors from tasks.yaml, and what a run records in its cache file.
 CONFIG_FIELDS = tuple(f.name for f in fields(TaskState) if f.name in {c.name for c in fields(TaskConfig)})
-RUN_FIELDS = ("status", "last_run", "last_duration", "last_output", "run_count", "last_error", "retry_at")
+RUN_FIELDS = ("status", "last_run", "last_duration", "output_at", "last_output", "run_count", "last_error", "retry_at")
 
 
 def apply_config(state: TaskState, task: TaskConfig) -> None:
@@ -254,7 +254,7 @@ class TaskRunner:
         self._states: dict[str, TaskState] = {}
         self._loop_tasks: list[asyncio.Task] = []
         self._triggers: dict[str, asyncio.Event] = {}
-        self._active_runs: dict[str, tuple[str, asyncio.Task]] = {}
+        self._active_runs: dict[str, tuple[str, asyncio.Task, asyncio.Future]] = {}
         self._cancelled: set[str] = set()
         self._writer_lock = asyncio.Lock()  # serialises workspace-writing tasks against each other only
         self._writer_holder: str | None = None
@@ -356,13 +356,17 @@ class TaskRunner:
         active = self._active_runs.get(task_id)
         if not active or active[0] != run_id or active[1].done():
             return "This run has already ended."
-        run = active[1]
+        _, run, finished = active
         if not run.cancelling():
             run.cancel()
-        await asyncio.wait({run}, timeout=10)
+        done, _ = await asyncio.wait({finished}, timeout=10)
+        if not done:
+            return "The worker is still running."
         if run.cancelled() and self._running:
+            if finished.result() != "interrupted":
+                raise OSError("The worker stopped, but its interrupted state could not be saved.")
             return None
-        return "This run has already ended." if run.done() else "The worker is still running."
+        return "This run has already ended."
 
     def cancel_queued(self, task_id: str) -> bool:
         """Drop a manual trigger that has not started running yet."""
@@ -659,6 +663,7 @@ class TaskRunner:
                         output["details"] = {k: v for k, v in details.items() if k != "error"}
                     output.update({"summary": "Nothing new since the last run", "status": "success"})
                     state.status = "success"
+                    state.output_at = state.output_at or state.last_run
                     state.last_run = datetime.now(timezone.utc).isoformat()
                     state.last_duration = round(time.monotonic() - started, 1)
                     state.last_output = output
@@ -709,48 +714,70 @@ class TaskRunner:
 
                     start = time.monotonic()
                     run = asyncio.create_task(self._run_task(task))
-                    self._active_runs[task_id] = (act_id, run)
+                    finished = asyncio.get_running_loop().create_future()
+                    self._active_runs[task_id] = (act_id, run, finished)
+                    outcome = "error"
                     try:
-                        status, output, error, session_id = await run
-                    except asyncio.CancelledError:
-                        if not self._running:
-                            raise
-                        status, error, session_id = "interrupted", "", ""
-                        output = {**state.last_output, "status": status,
-                                  "summary": "Run interrupted. Completed actions still apply."}
-                        details = output.get("details")
-                        if isinstance(details, dict):
-                            output["details"] = {k: v for k, v in details.items() if k != "error"}
+                        outcome = await self._finish_run(task, state, act_id, run, start)
                     except Exception as exc:
                         self._activity().finish(act_id, "error", str(exc))
                         raise
                     finally:
                         self._active_runs.pop(task_id, None)
-                    duration = time.monotonic() - start
-                    if session_id:
-                        self._activity().set_session(act_id, session_id)
-                    self._activity().finish(
-                        act_id,
-                        status if status == "interrupted" else "error" if status == "error" else "success",
-                        outcome_summary(output, error),
-                    )
-
-                    state.status = status
-                    state.last_run = datetime.now(timezone.utc).isoformat()
-                    state.last_duration = round(duration, 1)
-                    previous = (state.last_output or {}).get("details")
-                    state.last_output = reconcile_board_output(task.id, status, output, previous)
-                    state.run_count += 1
-                    state.last_error = error
-                    state.retry_at = (
-                        (datetime.now(timezone.utc) + timedelta(seconds=self._offline_retry)).isoformat()
-                        if status == "error" and ai_backend.is_offline_failure(outcome_summary(output, error))
-                        else ""
-                    )
-                    self._save_state(state)
-                    log.info("Task %s: finished in %.1fs with status=%s", task_id, duration, status)
+                        finished.set_result(outcome)
 
             await self._wait_or_trigger(task_id, self._poll_interval)
+
+    async def _finish_run(self, task: TaskConfig, state: TaskState, act_id: str,
+                          run: asyncio.Task, start: float) -> str:
+        try:
+            status, output, error, session_id = await run
+        except asyncio.CancelledError:
+            if not self._running:
+                raise
+            status, error, session_id = "interrupted", "", ""
+            output = {**state.last_output, "status": status,
+                      "summary": "Run interrupted. Completed actions still apply."}
+            details = output.get("details")
+            if isinstance(details, dict):
+                output["details"] = {k: v for k, v in details.items() if k != "error"}
+
+        duration = time.monotonic() - start
+        if session_id:
+            self._activity().set_session(act_id, session_id)
+        state.status = status
+        previous_stamp = state.output_at or state.last_run
+        state.last_run = datetime.now(timezone.utc).isoformat()
+        state.output_at = previous_stamp if status == "interrupted" else state.last_run
+        state.last_duration = round(duration, 1)
+        previous = (state.last_output or {}).get("details")
+        state.last_output = reconcile_board_output(task.id, status, output, previous)
+        state.run_count += 1
+        state.last_error = error
+        state.retry_at = (
+            (datetime.now(timezone.utc) + timedelta(seconds=self._offline_retry)).isoformat()
+            if status == "error" and ai_backend.is_offline_failure(outcome_summary(output, error))
+            else ""
+        )
+        try:
+            self._save_state(state)
+        except OSError as exc:
+            if status != "interrupted":
+                raise
+            state.status = status = "error"
+            state.last_error = error = f"Could not save interrupted worker state: {exc}"
+            state.last_output.update(status=status, summary=error)
+            try:
+                self._save_state(state)
+            except OSError:
+                log.exception("Task %s: could not persist the cache error either", task.id)
+        self._activity().finish(
+            act_id,
+            status if status == "interrupted" else "error" if status == "error" else "success",
+            outcome_summary(state.last_output, error),
+        )
+        log.info("Task %s: finished in %.1fs with status=%s", task.id, duration, status)
+        return status
 
     async def _wait_or_trigger(self, task_id: str, timeout: float) -> None:
         """Sleep up to `timeout`s, returning early if the task is triggered."""

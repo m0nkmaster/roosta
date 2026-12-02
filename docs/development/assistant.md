@@ -58,7 +58,7 @@ starting `assistant/` are under the workspace's `.roosta/state/`. Also see
 - **Scheduled sensor feeds.** Every scheduled task may return board-shaped items in
   `details.items`; there is no allowlist. `/api/board` merges each task's latest findings into the
   assistant snapshot by stable id (`merge_board_feed_items`). A repeated id **refines** the
-  existing card: tasks apply oldest `last_run` first, supplied fields replace older wording (the
+  existing card: tasks apply oldest output first (`output_at`, falling back to `last_run`), supplied fields replace older wording (the
   assistant task's included), omitted fields stay, links and documents combine, and an untitled update
   for an unknown id is dropped. Skills avoid duplicates by reading the board and reusing an
   existing card's id - see [board contract](../../src/roosta/skills/assistant/references/board-contract.md). Duplicates

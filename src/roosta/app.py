@@ -784,7 +784,11 @@ async def api_task_cancel(task_id: str):
 
 @app.post("/api/tasks/{task_id}/runs/{run_id}/cancel", dependencies=[Depends(same_origin_upload)])
 async def api_cancel_worker_run(task_id: str, run_id: str):
-    if error := await runner.cancel_run(task_id, run_id):
+    try:
+        error = await runner.cancel_run(task_id, run_id)
+    except OSError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+    if error:
         return JSONResponse({"error": error}, status_code=409)
     return {"cancelled": True}
 

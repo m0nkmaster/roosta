@@ -522,8 +522,10 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                 raise ValueError(OFFLINE_MESSAGE)
             raise ValueError(repair_message(run.redact(failure or stderr or stdout)))
     finally:
+        force_kill = run.probe or asyncio.current_task().cancelling()
+
         async def cleanup():
-            if run.probe and proc is not None:
+            if force_kill and proc is not None:
                 if stderr_task is not None:
                     stderr_task.cancel()
                     await asyncio.gather(stderr_task, return_exceptions=True)
@@ -535,6 +537,10 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                     await asyncio.gather(stderr_task, return_exceptions=True)
         try:
             await _join_on_cancel(cleanup())
+        except asyncio.CancelledError:
+            if proc is not None and not force_kill:
+                await kill_group(proc)  # Cancellation arrived during graceful cleanup.
+            raise
         finally:
             ACTIVE_CONNECTIONS[run.connection["id"]] -= 1
             LIVE_PROCESSES.discard(proc)

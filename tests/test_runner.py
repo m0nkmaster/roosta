@@ -1573,3 +1573,131 @@ def test_cancel_active_writer_targets_one_run_and_preserves_schedule(tmp_path, m
             await runner.stop()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("leader_exits", [False, True])
+def test_cancel_writer_reaps_child_that_ignores_term(tmp_path, monkeypatch, leader_exits):
+    import signal
+    import sys
+
+    from roosta import ai_backend
+
+    marker = tmp_path / "child"
+    child_code = """
+import os, pathlib, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))
+time.sleep(30)
+"""
+    leader_code = """
+import subprocess, sys, time
+leader_exits = sys.argv[1] == "True"
+output = None if leader_exits else subprocess.DEVNULL
+subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=output, stderr=output)
+if not leader_exits:
+    time.sleep(30)
+"""
+    run = ai_backend.ConnectionRun({"id": "test", "provider": "anthropic"}, ai_backend.CLAUDE,
+        [sys.executable, "-c", leader_code, str(leader_exits), sys.executable, "-c", child_code, str(marker)],
+        {}, str(tmp_path))
+    monkeypatch.setattr(ai_backend.connections, "get", lambda *args, **kwargs: run.connection)
+
+    async def execute(task):
+        async for _ in ai_backend.stream(run, "test"):
+            pass
+
+    def child_gone():
+        try:
+            os.kill(int(marker.read_text()), 0)
+        except ProcessLookupError:
+            return True
+        return False
+
+    async def scenario():
+        runner = make_runner(tmp_path, [task_config.TaskConfig(id="w", skill="w", interval=3600,
+                                                               writer=True, connection="test")], execute)
+        runner.start()
+        try:
+            await wait_until(lambda: marker.exists() and marker.read_text(), timeout=5)
+            if leader_exits:
+                await wait_until(lambda: any(p.returncode == 0 for p in ai_backend.LIVE_PROCESSES))
+            assert await runner.cancel_run("w", runner.get_state("w")["run_id"]) is None
+            assert not runner._writer_lock.locked()
+            await wait_until(child_gone)
+        finally:
+            await runner.stop()
+            if marker.exists() and not child_gone():
+                os.kill(int(marker.read_text()), signal.SIGKILL)
+
+    asyncio.run(scenario())
+
+
+def test_interrupted_output_keeps_board_precedence(tmp_path):
+    from roosta.board import merge_board_feed_items
+
+    async def execute(task):
+        await asyncio.Future()
+
+    task = task_config.TaskConfig(id="feed", skill="feed", interval=3600)
+    runner = make_runner(tmp_path, [task], execute)
+    old = "2024-01-01T00:00:00+00:00"
+    output = {"details": {"items": [{"id": "card", "title": "Old"}]}}
+    runner._cache_dir.mkdir()
+    (runner._cache_dir / "feed.json").write_text(json.dumps({"last_run": old, "last_output": output}))
+    newer = {"id": "newer", "last_run": "2024-01-02T00:00:00+00:00",
+             "last_output": {"details": {"items": [{"id": "card", "title": "Corrected"}]}}}
+
+    async def scenario():
+        runner.start()
+        try:
+            for _ in range(2):
+                runner.trigger("feed")
+                await wait_until(lambda: runner.get_state("feed")["run_id"])
+                assert await runner.cancel_run("feed", runner.get_state("feed")["run_id"]) is None
+                saved = json.loads((runner._cache_dir / "feed.json").read_text())
+                assert saved["last_run"] > newer["last_run"]
+                assert merge_board_feed_items([], [saved, newer])[0]["title"] == "Corrected"
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fallback_writable", [True, False])
+def test_cancel_reports_interrupted_cache_write_failure(tmp_path, monkeypatch, fallback_writable):
+    from httpx import ASGITransport, AsyncClient
+
+    async def execute(task):
+        await asyncio.Future()
+
+    runner = make_runner(tmp_path, [task_config.TaskConfig(id="w", skill="w", interval=3600)], execute)
+    save = runner._save_state
+
+    def fail_interrupted(state):
+        if state.status == "interrupted" or (state.status == "error" and not fallback_writable):
+            raise OSError("disk full")
+        save(state)
+
+    monkeypatch.setattr(runner, "_save_state", fail_interrupted)
+    monkeypatch.setattr(appmod, "runner", runner)
+
+    async def scenario():
+        runner.start()
+        try:
+            await wait_until(lambda: runner.get_state("w")["run_id"])
+            run_id = runner.get_state("w")["run_id"]
+            async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url="http://localhost") as client:
+                response = await client.post(f"/api/tasks/w/runs/{run_id}/cancel")
+            assert response.status_code == 500
+            assert "save" in response.json()["error"]
+            assert runner.get_state("w")["status"] == "error"
+            cached = json.loads((runner._cache_dir / "w.json").read_text())
+            if fallback_writable:
+                assert cached["status"] == cached["last_output"]["status"] == "error"
+            else:
+                assert cached["status"] == "running"  # last successful atomic write
+            assert [e["status"] for e in runner._activity().events if e["event"] == "finish"] == ["error"]
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())

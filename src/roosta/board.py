@@ -268,7 +268,7 @@ def merge_board_feed_items(assistant_items: list[dict], states: list[dict],
     a duplicate's later returns add to the kept card instead of reappearing.
     """
     aliases = aliases or {}
-    run_at = {state.get("id"): str(state.get("last_run") or "") for state in states}
+    run_at = {state.get("id"): str(state.get("output_at") or state.get("last_run") or "") for state in states}
     merged = []
     by_id = {}
     updated = {}
@@ -285,13 +285,13 @@ def merge_board_feed_items(assistant_items: list[dict], states: list[dict],
         merged.append(item)
 
     feeds = [state for state in states if state.get("id") != "assistant"]
-    for state in sorted(feeds, key=lambda state: str(state.get("last_run") or "")):
+    for state in sorted(feeds, key=lambda state: run_at[state.get("id")]):
         state_id = state.get("id")
         output = state.get("last_output")
         details = output.get("details", {}) if isinstance(output, dict) else {}
         if not isinstance(details, dict):
             continue
-        stamp = str(state.get("last_run") or "")
+        stamp = run_at[state_id]
         feed_documents = _normalise_documents(details.get("documents"))
         draft = _normalise_documents([
             {"label": "Open draft", "path": details.get("draft", "")}
