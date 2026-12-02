@@ -214,7 +214,7 @@ TASK_STATUS_ALIASES = {
 
 # Settings a task's state mirrors from tasks.yaml, and what a run records in its cache file.
 CONFIG_FIELDS = tuple(f.name for f in fields(TaskState) if f.name in {c.name for c in fields(TaskConfig)})
-RUN_FIELDS = ("status", "last_run", "last_duration", "verified_at", "output_at", "last_output", "run_count", "last_error", "retry_at")
+RUN_FIELDS = ("status", "last_run", "last_duration", "verified_at", "last_completed_error", "output_at", "last_output", "run_count", "last_error", "retry_at")
 
 
 def apply_config(state: TaskState, task: TaskConfig) -> None:
@@ -583,6 +583,8 @@ class TaskRunner:
                 state.verified_at = state.output_at
             elif state.status != "error":
                 state.verified_at = state.last_run
+        if state.status == "error" and "last_completed_error" not in data:
+            state.last_completed_error = state.last_error or "last run failed"
         if state.status == "running":  # a restart ended that run
             state.status = "idle"
         return state
@@ -692,6 +694,7 @@ class TaskRunner:
                     state.output_at = state.output_at or state.last_run
                     state.last_run = datetime.now(timezone.utc).isoformat()
                     state.verified_at = state.last_run
+                    state.last_completed_error = ""
                     state.last_duration = round(time.monotonic() - started, 1)
                     state.last_output = output
                     state.run_count += 1
@@ -778,6 +781,9 @@ class TaskRunner:
         state.last_run = datetime.now(timezone.utc).isoformat()
         if status == "success":
             state.verified_at = state.last_run
+            state.last_completed_error = ""
+        elif status == "error":
+            state.last_completed_error = error or "last run failed"
         state.output_at = previous_stamp if status == "interrupted" else state.last_run
         state.last_duration = round(duration, 1)
         previous = (state.last_output or {}).get("details")

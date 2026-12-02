@@ -67,6 +67,7 @@ class TaskState:
     last_run: str = ""
     last_duration: float = 0.0
     verified_at: str = ""  # most recent successful run or unchanged-input check
+    last_completed_error: str = ""  # failed check retained until the next successful check
     output_at: str = ""  # board precedence of the carried or newly produced output
     last_output: dict = field(default_factory=dict)
     run_count: int = 0

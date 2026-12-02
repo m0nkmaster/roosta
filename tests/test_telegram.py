@@ -1788,3 +1788,26 @@ asyncio.run(main())
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+def test_telegram_cancelled_reply_keeps_visible_partial_and_reason(server, monkeypatch):
+    router, history = server
+    item = "chat:123456789abc"
+    state = tg.State(42, 1, item=item, pending={"item": item, "text": "hello", "message_id": 101})
+    writing = asyncio.Event()
+
+    async def turn(item_id, item, message, run_id):
+        history.append(item_id, "user", message, telegram_message_key=item["telegram_message_key"])
+        yield {"kind": "text", "text": 'Partially done. <<<DONE>>>{"acted":'}
+        writing.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(router, "run_turn", turn)
+
+    async def scenario():
+        answer = asyncio.create_task(tg.reply(router, state, "hello", history))
+        await asyncio.wait_for(writing.wait(), 1)
+        assert await router.cancel_turn(item, router.active_progress[item]["run_id"]) is None
+        assert await answer == "Partially done.\n\nReply interrupted. Completed actions still apply."
+
+    asyncio.run(scenario())

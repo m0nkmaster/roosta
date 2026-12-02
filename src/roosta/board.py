@@ -680,21 +680,23 @@ def board_health(states: list[dict], now: datetime | None = None) -> dict:
         current = current.replace(tzinfo=timezone.utc)
     degraded = []
     automation_failures = []
+    errors = []
     for s in states:
         sid = s.get("id", "")
-        if sid not in BOARD_SENSOR_IDS and not s.get("sensor"):
-            if (s.get("status") == "error" and sid != "roosta-engineer"
-                    and sid):
-                automation_failures.append({
-                    "id": sid,
-                    "nickname": str(s.get("nickname") or "").strip(),
-                    "reason": str(s.get("last_error", "")).strip()[:160]
-                    or "last run failed",
-                })
-            continue
+        sensor = sid in BOARD_SENSOR_IDS or s.get("sensor")
+        reason = s.get("last_completed_error") if sensor else ""
         if s.get("status") == "error":
-            degraded.append({"id": sid, "nickname": str(s.get("nickname") or "").strip(),
-                             "reason": "last run failed"})
+            reason = s.get("last_error") or reason or "last run failed"
+        if reason:
+            errors.append(str(reason))
+            failure = {"id": sid, "nickname": str(s.get("nickname") or "").strip(),
+                       "reason": str(reason).strip()[:160] or "last run failed"}
+            if sensor:
+                degraded.append(failure)
+            elif sid and sid != "roosta-engineer":
+                automation_failures.append(failure)
+            continue
+        if not sensor:
             continue
         interval = s.get("interval") or 0
         verified_at = s.get("verified_at", s.get("last_run"))
@@ -716,13 +718,11 @@ def board_health(states: list[dict], now: datetime | None = None) -> dict:
         "automation_failures": automation_failures,
         # One expired sign-in fails every scheduled run; name the cause once.
         "claude_signin_expired": any(
-            str(s.get("last_error", "")).startswith(CLAUDE_SIGNIN_MESSAGE)
-            for s in states if s.get("status") == "error"
+            reason.startswith(CLAUDE_SIGNIN_MESSAGE) for reason in errors
         ),
         # Skills word it differently; a network blip without an auth word stays out.
         "github_signin_expired": any(
-            GITHUB_SIGNIN_LOST.search(str(s.get("last_error", "")))
-            for s in states if s.get("status") == "error"
+            GITHUB_SIGNIN_LOST.search(reason) for reason in errors
         ),
     }
 

@@ -485,7 +485,8 @@ def test_unchanged_precheck_after_offline_retry_resumes_interval_and_preserves_i
                             "error": "teams_get_thread returned AUTH_REQUIRED"},
             },
             "run_count": 10,
-            "last_error": "",
+            "last_error": "AUTH_REQUIRED",
+            "last_completed_error": "AUTH_REQUIRED",
         }))
 
         async def unchanged(_task):
@@ -514,6 +515,7 @@ def test_unchanged_precheck_after_offline_retry_resumes_interval_and_preserves_i
             state = runner.get_state("self-chat-commands")
             assert state["run_count"] == 11
             assert state["retry_at"] == ""
+            assert state["last_completed_error"] == ""
             assert state["status"] == "success"
             assert state["last_output"]["summary"] == "Nothing new since the last run"
             assert state["last_output"]["details"]["items"] == [item]
@@ -1862,3 +1864,87 @@ def test_linux_snapshot_skips_denied_outsider_but_checks_owned_pid(monkeypatch):
     assert owner.unidentified == [proc]
     with pytest.raises(PermissionError):
         processes._snapshot({(20, 200)})
+
+
+@pytest.mark.skipif(os.uname().sysname != "Darwin", reason="Darwin process inspection")
+@pytest.mark.parametrize("exit_after_setsid", [False, True])
+def test_before_spawn_retries_pid_changing_session(monkeypatch, exit_after_setsid):
+    import subprocess
+    import sys
+    from roosta import worker_processes as processes
+
+    code = "import os; input(); os.setsid(); print('ready', flush=True); input()"
+    with subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as child:
+        try:
+            getsid = os.getsid
+            reads = []
+
+            def getsid_during_fork(pid):
+                session = getsid(pid)
+                if pid == child.pid:
+                    reads.append(session)
+                    if len(reads) == 1:
+                        child.stdin.write("\n")
+                        child.stdin.flush()
+                        assert child.stdout.readline().strip() == "ready"
+                    elif len(reads) == 2 and exit_after_setsid:
+                        child.stdin.write("\n")
+                        child.stdin.flush()
+                        child.wait(timeout=2)
+                return session
+
+            monkeypatch.setattr(processes.os, "getsid", getsid_during_fork)
+            owner = processes.WorkerProcesses()
+            owner.before_spawn()
+            assert reads[:2] == [os.getsid(os.getpid()), child.pid]
+            if exit_after_setsid:
+                assert child.pid not in {pid for pid, _ in owner.before}
+            else:
+                assert len(reads) >= 4
+                assert (child.pid, processes._darwin_process(child.pid).birth) in owner.before
+        finally:
+            child.kill()
+
+
+def test_sensor_error_survives_cancelled_retry_and_reload(tmp_path):
+    from roosta.board import board_health, CLAUDE_SIGNIN_MESSAGE
+
+    task = task_config.TaskConfig(id="feed", skill="feed", interval=3600, sensor=True)
+    outcomes = iter(["success", "error", "wait", "success"])
+
+    async def execute(_task):
+        status = next(outcomes)
+        if status == "wait":
+            await asyncio.Future()
+        return status, {}, CLAUDE_SIGNIN_MESSAGE if status == "error" else "", ""
+
+    async def scenario():
+        runner = make_runner(tmp_path, [task], execute)
+        runner.start()
+        try:
+            await wait_until(lambda: runner.get_state("feed")["status"] == "success")
+            verified = runner.get_state("feed")["verified_at"]
+            runner.trigger("feed")
+            await wait_until(lambda: runner.get_state("feed")["status"] == "error")
+            runner.trigger("feed")
+            await wait_until(lambda: runner.get_state("feed")["run_id"])
+            assert await runner.cancel_run("feed", runner.get_state("feed")["run_id"]) is None
+        finally:
+            await runner.stop()
+
+        runner = make_runner(tmp_path, [task], execute)
+        runner.start()
+        try:
+            state = runner.get_state("feed")
+            assert state["status"] == "interrupted" and state["verified_at"] == verified
+            health = board_health([state])
+            assert not health["ok"] and health["claude_signin_expired"]
+            assert health["degraded"][0]["reason"] == CLAUDE_SIGNIN_MESSAGE
+            runner.trigger("feed")
+            await wait_until(lambda: runner.get_state("feed")["status"] == "success")
+            assert board_health([runner.get_state("feed")])["ok"]
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())

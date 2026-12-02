@@ -4,7 +4,7 @@ Record each release newest first. Bump minor for features and visible behaviour,
 
 ## 0.26.0 - 2026-12-02
 
-- Cancel a running reply from the Assistant’s More menu or a running worker from Workers. Interrupted replies keep their visible text, and workers keep their schedules. Completed actions still apply.
+- Cancel a running reply from the Assistant’s More menu or a running worker from Workers. Interrupted replies keep their visible text in Chats and Telegram. Workers keep their schedules, and cancelling a sensor retry keeps its last failure visible on the board. Completed actions still apply.
 
 ## 0.25.1 - 2026-12-01
 

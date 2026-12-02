@@ -4044,6 +4044,8 @@ def test_actor_cancel_does_not_signal_recycled_group_and_bounds_pipe_drain(tmp_p
     started, closed = asyncio.Event(), asyncio.Event()
     leader = processes.Process(20, 200, 100, 20, 1)
     runner = processes.Process(os.getpid(), 100, 1, 10, 1)
+    launchd = processes.Process(1, 51, 0, 1, 1)
+    service = processes.Process(30, 310, launchd.birth, 30, 1)
     table = [runner]
 
     async def communicate():
@@ -4053,7 +4055,7 @@ def test_actor_cancel_does_not_signal_recycled_group_and_bounds_pipe_drain(tmp_p
                            _transport=SimpleNamespace(close=closed.set))
 
     async def spawn(*args, **kwargs):
-        table.append(leader)
+        table.extend([service, leader])  # A new launchd service outlives the actor.
         return proc
 
     async def actor(*args):
@@ -4070,7 +4072,7 @@ def test_actor_cancel_does_not_signal_recycled_group_and_bounds_pipe_drain(tmp_p
 
     monkeypatch.setattr(processes, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(processes, "_snapshot", lambda *args: list(table))
-    monkeypatch.setattr(processes, "_darwin_process", lambda pid: next(p for p in table if p.pid == pid))
+    monkeypatch.setattr(processes, "_darwin_process", lambda pid: next(p for p in [launchd, *table] if p.pid == pid))
     monkeypatch.setattr(processes, "_signal", lambda p, sig: pytest.fail(f"Signalled unrelated {p}"))
     monkeypatch.setattr(os, "killpg", lambda *args: pytest.fail(f"Signalled recycled group {args}"))
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
@@ -4081,7 +4083,7 @@ def test_actor_cancel_does_not_signal_recycled_group_and_bounds_pipe_drain(tmp_p
         run_id = (await events.get())["run_id"]
         await asyncio.wait_for(started.wait(), 1)
         assert await asyncio.wait_for(router.cancel_turn("a", run_id), 3) is None
-        assert closed.is_set()
+        assert closed.is_set() and service in table
 
     asyncio.run(scenario())
 

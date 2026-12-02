@@ -29,21 +29,19 @@ def _darwin_process(pid):
     # PROC_PIDUNIQIDENTIFIERINFO includes fork-time parent identity even after adoption by launchd.
     buf = ctypes.create_string_buffer(56)
     try:
-        session = os.getsid(pid)
+        while True:
+            session = os.getsid(pid)
+            if libproc.proc_pidinfo(pid, 17, 0, buf, len(buf)) != len(buf):
+                err = ctypes.get_errno()
+                if err == errno.ESRCH:
+                    return None
+                raise OSError(err, os.strerror(err))
+            if session == os.getsid(pid):
+                birth, parent, version = struct.unpack_from("=QQI", buf, 16)
+                return Process(pid, birth, parent, session, version)
+            # setsid raced this read. Sample both session and kernel identity again.
     except ProcessLookupError:
         return None
-    if libproc.proc_pidinfo(pid, 17, 0, buf, len(buf)) != len(buf):
-        err = ctypes.get_errno()
-        if err == errno.ESRCH:
-            return None
-        raise OSError(err, os.strerror(err))
-    birth, parent, version = struct.unpack_from("=QQI", buf, 16)
-    try:
-        if session != os.getsid(pid):
-            raise OSError("Process session changed during inspection")
-    except ProcessLookupError:
-        return None
-    return Process(pid, birth, parent, session, version)
 
 
 def _runner_adopts_orphans():
@@ -123,7 +121,11 @@ class WorkerProcesses:
 
     def before_spawn(self):
         if self.before is None:
-            self.before = {(p.pid, p.birth) for p in _snapshot()}
+            before = {(p.pid, p.birth) for p in _snapshot()}
+            # Root-owned launchd is outside the user PID list, but can fork new services.
+            if sys.platform == "darwin" and (launchd := _darwin_process(1)):
+                before.add((launchd.pid, launchd.birth))
+            self.before = before
 
     def spawned(self, proc):
         self.started = True
