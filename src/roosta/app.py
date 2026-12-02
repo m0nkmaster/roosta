@@ -782,6 +782,23 @@ async def api_task_cancel(task_id: str):
     return JSONResponse({"cancelled": True})
 
 
+@app.post("/api/tasks/{task_id}/runs/{run_id}/cancel", dependencies=[Depends(same_origin_upload)])
+async def api_cancel_worker_run(task_id: str, run_id: str):
+    if error := await runner.cancel_run(task_id, run_id):
+        return JSONResponse({"error": error}, status_code=409)
+    return {"cancelled": True}
+
+
+@app.post("/api/board/chat/{run_id}/cancel", dependencies=[Depends(same_origin_upload)])
+async def api_cancel_chat_turn(run_id: str, body: dict):
+    item_id = body.get("item_id")
+    if not chat_router or not isinstance(item_id, str):
+        return JSONResponse({"error": "Conversation unavailable."}, status_code=404)
+    if error := await chat_router.cancel_turn(item_id, run_id):
+        return JSONResponse({"error": error}, status_code=409)
+    return {"cancelled": True}
+
+
 @app.get("/api/activity")
 async def api_activity(limit: int = 50):
     """Recent AI spawns (newest last). Snapshot for first paint / no-SSE clients."""

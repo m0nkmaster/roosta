@@ -24,6 +24,8 @@ files without replacing existing configuration.
   and can run whenever their own schedule fires, including alongside a writer. `is_queued()`
   reports true for a task whose trigger fired but is still waiting on the writer lock.
 
+Workers can cancel the current execution using its activity ID. A stale ID cannot cancel a later run. A confirmed stop records `interrupted` in the cache and activity feed, releases the writer lock and leaves the poll loop on its normal schedule. Queued manual triggers still have their own cancellation endpoint.
+
 - **Every worker runs on an AI connection.** A task's `connection:` names one; unset follows the
   default chosen in Settings, bound once after the writer queue. On upgrade, check each worker’s
   connection before enabling its schedule. Pin local-only Ollama workers to Local (Ollama) and

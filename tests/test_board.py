@@ -3968,3 +3968,69 @@ def test_chat_admission_during_restart(tmp_path, monkeypatch):
     error = json.loads(response.body)["error"]
     assert "message was not started" in error and "Retry after restart" in error
     assert not router.active_items() and not router.conversation_history("chat:123456789abc")
+
+
+def test_cancel_chat_turn_saves_partial_and_keeps_following_approval(tmp_path, monkeypatch, fake_chat_connection):
+    from httpx import ASGITransport, AsyncClient
+
+    history = cmod.ConversationHistoryStore(tmp_path / "history.json")
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions.json"), str(tmp_path), persistent_history=history)
+    monkeypatch.setattr(appmod, "chat_router", router)
+    partial = "The first step is complete. " * 8
+
+    async def stream(run, prompt):
+        if "second question" in prompt:
+            text = 'Review the draft.\n<<<PAUSE>>>{"kind":"message","draft":"Hello","target":"team"}'
+        else:
+            text = partial + '<<<DONE>>>{"acted":'
+        yield json.dumps({"type": "assistant", "timestamp_ms": 1, "message": {"content": [{"type": "text", "text": text}]}})
+        if text.startswith(partial):
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(cmod.ai_backend, "stream", stream)
+
+    async def scenario():
+        item_id = "chat:0123456789ab"
+        events = router.start_turn(item_id, {}, "first question").events
+        while (event := await asyncio.wait_for(events.get(), 1))["kind"] != "text":
+            assert event["kind"] == "progress"
+        url = f"/api/board/chat/{event['run_id']}/cancel"
+        assert router.start_turn(item_id, {}, "second question").queued
+        async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url="http://localhost") as client:
+            assert (await client.post(url, json={"item_id": "other"})).status_code == 409
+            assert (await client.post(url, json={"item_id": item_id})).json() == {"cancelled": True}
+            terminal = await events.get()
+            assert terminal["kind"] == "error" and terminal["payload"]["interrupted"]
+            assert (await events.get())["kind"] == "_close"
+            assert (await client.post(url, json={"item_id": item_id})).status_code == 409
+            assert [row["text"] for row in history.read(item_id)] == [
+                "first question", partial.strip() + "\n\n" + terminal["payload"]["reason"],
+                "second question", "Review the draft.",
+            ]
+            held = router.pending_approvals()[item_id][0]["run_id"]
+            assert (await client.post(f"/api/board/chat/{held}/cancel", json={"item_id": item_id})).status_code == 409
+            assert router.pending_approvals()[item_id][0]["run_id"] == held
+
+    asyncio.run(scenario())
+
+
+def test_chat_completion_wins_cancel_race(tmp_path):
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions.json"), str(tmp_path))
+
+    async def completing(item_id, item, message, run_id):
+        yield {"kind": "progress", "label": "Writing reply"}
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            yield {"kind": "reply_end"}
+
+    router.run_turn = completing
+
+    async def scenario():
+        events = router.start_turn("a", {}, "question").events
+        run_id = (await events.get())["run_id"]
+        assert await router.cancel_turn("a", run_id) == "This reply has already ended."
+        assert [events.get_nowait()["kind"] for _ in range(events.qsize())] == ["progress", "reply_end", "_close"]
+        assert not router.active_items()
+
+    asyncio.run(scenario())

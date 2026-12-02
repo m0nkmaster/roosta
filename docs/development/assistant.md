@@ -282,6 +282,8 @@ Held cards live in memory (`ChatRouter._paused`), so a runner restart drops them
 and `ticket` visual categories. Service-specific permalink and content repair stay URL/CLI matched.
 A chat with a missing account recovers on its next turn. Pending approvals and approved sends stay tied to the drafting account. See [AI harnesses](harnesses.md).
 
+**More → Cancel reply** interrupts the displayed actor run. The server checks its item and run IDs, waits for cleanup, saves visible partial text and records the interruption. Queued messages continue in order. Approval cards and approved sends have separate lifetimes.
+
 ## Starting a new conversation segment
 
 The **More** menu offers **Start fresh** and **Continue with a summary** on inbox items,

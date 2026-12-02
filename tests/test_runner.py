@@ -1518,3 +1518,58 @@ def test_load_state_restores_run_fields_and_ends_a_running_run(tmp_path):
     assert state.days_of_week == ["monday"] and state.days_of_week is not task.days_of_week
     (tmp_path / "t.json").write_text("[1, 2")
     assert scheduler.TaskRunner(cache_dir=tmp_path, watch_config=False)._load_state(task).run_count == 0
+
+
+def test_cancel_active_writer_targets_one_run_and_preserves_schedule(tmp_path, monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+
+    async def scenario():
+        started = asyncio.Event()
+        release = asyncio.Event()
+        completing = asyncio.Event()
+
+        async def execute(task):
+            if task.id == "writer":
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    if not completing.is_set():
+                        raise
+            else:
+                await release.wait()
+            return "success", {"summary": "finished"}, "", ""
+
+        runner = make_runner(tmp_path, [
+            task_config.TaskConfig(id=name, skill=name, interval=3600, writer=name == "writer")
+            for name in ("writer", "reader")
+        ], execute)
+        monkeypatch.setattr(appmod, "runner", runner)
+        runner.start()
+        try:
+            async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url="http://localhost") as client:
+                await asyncio.wait_for(started.wait(), 1)
+                run_id = runner.get_state("writer")["run_id"]
+                url = f"/api/tasks/writer/runs/{run_id}/cancel"
+                assert (await client.post(url)).json() == {"cancelled": True}
+                state = runner.get_state("writer")
+                assert state["status"] == "interrupted" and state["run_count"] == 1
+                assert not state["retry_at"] and not state["run_id"]
+                assert runner.get_state("reader")["status"] == "running"
+                assert any(e.get("status") == "interrupted" and e["id"] == run_id
+                           for e in runner._activity().events)
+
+                started.clear()
+                assert runner.trigger("writer")
+                await asyncio.wait_for(started.wait(), 1)
+                assert (await client.post(url)).status_code == 409
+                new_id = runner.get_state("writer")["run_id"]
+                completing.set()
+                assert (await client.post(f"/api/tasks/writer/runs/{new_id}/cancel")).status_code == 409
+                assert runner.get_state("writer")["status"] == "success"
+                release.set()
+                await wait_until(lambda: runner.get_state("reader")["status"] == "success")
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())

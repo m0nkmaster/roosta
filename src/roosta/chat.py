@@ -829,6 +829,7 @@ class ChatRouter:
         self._sending: dict[asyncio.Task, str] = {}
         self.active_progress: dict[str, dict] = {}
         self._active_runs: dict[str, asyncio.Task] = {}
+        self._stopping_turns: set[str] = set()
         self.shutdown_requested = False
         self._message_queues: dict[str, deque[tuple[dict, str]]] = {}
 
@@ -945,6 +946,21 @@ class ChatRouter:
         self._topics.write(topics)
         return {"boundaries": topics[item_id]["boundaries"], "history": history}
 
+    async def cancel_turn(self, item_id: str, run_id: str) -> str | None:
+        task = self._active_runs.get(item_id)
+        if not task or task.done() or self.active_progress.get(item_id, {}).get("run_id") != run_id:
+            return "This reply is no longer running."
+        if not task.cancelling():
+            self._stopping_turns.add(run_id)
+            self.active_progress[item_id]["label"] = "Cancelling reply"
+            task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=10)
+        if not done:
+            return "The reply is still running."
+        if task.cancelled() or task.exception() is not None:
+            return "Could not confirm cancellation. Check the conversation."
+        return None if task.result() is True else "This reply has already ended."
+
     def active_items(self) -> list[str]:
         return sorted(self._active_runs)
 
@@ -982,25 +998,40 @@ class ChatRouter:
             self.active_progress[item_id] = snapshot
             publish({"kind": "progress", "label": label})
 
-        async def produce() -> None:
+        async def produce() -> bool | None:
+            partial = []
             try:
                 if self.shutdown_requested:
                     return
+                progress("Reply running")
                 async for event in self.run_turn(item_id, item, message, run_id):
                     if event["kind"] == "progress":
                         progress(event["label"])
                     else:
                         if event["kind"] == "text":
+                            partial.append(event["text"])
                             self.active_progress[item_id] = {"run_id": run_id, "label": "Writing reply"}
                         else:
                             self.active_progress.pop(item_id, None)
                         publish(event)
+            except asyncio.CancelledError:
+                if run_id not in self._stopping_turns:
+                    raise
+                reason = "Reply interrupted. Completed actions still apply."
+                if self._persistent_history:
+                    prose = re.split(r"<<<(?:STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>", "".join(partial), 1)[0]
+                    self._persistent_history.append(item_id, "assistant", (prose.rstrip() + "\n\n" + reason).strip())
+                publish({"kind": "error", "payload": {"reason": reason, "interrupted": True}})
+                return True
             except Exception:
                 publish({"kind": "error", "payload": {"reason": "The Assistant could not finish this reply."}})
 
         def finished(task: asyncio.Task) -> None:
+            self._stopping_turns.discard(run_id)
             if task.cancelled():
                 publish({"kind": "error", "payload": {"reason": "Reply stopped."}})
+            elif task.exception() is not None:
+                publish({"kind": "error", "payload": {"reason": "Could not save the interrupted reply."}})
             publish({"kind": "_close"})
             if self._active_runs.get(item_id) is not task:
                 return
@@ -1013,7 +1044,6 @@ class ChatRouter:
                     self._message_queues.pop(item_id)
                 self._launch_turn(item_id, next_item, next_message)
 
-        progress("Reply running")
         task = asyncio.create_task(produce(), name=f"chat-{item_id[:80]}")
         self._active_runs[item_id] = task
         task.add_done_callback(finished)

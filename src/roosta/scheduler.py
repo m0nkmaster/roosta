@@ -254,6 +254,7 @@ class TaskRunner:
         self._states: dict[str, TaskState] = {}
         self._loop_tasks: list[asyncio.Task] = []
         self._triggers: dict[str, asyncio.Event] = {}
+        self._active_runs: dict[str, tuple[str, asyncio.Task]] = {}
         self._cancelled: set[str] = set()
         self._writer_lock = asyncio.Lock()  # serialises workspace-writing tasks against each other only
         self._writer_holder: str | None = None
@@ -350,6 +351,18 @@ class TaskRunner:
             return False
         ev.set()
         return True
+
+    async def cancel_run(self, task_id: str, run_id: str) -> str | None:
+        active = self._active_runs.get(task_id)
+        if not active or active[0] != run_id or active[1].done():
+            return "This run has already ended."
+        run = active[1]
+        if not run.cancelling():
+            run.cancel()
+        await asyncio.wait({run}, timeout=10)
+        if run.cancelled() and self._running:
+            return None
+        return "This run has already ended." if run.done() else "The worker is still running."
 
     def cancel_queued(self, task_id: str) -> bool:
         """Drop a manual trigger that has not started running yet."""
@@ -505,7 +518,8 @@ class TaskRunner:
         return (self._writer_holder or "") if task_id in self._writer_waiting else ""
 
     def _view(self, s: TaskState) -> dict:
-        return {**asdict(s), "queued": self.is_queued(s.id), "waiting_behind": self.waiting_behind(s.id)}
+        return {**asdict(s), "run_id": self._active_runs[s.id][0] if s.id in self._active_runs else "",
+                "queued": self.is_queued(s.id), "waiting_behind": self.waiting_behind(s.id)}
 
     def get_states(self) -> list[dict]:
         return [self._view(s) for s in self._states.values()]
@@ -694,13 +708,30 @@ class TaskRunner:
                     )
 
                     start = time.monotonic()
-                    status, output, error, session_id = await self._run_task(task)
+                    run = asyncio.create_task(self._run_task(task))
+                    self._active_runs[task_id] = (act_id, run)
+                    try:
+                        status, output, error, session_id = await run
+                    except asyncio.CancelledError:
+                        if not self._running:
+                            raise
+                        status, error, session_id = "interrupted", "", ""
+                        output = {**state.last_output, "status": status,
+                                  "summary": "Run interrupted. Completed actions still apply."}
+                        details = output.get("details")
+                        if isinstance(details, dict):
+                            output["details"] = {k: v for k, v in details.items() if k != "error"}
+                    except Exception as exc:
+                        self._activity().finish(act_id, "error", str(exc))
+                        raise
+                    finally:
+                        self._active_runs.pop(task_id, None)
                     duration = time.monotonic() - start
                     if session_id:
                         self._activity().set_session(act_id, session_id)
                     self._activity().finish(
                         act_id,
-                        "error" if status == "error" else "success",
+                        status if status == "interrupted" else "error" if status == "error" else "success",
                         outcome_summary(output, error),
                     )
 
