@@ -107,10 +107,6 @@
     if (dialog.open) return;
     origin = from; catalogue = null; showCommands(filter); dialog.showModal(); search.focus();
   }
-  async function getTargets() {
-    if (!catalogue) catalogue = await json('/api/commands/targets');
-    return catalogue;
-  }
   function pageURL(target) {
     return target.kind === 'Page' ? target.path : '/document?' + new URLSearchParams({path: target.path});
   }
@@ -197,13 +193,14 @@
     if (id === 'open') setRows(PAGES.map(target => ({name: target.name, description: 'Page · ' + target.path, select: () => go(target.path)})));
     else { status.textContent = 'Loading targets…'; search.disabled = true; }
     let data;
-    try { data = await getTargets(); }
+    try { data = catalogue || await json('/api/commands/targets'); }
     catch (error) {
       if (token !== generation || !dialog.open) return;
-      if (id === 'chat') { catalogue = {documents: []}; chatPreview(); return; }
+      if (id === 'chat') { chatPreview(); return; }
       status.textContent = error.message + (id === 'open' ? ' Built-in pages are still available.' : ' Go back and try again.'); search.disabled = false; return;
     }
     if (token !== generation || !dialog.open) return;
+    catalogue = data;
     if (id === 'chat') { chatPreview(); return; }
     if (id === 'board') {
       const worker = data.workers.find(w => w.id === 'assistant');
@@ -274,7 +271,7 @@
     input.setAttribute('role', 'combobox'); input.setAttribute('aria-autocomplete', 'list');
     input.setAttribute('aria-controls', options.id);
     let active = false, dismissed = false, token = 0, choices = [], cursor = 0;
-    const query = () => /^\/([a-z0-9_-]*)(?=\s|$)/i.exec(input.value);
+    const query = () => /^\/([a-z0-9_-][a-z0-9_.-]*)?(?=\s|$)/i.exec(input.value);
     function syncPanel() { panel.hidden = input.hidden || !(active || bindings.has(draft)); }
     function close() {
       active = false; token++; choices = []; options.replaceChildren(); options.hidden = true;
@@ -314,7 +311,7 @@
       try {
         const result = await json('/api/commands/targets');
         if (request !== token || !active || !input.isConnected || !query()) return;
-        const filter = match[1].toLowerCase();
+        const filter = (match[1] || '').toLowerCase();
         choices = result.skills.filter(s => `${s.name} ${s.description} ${s.source} ${s.path}`.toLowerCase().includes(filter));
         cursor = 0; options.replaceChildren(); options.hidden = false; input.setAttribute('aria-expanded', 'true');
         choices.forEach((choice, i) => {
@@ -349,6 +346,7 @@
       }
     }, true);
     const controller = {selected: () => bindings.get(draft), clear: choice => {
+      if (!input.value) dismissed = false;
       if (choice && choice === bindings.get(draft)) { clearBinding(); close(); showBound(); }
     }};
     controllers.set(input, controller); close(); showBound(); return controller;

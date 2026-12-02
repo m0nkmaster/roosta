@@ -1390,14 +1390,19 @@ function openItem(id){
   }
   window.roostaSkillComposers?.attach(input,id);
   const sendInput=()=>{
-    const value=input.value.trim(), picker=window.roostaSkillComposers?.for(input), skill=picker?.selected();
-    if(skill&&!value) return; // An explicit invocation always needs a task.
-    if(!uploadingState(id).busy.length&&(value||pendingUploads(id).length)&&send(id,value,skill?{invocation:{skill_id:skill.id}}:{},()=>{
-      const current=activeId===id&&window.roostaSkillComposers?.for(document.getElementById('input'));
-      (current||picker)?.clear(skill);
-    })){
-      input.value=''; localStorage.removeItem(draftKey); autosizeComposer(input);
-    }
+    const submitted=input.value, value=submitted.trim();
+    const skill=window.roostaSkillComposers?.for(input)?.selected();
+    if(uploadingState(id).busy.length || (!value && (skill || !pendingUploads(id).length))) return;
+    const request=send(id,value,skill?{invocation:{skill_id:skill.id}}:{});
+    if(!request) return;
+    const clearSubmitted=()=>{
+      const current=(activeId===id && document.getElementById('input')) || input;
+      clearSubmittedComposer(current,submitted,skill);
+      if(readPreference(draftKey,'')===submitted) localStorage.removeItem(draftKey);
+      autosizeComposer(current);
+    };
+    if(skill) request.then(accepted=>{ if(accepted) clearSubmitted(); });
+    else clearSubmitted();
   };
   document.getElementById('send-message').onclick=sendInput;
   if(!persistent&&!aiSetup){
@@ -1411,10 +1416,14 @@ function openItem(id){
   input.addEventListener('keydown',e=>{
     if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendInput();}});
 }
-function askNewChat(text,extra={},onAccepted){
+function clearSubmittedComposer(input,submitted,skill){
+  if(input.value===submitted) input.value='';
+  window.roostaSkillComposers?.for(input)?.clear(skill);
+}
+function askNewChat(text,extra={}){
   const message=String(text||'').trim(); if(!message) return false;
   trackUsage('chat_started',{});
-  if(openItem(NEW_CHAT)!==false) return send(activeId,message,extra,onAccepted);
+  if(openItem(NEW_CHAT)!==false) return send(activeId,message,extra);
   return false;
 }
 async function closeItem(id){
@@ -1475,12 +1484,12 @@ function dropItem(id){
 }
 // A turn targets a specific item id, so it streams into THAT item's log even if
 // The user has switched to another topic. Per-item busy allows parallel turns.
-function send(id,message,extra={},onAccepted){
+function send(id,message,extra={}){
   const c=convo(id);
   // Ordinary messages may queue; an explicit skill must never be double-dispatched.
   if(extra.invocation&&(c.busy||activeChats.has(id))) return false;
   const uploads=pendingUploads(id), sent=Boolean(message||uploads.length);
-  if(uploads.length){ setPendingUploads(id,[]); renderUploads(id); }
+  if(uploads.length&&!extra.invocation){ setPendingUploads(id,[]); renderUploads(id); }
   const payload=JSON.stringify({...extra,item_id:id,message,context_paths:contextFor(id),
     ...(uploads.length?{uploads:uploads.map(u=>u.id)}:{})});
   const files=attachmentsHtml(id,uploads), label=message||(uploads[0]&&uploads[0].name)||'';
@@ -1518,9 +1527,12 @@ function send(id,message,extra={},onAccepted){
     c.log.appendChild(ai); scrollLog(c); c.busy=true; activeChats.add(id); renderRail();
   }
   if(!queued) startReply();
-  fetch('/api/board/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:payload})
-    .then(async res=>{
-      if(res.ok) onAccepted?.();
+  const request=fetch('/api/board/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:payload});
+  request.then(async res=>{
+      if(res.ok && extra.invocation && uploads.length){
+        setPendingUploads(id,pendingUploads(id).filter(current=>!uploads.some(sent=>sent.id===current.id)));
+        renderUploads(id);
+      }
       if(res.status===202){
         const out=await res.json();
         c.queuedCount=Math.max(c.queuedCount,out.position||1);
@@ -1547,7 +1559,7 @@ function send(id,message,extra={},onAccepted){
         c.busy=false; c.stream=null; load(); renderRail();
       }
     });
-  return true;
+  return request.then(res=>res.ok,()=>false);
 }
 function clearQueuedNotes(c){
   c.log.querySelectorAll('[data-queued="1"] .queued-note').forEach(el=>el.remove());
@@ -1724,9 +1736,20 @@ function attachSkillComposers(){
 }
 window.addEventListener('roosta-commands-ready',attachSkillComposers);
 attachSkillComposers();
-function sendNewChat(){
+let newChatPending=false;
+async function sendNewChat(){
+  if(newChatPending) return;
+  const submitted=askBox.value;
   const picker=window.roostaSkillComposers?.for(askBox), skill=picker?.selected();
-  if(askNewChat(askBox.value,skill?{invocation:{skill_id:skill.id}}:{},()=>picker?.clear(skill))) askBox.value='';
+  const request=askNewChat(askBox.value,skill?{invocation:{skill_id:skill.id}}:{});
+  if(!request) return;
+  if(skill){
+    newChatPending=true;
+    const accepted=await request;
+    newChatPending=false;
+    if(!accepted) return;
+  }
+  clearSubmittedComposer(askBox,submitted,skill);
 }
 document.getElementById('send-new-chat').onclick=sendNewChat;
 askBox.addEventListener('keydown',e=>{

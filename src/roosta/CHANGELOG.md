@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.2 - 2026-12-02
+
+- Assistant keeps rejected skill tasks and uploads for retry, preserves edits made during Send, and supports consecutive skill selections and dotted names.
+- Commands retries unavailable targets and keeps the current catalogue when an earlier request finishes late.
+
 ## 0.26.1 - 2026-12-02
 
 - Assistant keeps the selected skill when attaching Workspace files and preserves worker and hiring instructions for that turn. Ordinary Send works over plain HTTP.

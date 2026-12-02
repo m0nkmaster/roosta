@@ -12,7 +12,8 @@ def fixture_page(tmp_path, handoff=False):
         'workers': [{'id': 'gardener', 'name': 'Garden keeper', 'skill': 'workspace-gardener', 'status': 'idle'},
                     {'id': 'assistant', 'name': 'Assistant', 'skill': 'assistant', 'status': 'running'}],
         'skills': [{'id': 'local', 'name': 'research', 'source': 'workspace .agents', 'path': '/workspace/.agents/skills/research/SKILL.md', 'description': 'Research locally', 'preferred': True},
-                   {'id': 'user', 'name': 'research', 'source': 'user .agents', 'path': '/home/.agents/skills/research/SKILL.md', 'description': 'Research from user installation', 'preferred': False}],
+                   {'id': 'user', 'name': 'research', 'source': 'user .agents', 'path': '/home/.agents/skills/research/SKILL.md', 'description': 'Research from user installation', 'preferred': False},
+                   {'id': 'atlas', 'name': 'atlas.v2', 'source': 'workspace .agents', 'path': 'atlas.v2/SKILL.md', 'description': 'Atlas'}],
         'projects': [{'name': 'Pilot', 'path': 'projects/pilot/README.md', 'kind': 'Project', 'owner': 'project-refresh', 'output': 'projects/pilot/refresh.md'}],
         'documents': [{'name': 'Pilot', 'path': 'projects/pilot/README.md', 'kind': 'Document'}, {'name': 'Plan', 'path': 'notes/plan.md', 'kind': 'Document'}],
     }
@@ -21,14 +22,14 @@ Object.defineProperty(crypto, 'randomUUID', {value: undefined}); // plain HTTP L
 if(window === top){ localStorage.clear(); sessionStorage.clear(); }
 window.setInterval=()=>0;
 const requests=[];
-let unavailable=false, delayTargets=false, workerStart;
+let unavailable=false, delayTargets=false, workerStart, chatStatus=200, holdChat, finishChat;
 const targetWaiters=[];
 const state={document:{items:[],later:[],closed:[]},agent_up:true,chats:[],chat_histories:{},health:{ok:true},active_chat_ids:[]};
 window.fetch=async (url,options={})=>{
   const body=options.body?JSON.parse(options.body):null;
   if(options.method==='POST') requests.push({url,body});
   let value={};
-  if(url==='/api/commands/targets') { if(unavailable)throw Error('Catalogue unavailable');if(delayTargets)await new Promise(resolve=>targetWaiters.push(resolve));value=sample; }
+  if(url==='/api/commands/targets') { if(unavailable)throw Error('Catalogue unavailable');value=(delayTargets && await new Promise(resolve=>targetWaiters.push(resolve))) || sample; }
   else if(url.startsWith('/api/board?')) value=state;
   else if(url==='/api/changelog') value={version:'0.25.0'};
   else if(url==='/api/pages') value=[];
@@ -41,6 +42,8 @@ window.fetch=async (url,options={})=>{
   }
   else if(url.startsWith('/api/tasks/'))value={status:'running',skill:'workspace-gardener'};
   else if(url==='/api/board/chat'){
+    if(holdChat)await new Promise(resolve=>{finishChat=resolve;});
+    if(chatStatus!==200)return {ok:false,status:chatStatus,json:async()=>({error:'Rejected invocation'})};
     const events=[{kind:'progress',label:'Thinking'}, {kind:'text',text:'Fixture result'}, {kind:'_close'}];
     return new Response(events.map(ev=>'data: '+JSON.stringify({...ev,item_id:body.item_id,run_id:'fixture-run'})+'\n\n').join(''),{status:200,headers:{'Content-Type':'text/event-stream'}});
   }
@@ -143,16 +146,47 @@ window.addEventListener('load',async()=>{
       openItem(activeId);await settle();
       const restored=q('#input');
       check(restored.value==='Preserve my task\nwith details'&&restored.previousElementSibling.textContent.includes('user .agents'),'Draft and binding survive rerender');
-      q('#send-message').click();q('#send-message').click();
-    }else{ q('#send-new-chat').click();q('#send-new-chat').click(); }
+      // Exercise dismissal on the current controller as well as restoration on the previous one.
+      restored.previousElementSibling.querySelector('button').click();
+      restored.value='/';restored.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));
+      type(restored,'/research Preserve my task\nwith details');await settle();key(restored,'ArrowDown');key(restored,'Enter');
+    }
+    const sendButton=q(mode==='existing'?'#send-message':'#send-new-chat');
+    const field=()=>mode==='existing'?q('#input'):node;
+    chatStatus=mode==='existing'?409:400;
+    sendButton.click();await settle();
+    check(field().value==='Preserve my task\nwith details'&&roostaSkillComposers.for(field()).selected()?.id==='user','Rejected invocation retains editable task and skill');
+    if(mode==='existing'){
+      check(readPreference('assistant-draft:'+activeId,'')===field().value&&pendingUploads(activeId)[0]?.id==='abcdef012345','Conflict retains saved task and uploads');
+    }
+    chatStatus=200;
+    sendButton.click();sendButton.click();
     await settle();
-    const sentInline=requests.filter(r=>r.url==='/api/board/chat').slice(beforeInline);
+    const sentInline=requests.filter(r=>r.url==='/api/board/chat').slice(beforeInline+1);
     check(sentInline.length===1&&sentInline[0].body.invocation.skill_id==='user','Only explicit Send invokes selected source once');
     check(sentInline[0].body.message==='Preserve my task\nwith details','Send preserves task');
     if(mode==='existing')check(!sessionStorage.getItem('assistant-skill:'+activeId),'Accepted send clears stored skill');
     if(mode==='existing')check(sentInline[0].body.uploads[0]==='abcdef012345'&&sentInline[0].body.context_paths[0]==='notes/plan.md','Send includes original uploads/context');
     const fresh=mode==='existing'?q('#input'):node;
-    type(fresh,'');fresh.focus();fresh.value='/';fresh.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));await settle();
+    check(!fresh.value,'Accepted send empties submitted text');
+    fresh.focus();fresh.value='/';fresh.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));await settle();
+    type(fresh,'/atlas.');await settle();type(fresh,'/atlas.v2 Second task');await settle();
+    const beforeDotted=requests.length;
+    key(fresh,'Enter');
+    check(requests.length===beforeDotted&&roostaSkillComposers.for(fresh).selected()?.id==='atlas','Enter binds dotted skill on next send without an empty input event');
+    const sentUpload={id:'abcdef012346',name:'sent.txt'}, laterUpload={id:'abcdef012347',name:'later.txt'};
+    if(mode==='existing')setPendingUploads(activeId,[sentUpload]);
+    holdChat=true;sendButton.click();
+    check(requests.at(-1).body.invocation.skill_id==='atlas'&&requests.at(-1).body.message==='Second task','Second invocation sends the dotted skill');
+    type(fresh,'Edited while sending');
+    if(mode==='existing')setPendingUploads(activeId,[sentUpload,laterUpload]);
+    finishChat();holdChat=false;await settle();
+    check(fresh.value==='Edited while sending'&&!roostaSkillComposers.for(fresh).selected(),'Acceptance preserves newer text and clears submitted binding');
+    if(mode==='existing')check(pendingUploads(activeId).map(u=>u.id).join()===laterUpload.id&&readPreference('assistant-draft:'+activeId,'')===fresh.value,'Acceptance preserves later uploads and saved edits');
+    type(fresh,'');fresh.value='/';fresh.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));
+    type(fresh,'/atlas.v2/file');await settle();
+    check(fresh.getAttribute('aria-expanded')==='false','A path slash closes the dotted skill query');
+    type(fresh,'');fresh.value='/';fresh.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));
     type(fresh,'/research Keep after removal');await settle();key(fresh,'Enter');
     fresh.previousElementSibling.querySelector('button').click();
     if(mode==='existing')check(!sessionStorage.getItem('assistant-skill:'+activeId),'Removal clears stored skill');
@@ -175,6 +209,18 @@ window.addEventListener('load',async()=>{
   }
   // The pane was rerendered during inline interaction; use its current composer below.
   type(q('#input'),'Keep this cancellation draft');
+  const back=()=>[...q('dialog').querySelectorAll('button')].find(b=>b.textContent==='Back to commands').click();
+  unavailable=true;open();await choose('chat');
+  check(q('#command-context').options.length===1,'Offline chat preview works without context');
+  unavailable=false;back();await choose('run');
+  check(q('#command-options').textContent.includes('Garden keeper'),'Run retries after offline chat preview');
+  key(q('dialog'),'Escape');
+  delayTargets=true;open();await choose('run');key(q('dialog'),'Escape');open();await choose('run');
+  targetWaiters.pop()(sample);await settle();
+  targetWaiters.pop()({...sample,workers:[{id:'old',name:'Removed worker'}]});await settle();
+  delayTargets=false;back();await choose('run');
+  check(q('#command-options').textContent.includes('Garden keeper')&&!q('#command-options').textContent.includes('Removed worker'),'Reopened dialog retains newest catalogue after reversed completion');
+  key(q('dialog'),'Escape');
   // Deterministic actions and named, disambiguated targets.
   open();await choose('run');await choose('Garden keeper');
   check(q('.command-dialog').textContent.includes('workspace-gardener'),'Preview names worker skill');
