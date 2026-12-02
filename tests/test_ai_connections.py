@@ -570,14 +570,18 @@ def test_parallel_runs_keep_credentials_and_session_directories(accounts, tmp_pa
     assert outputs[0]['dir'] != outputs[1]['dir']
 
 
-def test_timeout_reaps_child_and_clears_active_account(accounts, tmp_path):
+@pytest.mark.parametrize("prompt_size", [4, 2 * 1024 * 1024], ids=["reading-stdout", "writing-stdin"])
+def test_timeout_reaps_child_and_clears_active_account(accounts, tmp_path, prompt_size):
     create, _ = accounts
     c = create()
     run = ai_backend.prepare(c['id'],str(tmp_path))
     run.backend = 'claude'
     run.args = [sys.executable,'-c','import time; time.sleep(30)']
-    async def consume(): return [line async for line in ai_backend.stream(run,'test',idle=.1,maximum=.2)]
-    with pytest.raises(ValueError,match='stopped responding'): asyncio.run(consume())
+    async def consume():
+        async with asyncio.timeout(3):
+            return [line async for line in ai_backend.stream(run, "x" * prompt_size, idle=.1, maximum=2)]
+    with pytest.raises(ai_backend.DispatchedTurnTimeout, match='stopped responding'):
+        asyncio.run(consume())
     assert not ai_backend.ACTIVE_CONNECTIONS[c['id']]
 
 
@@ -658,13 +662,19 @@ sys.stdin.read()
     assert 'must never' not in received.read_text()
 
 
-def test_pi_missing_policy_never_receives_prompt(accounts, tmp_path):
+@pytest.mark.parametrize("script, reason", [
+    ('print("extension failed to load")', "policy did not load"),
+    ('import time; time.sleep(10)', "did not confirm its permission policy"),
+])
+def test_pi_missing_policy_never_receives_prompt(accounts, tmp_path, script, reason):
     create, _ = accounts
     c=create()
     run=ai_backend.prepare(c['id'],str(tmp_path))
-    run.args=[sys.executable,'-c','print("extension failed to load")']
-    async def consume(): return [line async for line in ai_backend.stream(run,'private prompt',maximum=2)]
-    with pytest.raises(ValueError,match='policy did not load'): asyncio.run(consume())
+    run.args = [sys.executable, "-c", script]
+    async def consume(): return [line async for line in ai_backend.stream(run,'private prompt',maximum=.5)]
+    with pytest.raises(ValueError, match=reason) as error:
+        asyncio.run(consume())
+    assert not isinstance(error.value, ai_backend.DispatchedTurnTimeout)
 
 
 def test_worker_dispatch_uses_connection_and_retains_legacy_model(accounts, tmp_path, monkeypatch):
@@ -1945,7 +1955,8 @@ def test_board_recognises_saved_account_and_pending_browser_signin(accounts, mon
     assert board.setup_item()['id'] == board.SETUP_ITEM_ID
 
 
-def test_owned_timeout_reaps_helper_spawned_by_term_handler(accounts, tmp_path):
+@pytest.mark.parametrize("exit_before_timeout", [False, True])
+def test_owned_timeout_reaps_helper_after_leader_exits(accounts, tmp_path, exit_before_timeout):
     from roosta import worker_processes
 
     run = ai_backend.prepare(accounts[0]()["id"], str(tmp_path))
@@ -1958,10 +1969,12 @@ def stop(*args):
     os._exit(0)
 signal.signal(signal.SIGTERM, stop)
 print("ready", flush=True)
+if sys.argv[2] == "True":
+    stop()
 signal.pause()
 """
     run.backend = ai_backend.CLAUDE
-    run.args = [sys.executable, "-c", leader, str(marker)]
+    run.args = [sys.executable, "-c", leader, str(marker), str(exit_before_timeout)]
 
     async def scenario():
         owner = worker_processes.WorkerProcesses()
@@ -1980,8 +1993,28 @@ signal.pause()
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("shutdown", [True, False], ids=["shutdown", "idle-timeout"])
-def test_approved_sender_with_exited_leader_and_live_helper(accounts, tmp_path, monkeypatch, shutdown):
+def test_approved_sender_prepare_failure_restores_draft(accounts, tmp_path, monkeypatch):
+    key = accounts[0]("anthropic", auth="system")["id"]
+    router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    draft = {"item_id": "item", "connection": key, "action": {
+        "kind": "message", "target": "outbox", "draft": "Hello"}}
+    router._paused["draft"] = draft
+
+    def prepare(*args, **kwargs):
+        raise TimeoutError("preparation timed out")
+
+    monkeypatch.setattr(ai_backend, "prepare", prepare)
+    result = asyncio.run(router.approve("draft", True, None))
+    assert result == {"ok": False, "sent": False, "reason": "preparation timed out"}
+    assert router._paused["draft"] == draft
+
+
+@pytest.mark.parametrize("shutdown, stderr_only, idle, maximum", [
+    (True, False, 10, 10), (False, False, .5, 10),
+    (True, True, 10, 10), (False, True, .5, 10), (False, True, 10, .65),
+])
+def test_approved_sender_with_exited_leader_and_live_helper(accounts, tmp_path, monkeypatch,
+                                                          shutdown, stderr_only, idle, maximum):
     from functools import partial
     import signal
     from roosta import worker_processes
@@ -1991,19 +2024,21 @@ def test_approved_sender_with_exited_leader_and_live_helper(accounts, tmp_path, 
     router._paused["draft"] = {"item_id": "item", "connection": key, "action": {
         "kind": "message", "target": "outbox", "draft": "Hello"}}
     marker = tmp_path / "helper"
-    # Both processes retain stdout. Only the leader exits on TERM.
+    # The receipt stands in for delivery before the sender stops responding.
     script = """
 import os, pathlib, signal, sys, time
+sys.stdin.read()
 if os.fork() == 0:
+    if sys.argv[2] == "True":
+        os.close(1)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))
 time.sleep(20)
 """
     run = ai_backend.ConnectionRun({"id": key}, ai_backend.CLAUDE,
-        [sys.executable, "-c", script, str(marker)], {}, str(tmp_path))
+        [sys.executable, "-c", script, str(marker), str(stderr_only)], {}, str(tmp_path))
     monkeypatch.setattr(ai_backend, "prepare", lambda *args, **kwargs: run)
-    if not shutdown:
-        monkeypatch.setattr(ai_backend, "stream", partial(ai_backend.stream, idle=.5))
+    monkeypatch.setattr(ai_backend, "stream", partial(ai_backend.stream, idle=idle, maximum=maximum))
     inspect = worker_processes._darwin_process if sys.platform == "darwin" else worker_processes._linux_process
 
     async def scenario():
@@ -2026,7 +2061,8 @@ time.sleep(20)
                     assert await approval == {"ok": False, "delivery": "unknown"}
                 else:
                     result = await approval
-                    assert not result["ok"] and "stopped responding" in result["reason"]
+                    assert result == {"ok": False, "delivery": "unknown"}
+                    assert "draft" not in router._paused
                     assert all(proc._transport.get_pipe_transport(fd).is_closing() for fd in (1, 2))
                 assert inspect(helper.pid) is None
         finally:

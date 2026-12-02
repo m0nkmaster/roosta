@@ -419,7 +419,7 @@ async def _stop_stderr(task):
         await asyncio.gather(task, return_exceptions=True)
 
 
-async def terminate(proc, *, stderr_task=None) -> None:
+async def terminate(proc, *, stderr_task=None, stop_owned=False) -> None:
     if proc is None:
         return
     if owner := getattr(proc, "_roosta_owner", None):
@@ -428,9 +428,11 @@ async def terminate(proc, *, stderr_task=None) -> None:
                 owner.signal_session(proc, signal.SIGTERM)
                 await asyncio.wait_for(proc.wait(), 3)
             except (OSError, asyncio.TimeoutError):
-                await _stop_stderr(stderr_task)
-                await kill_group(proc)
-                return
+                stop_owned = True
+        if stop_owned:
+            await _stop_stderr(stderr_task)
+            await kill_group(proc)
+            return
     elif proc.returncode is None:
         try:
             os.killpg(proc.pid, signal.SIGTERM)
@@ -480,11 +482,16 @@ def repair_message(output: str) -> str:
     return "AI request failed; check the connection in Settings."
 
 
+class DispatchedTurnTimeout(ValueError):
+    """The prompt was dispatched and the runtime may have acted on it."""
+
+
 async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum: float = 3600):
     """A foreground turn with stderr draining, bounded silence and process-group cleanup."""
     ACTIVE_CONNECTIONS[run.connection["id"]] += 1
     proc = None
     stderr_task = None
+    timed_out = False
     chunks, errors = [], []
     try:
         connections.get(run.connection["id"])
@@ -512,24 +519,25 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
         stderr_task = asyncio.create_task(drain())
         waiting_for_policy = run.backend == "pi"
         prompt_sent = not waiting_for_policy
+        deadline, last_output = time.monotonic() + maximum, time.monotonic()
+
+        def remaining():
+            return min(deadline, last_output + (idle if prompt_sent else 30)) - time.monotonic()
+
         if prompt_sent:
             if run.backend != CURSOR:
                 proc.stdin.write(prompt.encode())
-                await proc.stdin.drain()
+                await asyncio.wait_for(proc.stdin.drain(), remaining())
             proc.stdin.close()
-        deadline, last_output = time.monotonic() + maximum, time.monotonic()
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise ValueError(f"AI turn exceeded {maximum:g}s")
+            if remaining() <= 0:
+                raise TimeoutError
             try:
-                raw = await asyncio.wait_for(proc.stdout.readline(), min(idle if prompt_sent else 30, remaining))
+                raw = await asyncio.wait_for(proc.stdout.readline(), remaining())
             except asyncio.TimeoutError:
-                if not prompt_sent:
-                    raise ValueError("Pi did not confirm its permission policy; repair the runtime in Settings")
-                if time.monotonic() - last_output < idle / 2 and time.monotonic() < deadline:
+                if prompt_sent and time.monotonic() - last_output < idle / 2 and time.monotonic() < deadline:
                     continue
-                raise ValueError("AI runtime stopped responding; retry this connection")
+                raise
             if not raw:
                 break
             line = run.redact(raw.decode(errors="replace"))
@@ -540,7 +548,7 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                     if event.get("type") == "extension_ui_request" and event.get("method") == "notify" and event.get("message") == "roosta-policy-ready" and waiting_for_policy:
                         waiting_for_policy = False
                         proc.stdin.write(b'{"id":"roosta-state","type":"get_state"}\n')
-                        await proc.stdin.drain()
+                        await asyncio.wait_for(proc.stdin.drain(), remaining())
                     if event.get("type") == "response" and event.get("id") == "roosta-state" and not prompt_sent:
                         model = (event.get("data") or {}).get("model") or {}
                         if (model.get("provider"), model.get("id")) != (run.connection["provider"], run.model):
@@ -548,15 +556,16 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                         if "--thinking" in run.args and (event.get("data") or {}).get("thinkingLevel") != run.args[run.args.index("--thinking") + 1]:
                             raise ValueError("Pi selected a different effort; choose a supported effort in Settings")
                         proc.stdin.write((json.dumps({"id": "roosta-prompt", "type": "prompt", "message": prompt}) + "\n").encode())
-                        await proc.stdin.drain()
                         prompt_sent = True
+                        await asyncio.wait_for(proc.stdin.drain(), remaining())
                     if event.get("type") == "response" and event.get("success") is False:
                         raise ValueError(repair_message(run.redact(str(event.get("error", "Pi command failed")))))
                     if event.get("type") == "agent_settled" and prompt_sent:
                         proc.stdin.close()
             yield line
-        await asyncio.wait_for(proc.wait(), max(.1, deadline - time.monotonic()))
-        await stderr_task
+        async with asyncio.timeout(remaining()):
+            await proc.wait()
+            await stderr_task
         if not prompt_sent:
             raise ValueError("Pi permission policy did not load; no prompt was sent")
         stdout = "".join(chunks)
@@ -574,6 +583,15 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
             if is_offline_failure(stderr):
                 raise ValueError(OFFLINE_MESSAGE)
             raise ValueError(repair_message(run.redact(failure or stderr or stdout)))
+    except TimeoutError:
+        if proc is None:  # Runtime preparation or session creation failed before dispatch.
+            raise
+        timed_out = True
+        if not prompt_sent:
+            raise ValueError("Pi did not confirm its permission policy; repair the runtime in Settings") from None
+        if time.monotonic() >= deadline:
+            raise DispatchedTurnTimeout(f"AI turn exceeded {maximum:g}s") from None
+        raise DispatchedTurnTimeout("AI runtime stopped responding; retry this connection") from None
     finally:
         owner = getattr(proc, "_roosta_owner", None)
         force_kill = run.probe or (owner and asyncio.current_task().cancelling())
@@ -583,7 +601,7 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                 await _stop_stderr(stderr_task)
                 await kill_group(proc)
             else:
-                await terminate(proc, stderr_task=stderr_task)
+                await terminate(proc, stderr_task=stderr_task, stop_owned=timed_out)
                 await _stop_stderr(stderr_task)
         cleanup_task = asyncio.create_task(cleanup())
         try:

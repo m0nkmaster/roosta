@@ -1230,6 +1230,8 @@ class ChatRouter:
             raise
         except (ValueError, OSError) as exc:
             await ai_backend._join_on_cancel(owner.stop())
+            if isinstance(exc, ai_backend.DispatchedTurnTimeout):
+                return {"ok": False, "delivery": "unknown"}
             return {"ok": False, "sent": False, "reason": str(exc)}
         finally:
             owner.close()

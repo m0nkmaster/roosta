@@ -1942,23 +1942,30 @@ def test_linux_worker_cleanup_with_live_shell(tmp_path, monkeypatch, runner_pare
     assert owner._sweep()
 
 
-def test_linux_worker_cleanup_marks_orphan_adopted_by_namespace_init(tmp_path, monkeypatch):
+@pytest.mark.parametrize("preexisting, session", [(True, 20), (False, 15), (False, 20)])
+def test_linux_worker_cleanup_marks_orphan_adopted_by_namespace_init(tmp_path, monkeypatch, preexisting, session):
     from roosta import worker_processes as processes
 
     runner = processes.Process(os.getpid(), 250, 1, 10, 0)
-    init = processes.Process(20, 200, 1, 20, 0)
+    shell = processes.Process(15, 150, 1, 15, 0)
+    init = processes.Process(20, 200, shell.pid, session, 0)
     orphan = processes.Process(30, 300, init.pid, 30, 0)
-    table = [runner, init]
+    table = [runner, shell, init] if preexisting else [runner, shell]
     signals = []
     monkeypatch.setattr(processes, "sys", types.SimpleNamespace(platform="linux"))
     monkeypatch.setattr(processes, "_snapshot", lambda *_: table)
     monkeypatch.setattr(processes, "_signal", lambda p, sig: signals.append((p, sig)))
     monkeypatch.setattr(processes, "Path", lambda path: tmp_path / Path(path).relative_to("/proc"))
+    monkeypatch.setattr(processes, "_linux_process", lambda pid: next((p for p in table if p.pid == pid), None))
+    (tmp_path / "15").mkdir()
+    (tmp_path / "15/status").write_bytes(b"NSpid:\t15\n")
     (tmp_path / "20").mkdir()
     (tmp_path / "20/status").write_bytes(b"NSpid:\t20\t1\n")
     (tmp_path / "30").mkdir()
     owner = processes.WorkerProcesses()
     owner.before_spawn()
+    if not preexisting:
+        table.append(init)
     table.append(orphan)
     assert owner._sweep()
     assert not signals

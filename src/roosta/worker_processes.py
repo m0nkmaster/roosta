@@ -231,6 +231,9 @@ class WorkerProcesses:
             while p and p not in chain:
                 if (p.pid, p.birth) in self.owned or p.session in own_sessions or (darwin and p.parent in owned_births):
                     return True
+                # Namespace init can adopt a helper even if init joined after our snapshot.
+                if not darwin and chain and _linux_may_be_namespace_init(p.pid):
+                    return None
                 if (p.pid, p.birth) in other_roots or (darwin and p.parent in outside_births):
                     return False
                 if p.session in outside_sessions:
@@ -244,7 +247,7 @@ class WorkerProcesses:
                     if (p.pid, p.birth) in self.before:
                         if self.linux_ancestors is None or (p.pid, p.birth) in self.linux_ancestors:
                             return None
-                        return None if _linux_may_be_namespace_init(p.pid) else False
+                        return False
                     # A new wrapper in an old session needs a live parent chain of its own.
                     if _linux_process(p.pid) != p:
                         return None
