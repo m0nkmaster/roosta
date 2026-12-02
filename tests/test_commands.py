@@ -352,7 +352,7 @@ def test_recorded_draft_retry(catalogue, monkeypatch, fake_chat_connection, proj
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize('failure_point', ['session', 'spawn', 'pi_handshake', 'after_dispatch'])
+@pytest.mark.parametrize('failure_point', ['session', 'session_runtime', 'history_failure', 'spawn', 'pi_handshake', 'after_dispatch', 'mid_stream'])
 def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, failure_point):
     from roosta import ai_backend
     from test_chat_context import router_at
@@ -381,9 +381,13 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
         if failure_point == 'after_dispatch':
             raise ValueError('Provider stopped')
         yield '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}'
+        if failure_point == 'mid_stream':
+            raise RuntimeError('Provider stopped')
 
     async def new_session(*args):
-        if failure_point == 'session' and run_first:
+        if failure_point == 'session_runtime' and run_first:
+            raise RuntimeError('Could not launch')
+        if failure_point in ('session', 'history_failure') and run_first:
             raise ValueError('Could not launch')
         return str(uuid.uuid4())
 
@@ -397,14 +401,28 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
             async def post(**changes):
                 return await client.post('/api/board/chat', json={**body, **changes})
 
-            first = await post()
+            if failure_point == 'history_failure':
+                def disk_full(*args):
+                    raise OSError('disk full')
+                with monkeypatch.context() as patch:
+                    patch.setattr(type(appmod.chat_router._persistent_history), 'finish_invocation', disk_full)
+                    first = await post()
+            else:
+                first = await post()
             run_first = False
             restored = router_at(workspace)
             monkeypatch.setattr(appmod, 'chat_router', restored)
             replay = await post()
-            if failure_point == 'after_dispatch':
+            if failure_point == 'history_failure':
+                assert first.status_code == replay.status_code == 503
+                assert 'disk full' in first.json()['error']
+                assert 'could not be verified' in replay.json()['error'] and not dispatched
+                return
+            if failure_point in ('after_dispatch', 'mid_stream'):
                 assert first.status_code == 200 and 'Provider stopped' in first.text
-                assert replay.status_code == 204 and len(dispatched) == 1
+                assert replay.status_code == 503 and replay.json() == {'error': 'Provider stopped'}
+                assert restored.conversation_history(item)[0]['invocation_failure'] == replay.json()
+                assert len(dispatched) == 1
                 return
             assert first.status_code == replay.status_code == 503
             failure = replay.json()

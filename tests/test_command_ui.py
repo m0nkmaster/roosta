@@ -513,23 +513,31 @@ def test_fresh_tab_restores_bound_draft_without_commands(tmp_path):
 def test_bound_draft_storage_failures_and_rail():
     html = (STATIC / 'assistant.html').read_text()
     composer = html[html.index('const pendingPreferences='):html.index('function trackUsage')]
-    rail = html[html.index('function renderChats()'):html.index('function renderRail()')]
+    rail = html[html.index('function draftLabel('):html.index('function renderRail()')]
     submit = html[html.index('  const sendInput='):html.index('  sendButton.onclick=sendInput;')]
-    subprocess.run(['node', '-e', 'global.window=globalThis;\n' + composer + rail + '''
+    opening = html[html.index('function openItem(id)'):html.index('async function closeItem(id)')]
+    subprocess.run(['node', '-e', 'global.window=globalThis;\n' + composer + rail + opening + '''
 const assert=require('node:assert/strict');
 const id='chat:0123456789ab', draftKey='assistant-draft:'+id, c={draftRevision:1};
 const element=()=>({append(){},before(){},addEventListener(){},setAttribute(){},removeAttribute(){},replaceChildren(){}});
-global.document={createElement:element};
+global.document={createElement:element,getElementById:()=>input};
 global.MutationObserver=class {observe(){}};
 const input=element(), sendButton={}, posts=[], notices=[], chats=[];
 let activeId=null, query='', blocked=true, resolve;
-const values={}, storage={
+const values={}, storage=Object.assign(values,{
   getItem(key){return values[key]??null;},
   setItem(key,value){if(blocked) throw Error('Quota exceeded');values[key]=value;},
   removeItem(key){delete values[key];},
-};
+});
 Object.defineProperty(global,'localStorage',{configurable:true,get(){return storage;}});
 const isChatId=key=>key===id,newChatRow=()=>'',escAttr=s=>s,esc=s=>s;
+const docEditor={leave:()=>true},NEW_CHAT='new',NEW_HIRE='hire',isUnsentChat=key=>key===id;
+let railTab;
+const uploadState={},openedChats=new Set(),chatHistories={},isGeneralChatId=isChatId;
+const isDocId=()=>false,isWorkerId=()=>false,isHireId=()=>false;
+const syncItemUrl=()=>{},renderRail=()=>{},itemById=()=>null;
+const pendingUploads=key=>readPreference('assistant-uploads:'+key,[]);
+const contextFor=key=>readPreference('assistant-context:'+key,[]);
 const autosizeComposer=()=>{}, showClosedNotice=message=>notices.push(message);
 const send=(item,text,extra)=>{
   posts.push({item,text,extra});
@@ -571,5 +579,29 @@ writePreference('assistant-context:'+id,['notes.md']);
   assert.equal(picker.selected().id,'new-choice');
   assert.equal(readPreference(draftKey,''),'Later draft');
   assert.equal(readPreference('assistant-displaced:'+id,false),true);
+  picker.clear(picker.selected());
+  input.value='';writePreference(draftKey,null);
+  for(const [key,value,label] of [
+    ['assistant-uploads:',[{id:'0123456789ab',name:'proof.txt'}],'proof.txt'],
+    ['assistant-context:',['notes.md'],'notes.md'],
+    ['assistant-skill:',{...choice,draftToken:'original-token'},'Research']
+  ]){
+    writePreference('assistant-displaced:'+id,null);
+    writePreference('assistant-context:'+id,null);
+    writePreference(key+id,value);picker.refresh();
+    activeId=id;openItem('another-chat');
+    assert.match(renderChats(),new RegExp(label));
+    openItem(id);
+    assert.deepEqual(readPreference(key+id,null),value);
+    const reopened=roostaSkillComposers.attach(element(),id);
+    assert.deepEqual(reopened.selected(),key==='assistant-skill:'?value:undefined);
+    assert.equal(posts.length,2);
+    writePreference(key+id,null);picker.refresh();
+  }
+  Object.defineProperty(global,'localStorage',{configurable:true,get(){throw Error('Storage disabled');}});
+  input.value='Ordinary message';writePreference(draftKey,input.value);
+  const ordinary=sendInput();
+  assert.deepEqual(posts[2],{item:id,text:'Ordinary message',extra:{}});
+  assert.equal(input.value,'');resolve(true);await ordinary;
 })().catch(error=>{console.error(error);process.exitCode=1;});
 '''], check=True)

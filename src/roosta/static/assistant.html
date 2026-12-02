@@ -1290,12 +1290,18 @@ function newChatRow(){
       <div class="general-mark">${icon('sparkle')}</div>
       <div class="t">New chat</div><div class="w">Ask anything, or pick an idea</div></div>`;
 }
+function draftLabel(id){
+  const text=readPreference('assistant-draft:'+id,'');
+  const skill=readPreference('assistant-skill:'+id,null);
+  return (typeof text==='string' && text) || skill?.name || skill?.project
+    || pendingUploads(id)[0]?.name || contextFor(id)[0] || uploadState[id]?.busy[0] || '';
+}
 function renderChats(){
   // The open chat shows even before its first message reaches the server.
   const rows=isChatId(activeId)&&!isUnsentChat(activeId)&&!chats.some(r=>r.id===activeId)?[{id:activeId},...chats]:chats;
   const shown=rows.filter(r=>!query||[chatItem(r.id)?.title,r.preview,r.id].join(' ').toLowerCase().includes(query));
   const drafts=[...draftKeys()].filter(key=>key.startsWith('assistant-displaced:')&&readPreference(key,false)).map(key=>{
-    const id=key.slice('assistant-displaced:'.length), text=readPreference('assistant-draft:'+id,'');
+    const id=key.slice('assistant-displaced:'.length), text=draftLabel(id);
     if(!isChatId(id)||activeId===id||chats.some(row=>row.id===id)||typeof text!=='string'||!text||!text.toLowerCase().includes(query)) return '';
     return `<div class="rail-item general-item thread-item" data-id="${escAttr(id)}"><div class="t">${esc(text.slice(0,80))}</div><div class="w">Unsent draft</div></div>`;
   }).join('');
@@ -1412,6 +1418,9 @@ function refreshDocPane(){
 }
 function openItem(id){
   if(id!==activeId && !docEditor.leave()) return false;
+  if(id!==activeId && isUnsentChat(activeId) && draftLabel(activeId)){
+    writePreference('assistant-displaced:'+activeId,true);
+  }
   if(id===NEW_CHAT) id=mintChatId();
   if(id===NEW_HIRE) id=mintHireId();
   const persistent=isChatId(id);
@@ -1559,6 +1568,7 @@ function openItem(id){
   if(requestedAsk&&!requestedAskUsed&&id===requestedItem){
     requestedAskUsed=true;
     input.value=requestedAsk;
+    writePreference(draftKey,requestedAsk);
     autosizeComposer(input);
     input.focus();
   }
@@ -1571,8 +1581,9 @@ function openItem(id){
     const picker=window.roostaSkillComposers.for(input);
     if(value && picker.selected() && isChatId(id)) writePreference('assistant-displaced:'+id,true);
     try{
-      flushPreferences();
-      if(picker.refresh(true)){
+      const bound=Boolean(picker.selected());
+      if(bound) flushPreferences();
+      if(picker.refresh(bound)){
         input.value=readPreference(draftKey,'',true); autosizeComposer(input); return;
       }
     }catch{
@@ -1588,7 +1599,7 @@ function openItem(id){
     const clearSubmitted=()=>{
       const current=(activeId===id && document.getElementById('input')) || input;
       const controller=window.roostaSkillComposers.for(current);
-      try{ controller.refresh(true); }catch{ return; }
+      try{ controller.refresh(Boolean(binding)); }catch{ storageNotice(); return; }
       if(controller.selected()!==binding) return;
       if(c.draftRevision===revision && current.value===submitted) current.value='';
       if(c.draftRevision===revision && readPreference(draftKey,'')===submitted){
@@ -1986,13 +1997,7 @@ function submitBoundDraft(message,binding){
   return document.getElementById('send-message').onclick();
 }
 window.roostaCommandChat=({message='',invocation=null,skill=null,contextPath='',send:shouldSend=true})=>{
-  const previous=activeId, displaced=isUnsentChat(previous) && document.getElementById('input')?.value;
   if(openItem(NEW_CHAT)===false) return false;
-  if(displaced){
-    writePreference('assistant-draft:'+previous,displaced);
-    writePreference('assistant-displaced:'+previous,true);
-    renderRail();
-  }
   const id=activeId;
   if(contextPath){ writePreference('assistant-context:'+id,[contextPath]); renderContextFiles(id); }
   const input=document.getElementById('input');

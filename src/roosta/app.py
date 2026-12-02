@@ -1170,6 +1170,8 @@ async def api_board_chat(body: dict, request: Request = None):
                     if recorded.startswith(token + ":"):
                         if failure := entry.get("invocation_failure"):
                             return JSONResponse(failure, status_code=503)
+                        if entry.get("invocation_pending"):
+                            return JSONResponse({"error": "The invocation outcome could not be verified. Check the conversation before starting another turn."}, status_code=503)
                         if recorded == receipt:
                             return Response(status_code=204)
                         return JSONResponse({"error": "The original draft already ran. Select the skill again to send a new task."}, status_code=409)

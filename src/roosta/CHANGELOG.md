@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.6 - 2026-12-02
+
+- Failed skill invocations report their outcome on replay. Unverified outcomes keep the draft available.
+- Chats keeps file, document and skill drafts reachable when switching conversations. Ordinary messages can be sent while browser storage is unavailable.
+
 ## 0.26.5 - 2026-12-02
 
 - Retrying a recorded skill draft opens its result without running the skill twice. Project refresh can retry when its first message failed to save.

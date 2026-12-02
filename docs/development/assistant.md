@@ -228,7 +228,10 @@ approvals are unchanged. Skill invocations can use an existing conversation; the
 to this turn only and preserves its history, account and selected context. Project refresh still requires
 a fresh general chat. An account binding alone leaves it fresh if the first transcript write failed.
 The browser sends its durable binding token as `draft_token`. The user transcript entry stores the
-receipt atomically with the message. Replaying the same submission after completion returns 204.
+receipt atomically with the message. Replaying the same successful submission returns 204.
+A pre-dispatch failure supplies a retry token when its outcome can be saved. A post-dispatch
+stream failure replays its recorded error without a retry token. If the final outcome could
+not be saved, replay reports that uncertainty and leaves the draft in place.
 A changed submission using a recorded token returns 409 and keeps the edits for a new selection.
 Any explicit invocation during an active turn returns 409 instead of queuing,
 including concurrent double activation after catalogue IO. The inline composer binds an exact catalogue

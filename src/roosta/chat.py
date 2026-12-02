@@ -464,6 +464,8 @@ class ConversationHistoryStore:
                     item["at"] = entry["at"]
                 if entry["role"] == "user" and isinstance(entry.get("invocation_receipt"), str):
                     item["invocation_receipt"] = entry["invocation_receipt"]
+                    if entry.get("invocation_pending") is True:
+                        item["invocation_pending"] = True
                     if isinstance(entry.get("invocation_failure"), dict):
                         item["invocation_failure"] = entry["invocation_failure"]
                 history.append(item)
@@ -527,14 +529,17 @@ class ConversationHistoryStore:
             entry["attachments"] = files
         if invocation_receipt:
             entry["invocation_receipt"] = invocation_receipt
+            entry["invocation_pending"] = True
         history.append(entry)
         histories[item_id] = history
         paths.write_json(self._path, histories)
 
-    def record_invocation_failure(self, item_id: str, receipt: str, failure: dict) -> None:
+    def finish_invocation(self, item_id: str, receipt: str, failure: dict | None = None) -> None:
         histories = self._read_all(strict=True)
         entry = next(row for row in reversed(histories[item_id]) if row.get("invocation_receipt") == receipt)
-        entry["invocation_failure"] = failure
+        entry.pop("invocation_pending", None)
+        if failure is not None:
+            entry["invocation_failure"] = failure
         paths.write_json(self._path, histories)
 
     def clear(self, item_id: str) -> None:
@@ -1011,16 +1016,23 @@ class ChatRouter:
             if record.get("summary") and not record.get("summary_current"):
                 summary = "Possibly outdated or incomplete: " + summary
             receipt = item.get("invocation_receipt")
-            awaiting_dispatch = False
+            receipt_recorded = False
 
-            def start_error(exc):
-                event = {"kind": "error", "payload": {"reason": str(exc)}, "run_id": run_id}
-                if awaiting_dispatch:
-                    failure = {"error": str(exc), "retry_token": uuid.uuid4().hex}
-                    if project := item.get("invocation_project"):
-                        failure["project"] = project
-                    self._persistent_history.record_invocation_failure(item_id, receipt, failure)
-                    event["invocation_failure"] = failure
+            def turn_error(exc, *, dispatched=False):
+                reason = str(exc) or "The Assistant could not finish this reply."
+                event = {"kind": "error", "payload": {"reason": reason}, "run_id": run_id}
+                if receipt_recorded:
+                    failure = {"error": reason}
+                    if not dispatched:
+                        failure["retry_token"] = uuid.uuid4().hex
+                        if project := item.get("invocation_project"):
+                            failure["project"] = project
+                    try:
+                        self._persistent_history.finish_invocation(item_id, receipt, failure)
+                    except (ValueError, OSError) as store_error:
+                        event["payload"]["reason"] = f"{reason}. Could not save the invocation outcome: {store_error}"
+                    else:
+                        event["invocation_failure"] = failure
                 return event
 
             try:
@@ -1034,7 +1046,8 @@ class ChatRouter:
                     self._persistent_history.append(item_id, "user", message, [
                         {key: upload.get(key) for key in ("id", "name", "size", "image")}
                         for upload in uploads], receipt)
-                    awaiting_dispatch = bool(receipt)
+                    receipt_recorded = bool(receipt)
+                awaiting_dispatch = receipt_recorded
                 if item.get("invoked_skill") and not awaiting_dispatch:
                     yield {"kind": "invocation_accepted", "run_id": run_id}
                 sid = await self._ensure_session(item_id, item, record, connection_id)
@@ -1060,8 +1073,8 @@ class ChatRouter:
                 connection_run = ai_backend.prepare(
                     connection_id, self._workspace, session_id=sid,
                     model=ai_connections.selected_model(provider) or self._sessions.model(item_id) or ai_connections.default_model(provider, general=general))
-            except (ValueError, OSError) as exc:
-                yield start_error(exc)
+            except Exception as exc:
+                yield turn_error(exc)
                 return
             assembled, visible_text = "", ""
             visible, hold = VisibleReplyFilter(), ToolRoundHold()
@@ -1089,13 +1102,11 @@ class ChatRouter:
                     if text:
                         visible_text += text
                         yield {"kind": "text", "text": text, "run_id": run_id}
-            except (ValueError, OSError) as exc:
-                if awaiting_dispatch and not connection_run.prompt_dispatched:
-                    yield start_error(exc)
-                    return
-                if awaiting_dispatch:
+            except Exception as exc:
+                dispatched = not awaiting_dispatch or connection_run.prompt_dispatched
+                if awaiting_dispatch and dispatched:
                     yield {"kind": "invocation_accepted", "run_id": run_id}
-                yield {"kind": "error", "payload": {"reason": str(exc)}, "run_id": run_id}
+                yield turn_error(exc, dispatched=dispatched)
                 return
             if awaiting_dispatch:
                 yield {"kind": "invocation_accepted", "run_id": run_id}
@@ -1133,6 +1144,9 @@ class ChatRouter:
                 # on a plain answer. Persistent surfaces such as chats remain
                 # available after acting.
                 self.board.mark_handled(item_id, term["payload"].get("result", "Done"), item)
+            if receipt_recorded:
+                failure = {"error": term["payload"]["reason"]} if term["kind"] == "error" else None
+                self._persistent_history.finish_invocation(item_id, receipt, failure)
             yield term
 
     async def approve(self, run_id: str, approved: bool, edit: str | None):
