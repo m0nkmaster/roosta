@@ -1,6 +1,7 @@
 """Command targets use disposable workspaces and fake turns, never connected services."""
 import asyncio
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -86,6 +87,18 @@ def test_bad_skills_and_disappearing_selection_are_not_invoked(catalogue):
             commands.invocation(raw, workspace, core)
 
 
+@pytest.mark.parametrize("scope", ["workspace", "fork", "user"])
+def test_discovery_root_cannot_redirect_outside_its_owner(catalogue, scope):
+    workspace, home, core = catalogue
+    root = {"workspace": workspace / ".cursor/skills", "fork": workspace / skills.FORKS,
+            "user": home / ".cursor/skills"}[scope]
+    outside = home / "other"
+    skill(outside, "unlisted")
+    root.parent.mkdir(parents=True)
+    root.symlink_to(outside, target_is_directory=True)
+    assert skills.invocation_catalogue(workspace, core) == []
+
+
 def test_selected_source_reaches_actual_actor_prompt(catalogue, monkeypatch, fake_chat_connection):
     import uuid
     from test_chat_context import router_at, capture_turns, use_sessions
@@ -130,13 +143,57 @@ def test_project_refresh_scope_and_authored_bytes(catalogue):
     assert targets['projects'][0]['name'] == 'Pilot launch'
     result = commands.invocation({'project': 'projects/pilot/README.md'}, workspace, core)
     assert result['invoked_skill']['name'] == 'project-refresh'
-    assert 'projects/pilot/refresh.md' in result['voice']
+    assert f"only to {readme.parent / 'refresh.md'}." in result['voice']
     assert 'Do not edit authored notes or the README' in result['voice']
     assert result['context_documents'][0]['path'] == 'projects/pilot/README.md'
     assert readme.read_bytes() == original
     assert not (readme.parent / 'refresh.md').exists()  # preview never runs AI or writes content
     with pytest.raises(ValueError):
         commands.invocation({'project': 'projects/pilot/README.md', 'skill_id': 'x'}, workspace, core)
+
+
+@pytest.mark.parametrize("kind", ["symlink", "dangling", "hardlink", "directory", "readonly", "loop"])
+def test_project_refresh_refuses_unsafe_output(catalogue, kind):
+    workspace, home, core = catalogue
+    skill(core, "project-refresh")
+    readme = workspace / "projects/pilot/README.md"
+    readme.parent.mkdir(parents=True)
+    readme.write_text("# Pilot")
+    output = readme.with_name("refresh.md")
+    if kind == "hardlink":
+        os.link(readme, output)
+    elif kind == "directory":
+        output.mkdir()
+    elif kind == "readonly":
+        output.touch()
+        output.chmod(0o444)
+    else:
+        output.symlink_to({"symlink": readme, "dangling": home / "missing", "loop": output}[kind])
+    with pytest.raises(ValueError, match="destination"):
+        commands.invocation({"project": "projects/pilot/README.md"}, workspace, core)
+    assert readme.read_text() == "# Pilot"
+
+
+def test_project_and_requested_documents_share_limits(catalogue):
+    from roosta.workspace import MAX_CONTEXT_BYTES, MAX_CONTEXT_FILES
+    workspace, _, core = catalogue
+    skill(core, "project-refresh")
+    project = "projects/pilot/README.md"
+    readme = workspace / project
+    readme.parent.mkdir(parents=True)
+    readme.write_text("# Pilot")
+    paths = [f"note-{i}.md" for i in range(MAX_CONTEXT_FILES)]
+    for path in paths:
+        (workspace / path).write_text("Note")
+    def invoke(attachments):
+        return commands.invocation({"project": project}, workspace, core, attachments)["context_documents"]
+    with pytest.raises(ValueError, match="up to 8"):
+        invoke(paths)
+    accepted = [*paths[:-1], project]
+    assert [doc["path"] for doc in invoke(accepted)] == accepted
+    (workspace / paths[0]).write_bytes(b"x" * MAX_CONTEXT_BYTES)
+    with pytest.raises(ValueError, match="192 KB"):
+        invoke(paths[:1])
 
 
 def test_trigger_coalesces_running_and_queued_work():
@@ -198,6 +255,27 @@ def test_invocation_api_validation_duplicate_activation_and_origin(catalogue, mo
             active.remove(existing)
             response = await client.post('/api/board/chat', json={**existing_body, 'invocation': {'project': 'projects/pilot/README.md'}})
             assert response.status_code == 409  # project command still requires a fresh chat
+            skill(core, 'project-refresh')
+            readme = workspace / 'projects/pilot/README.md'
+            readme.parent.mkdir(parents=True)
+            readme.write_text('# Pilot')
+            (workspace / 'note.md').write_text('Evidence')
+            refresh = {**body, 'item_id': 'chat:4123456789ab', 'invocation': {'project': 'projects/pilot/README.md'},
+                       'context_paths': ['note.md', 'projects/pilot/README.md']}
+            output = readme.with_name('refresh.md')
+            output.symlink_to(readme)
+            count = len(calls)
+            assert (await client.post('/api/board/chat', json=refresh)).status_code == 400
+            assert len(calls) == count
+            output.unlink()
+            output.write_text('# Derived project refresh')
+            assert (await client.post('/api/board/chat', json=refresh)).status_code == 200
+            assert [doc['path'] for doc in calls[-1][1]['context_documents']] == refresh['context_paths']
+            hire = 'hire:3123456789ab'
+            response = await client.post('/api/board/chat', json={**body, 'item_id': hire})
+            assert response.status_code == 200
+            assert calls[-1][1]['voice'].startswith(appmod.hire_chat_item(hire)['voice'] + '\n\n')
+            assert 'External writes must pause for approval' in calls[-1][1]['voice']
             # No slash parsing in the endpoint: literal slash messages are ordinary chat.
             response = await client.post('/api/board/chat', json={'item_id': 'chat:1123456789ab', 'message': '/run literal text'})
             assert response.status_code == 200 and calls[-1][2] == '/run literal text'

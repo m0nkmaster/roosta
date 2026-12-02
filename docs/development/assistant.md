@@ -220,7 +220,7 @@ prefills a draft. The desktop uses this same page/adapter; it has no second disp
 `POST /api/board/chat` optionally accepts `invocation: {skill_id}` or `{project: <README path>}`.
 Only this explicit path requires local/same-origin checks and a non-empty task (up to 16000
 characters). `commands.invocation` looks up the chosen skill again through the canonical catalogue,
-adds an exact-file `voice` and bounded initial project context. ChatRouter lists that explicit skill
+appends exact-file instructions to the conversation voice. The project README and selected documents share one context budget. Refresh validates the derived destination before dispatch. ChatRouter lists that explicit skill
 route in the invocation prompt so a lower-precedence custom choice is not rediscovered by name;
 ordinary turns retain normal discovery. Dispatch, connection identity, progress, history and
 approvals are unchanged. Skill invocations can use an existing conversation; the explicit route applies

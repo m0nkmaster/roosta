@@ -1392,8 +1392,11 @@ function openItem(id){
   const sendInput=()=>{
     const value=input.value.trim(), picker=window.roostaSkillComposers?.for(input), skill=picker?.selected();
     if(skill&&!value) return; // An explicit invocation always needs a task.
-    if(!uploadingState(id).busy.length&&(value||pendingUploads(id).length)&&send(id,value,skill?{invocation:{skill_id:skill.id}}:{})){
-      picker?.clear(); input.value=''; localStorage.removeItem(draftKey); autosizeComposer(input);
+    if(!uploadingState(id).busy.length&&(value||pendingUploads(id).length)&&send(id,value,skill?{invocation:{skill_id:skill.id}}:{},()=>{
+      const current=activeId===id&&window.roostaSkillComposers?.for(document.getElementById('input'));
+      (current||picker)?.clear(skill);
+    })){
+      input.value=''; localStorage.removeItem(draftKey); autosizeComposer(input);
     }
   };
   document.getElementById('send-message').onclick=sendInput;
@@ -1408,10 +1411,10 @@ function openItem(id){
   input.addEventListener('keydown',e=>{
     if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendInput();}});
 }
-function askNewChat(text,extra={}){
+function askNewChat(text,extra={},onAccepted){
   const message=String(text||'').trim(); if(!message) return false;
   trackUsage('chat_started',{});
-  if(openItem(NEW_CHAT)!==false) return send(activeId,message,extra);
+  if(openItem(NEW_CHAT)!==false) return send(activeId,message,extra,onAccepted);
   return false;
 }
 async function closeItem(id){
@@ -1472,7 +1475,7 @@ function dropItem(id){
 }
 // A turn targets a specific item id, so it streams into THAT item's log even if
 // The user has switched to another topic. Per-item busy allows parallel turns.
-function send(id,message,extra={}){
+function send(id,message,extra={},onAccepted){
   const c=convo(id);
   // Ordinary messages may queue; an explicit skill must never be double-dispatched.
   if(extra.invocation&&(c.busy||activeChats.has(id))) return false;
@@ -1517,6 +1520,7 @@ function send(id,message,extra={}){
   if(!queued) startReply();
   fetch('/api/board/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:payload})
     .then(async res=>{
+      if(res.ok) onAccepted?.();
       if(res.status===202){
         const out=await res.json();
         c.queuedCount=Math.max(c.queuedCount,out.position||1);
@@ -1722,7 +1726,7 @@ window.addEventListener('roosta-commands-ready',attachSkillComposers);
 attachSkillComposers();
 function sendNewChat(){
   const picker=window.roostaSkillComposers?.for(askBox), skill=picker?.selected();
-  if(askNewChat(askBox.value,skill?{invocation:{skill_id:skill.id}}:{})){ askBox.value=''; picker?.clear(); }
+  if(askNewChat(askBox.value,skill?{invocation:{skill_id:skill.id}}:{},()=>picker?.clear(skill))) askBox.value='';
 }
 document.getElementById('send-new-chat').onclick=sendNewChat;
 askBox.addEventListener('keydown',e=>{
@@ -1760,7 +1764,7 @@ window.roostaCommandChat=({message='',invocation=null,contextPath='',send:should
 };
 load().then(()=>{
   const key=new URLSearchParams(location.search).get('command');
-  if(!key||!/^roosta-command-[a-f0-9-]{36}$/.test(key)) return;
+  if(!key||!/^roosta-command-[a-f0-9]{32}$/.test(key)) return;
   const value=sessionStorage.getItem(key);
   sessionStorage.removeItem(key); // consume before dispatch; reload must never invoke twice
   const url=new URL(location.href); url.searchParams.delete('command'); history.replaceState(null,'',url);

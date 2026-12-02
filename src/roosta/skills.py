@@ -395,15 +395,21 @@ def invocation_catalogue(workspace: Path, core: Path) -> list[dict]:
     import hashlib
     from roosta.workspace import read_document, metadata
 
-    roots = [("installed", core), ("workspace fork", workspace / FORKS)]
-    roots += [(f"{scope} {agent}", base / agent / "skills")
-              for scope, base in (("workspace", workspace), ("user", Path.home()))
-              for agent in (".agents", ".claude", ".cursor")]
+    home = Path.home().resolve()
+    agents = (".agents", ".claude", ".cursor")
+    user_roots = tuple(home / agent / "skills" for agent in agents)
+    roots = [("installed", core, (core.resolve(),)), ("workspace fork", workspace / FORKS, (workspace.resolve(),))]
+    roots += [(f"{scope} {agent}", base / agent / "skills", allowed)
+              for scope, base, allowed in (("workspace", workspace, (workspace.resolve(),)), ("user", home, user_roots))
+              for agent in agents]
     result, seen = [], set()
-    for source, root in roots:
+    for source, root, allowed in roots:
         try:
+            resolved_root = root.resolve()
+            if not any(resolved_root.is_relative_to(owner) for owner in allowed):
+                continue
             entries = sorted(root.iterdir(), key=lambda p: p.name.lower())
-        except OSError:
+        except (OSError, RuntimeError):
             continue
         for entry in entries:
             name = entry.name

@@ -115,7 +115,7 @@ A typed initial `/` in either Assistant composer instead opens an inline skill l
 canonical catalogue. The slash/query stays in the textarea with focus; name, description, source and
 exact path distinguish independent copies. Arrows navigate; Enter/Tab bind a choice without sending
 and remove only the query prefix, preserving task text, uploads and context. A visible removable binding
-survives conversation re-renders. Only normal Send (or the normal Enter send shortcut after selection)
+survives conversation re-renders and a round trip through Workspace in the same tab. Removing the binding or an accepted send clears it. Only normal Send (or the normal Enter send shortcut after selection)
 invokes it once for that turn. Escape keeps the draft literal until cleared; paths/embedded slashes do
 not activate suggestions. Request generations discard stale catalogue replies, including after dismissal
 or a composer is replaced. Bindings never fall back to another source or create a schedule.

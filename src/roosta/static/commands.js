@@ -99,7 +99,7 @@
   }
   function showCommands(filter = '') {
     generation++; clearTimeout(pollTimer); stage = 'commands'; chosen = null; busy = false; activated = false;
-    back.hidden = true;
+    back.hidden = true; back.disabled = false;
     setRows(COMMANDS.map(([id, name, description]) => ({name, description, select: () => chooseCommand(id)})), filter);
   }
   function open(filter = '', from = document.activeElement) {
@@ -141,10 +141,13 @@
       if (busy || activated) return;
       const text = input?.value.trim() || '';
       if (task && chosen !== 'chat' && !text) { status.textContent = 'Provide a task or context before invoking.'; input.focus(); return; }
+      const token = generation;
       busy = true; run.disabled = true; back.disabled = true; status.textContent = 'Starting…';
-      try { await action(text, contextSelect?.value); }
-      catch (error) { status.textContent = error.message; }
-      finally { busy = false; back.disabled = false; if (!activated) run.disabled = false; }
+      try { await action(text, contextSelect?.value, token); }
+      catch (error) { if (token === generation) status.textContent = error.message; }
+      finally {
+        if (token === generation) { busy = false; back.disabled = false; if (!activated) run.disabled = false; }
+      }
     };
     detail.append(run); (input || run).focus();
   }
@@ -155,7 +158,7 @@
       if (window.roostaCommandChat(payload) === false) throw Error('Keep or discard your document edit first. Your command has not run.');
       activated = true; dismiss(); return;
     }
-    const key = 'roosta-command-' + crypto.randomUUID();
+    const key = 'roosta-command-' + [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
     sessionStorage.setItem(key, JSON.stringify(payload));
     go('/assistant?' + new URLSearchParams({command: key}));
   }
@@ -174,11 +177,12 @@
     const state = worker.queued && worker.status !== 'running' ? 'queued' : worker.status || 'idle';
     confirmView(board ? 'Refresh board' : 'Run ' + (worker.name || id),
       `Worker: ${worker.name || id} · Skill: ${worker.skill || 'assistant'} · ${state}. ` +
-      'Uses its existing Run now permissions and queue. Repeated activation will not start duplicate work.', async () => {
+      'Uses its existing Run now permissions and queue. Repeated activation will not start duplicate work.', async (_text, _path, token) => {
         const out = await json(board ? '/api/board/refresh' : '/api/tasks/' + encodeURIComponent(id) + '/run', {method: 'POST'});
+        if (token !== generation) return;
         activated = true; status.textContent = out.status || 'queued';
         const link = el('a', 'View worker and latest result', 'btn btn-sm mt-2'); link.href = '/runner?task=' + encodeURIComponent(id); detail.append(link);
-        monitor(id, generation);
+        monitor(id, token);
       });
   }
   async function chooseCommand(id) {
@@ -243,14 +247,26 @@
   // Inline skill picking is separate from the global command dialog. Bindings are per draft,
   // not inferred from message text; a dismissed slash is always ordinary text.
   const bindings = new Map(), controllers = new WeakMap();
+  let pickerId = 0;
   function attachSkillComposer(input, draft) {
     if (controllers.has(input)) return controllers.get(input);
+    const storageKey = 'assistant-skill:' + draft;
+    if (!bindings.has(draft)) {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(storageKey));
+        if (saved && ['id', 'name', 'source', 'path'].every(key => typeof saved[key] === 'string')) bindings.set(draft, saved);
+      } catch {}
+    }
+    function clearBinding() {
+      bindings.delete(draft);
+      try { sessionStorage.removeItem(storageKey); } catch {}
+    }
     const panel = el('div', '', 'skill-composer'); panel.hidden = true;
     const visibility = new MutationObserver(() => { if (input.hidden) close(); syncPanel(); });
     visibility.observe(input, {attributes: true, attributeFilter: ['hidden']});
     const bound = el('div', '', 'mb-2');
     const options = el('div', '', 'list-group skill-options');
-    options.id = 'skill-options-' + crypto.randomUUID(); options.setAttribute('role', 'listbox');
+    options.id = 'skill-options-' + ++pickerId; options.setAttribute('role', 'listbox');
     options.setAttribute('aria-label', 'Skill suggestions');
     const notice = el('div', '', 'text-secondary small'); notice.setAttribute('role', 'status');
     panel.append(bound, options, notice);
@@ -269,7 +285,7 @@
       if (!selected) return;
       bound.append(el('span', `Skill: ${selected.name} — ${selected.source} · ${selected.path} `));
       const remove = el('button', 'Remove skill', 'btn btn-sm btn-ghost-secondary'); remove.type = 'button';
-      remove.onclick = () => { bindings.delete(draft); showBound(); input.focus(); }; bound.append(remove);
+      remove.onclick = () => { clearBinding(); showBound(); input.focus(); }; bound.append(remove);
     }
     function highlight() {
       [...options.children].forEach((node, i) => {
@@ -282,6 +298,9 @@
     function select(choice) {
       const match = query(); if (!active || !match) return;
       bindings.set(draft, choice);
+      if (draft !== 'new-chat-box') {
+        try { sessionStorage.setItem(storageKey, JSON.stringify(choice)); } catch {}
+      }
       // Remove only the slash/query and its separating space, never the task or context.
       input.value = input.value.slice(match[0].length).replace(/^[ \t]+/, '');
       close(); dismissed = true; showBound(); input.dispatchEvent(new Event('input', {bubbles: true})); input.focus();
@@ -329,7 +348,9 @@
         else { cursor = (cursor + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % (choices.length || 1); highlight(); }
       }
     }, true);
-    const controller = {selected: () => bindings.get(draft), clear: () => { bindings.delete(draft); close(); showBound(); }};
+    const controller = {selected: () => bindings.get(draft), clear: choice => {
+      if (choice && choice === bindings.get(draft)) { clearBinding(); close(); showBound(); }
+    }};
     controllers.set(input, controller); close(); showBound(); return controller;
   }
   window.roostaSkillComposers = {attach: attachSkillComposer, for: input => controllers.get(input)};

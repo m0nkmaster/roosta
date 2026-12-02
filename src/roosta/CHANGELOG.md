@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.1 - 2026-12-02
+
+- Assistant keeps the selected skill when attaching Workspace files and preserves worker and hiring instructions for that turn. Ordinary Send works over plain HTTP.
+- Commands check skill discovery roots and project refresh destinations, count the README within attachment limits, and keep late worker responses out of reopened dialogs.
+
 ## 0.26.0 - 2026-12-01
 
 - Chat composers now suggest skills inline after a leading `/`, with descriptions and exact source labels. Choose with arrows and Enter/Tab without sending, keep your task, files and context, and remove the skill binding at any time. Normal Send runs the selected skill for one turn, including in an existing chat, with the same approval boundaries.

@@ -17,10 +17,11 @@ def fixture_page(tmp_path, handoff=False):
         'documents': [{'name': 'Pilot', 'path': 'projects/pilot/README.md', 'kind': 'Document'}, {'name': 'Plan', 'path': 'notes/plan.md', 'kind': 'Document'}],
     }
     setup = r"""
-localStorage.clear(); sessionStorage.clear();
+Object.defineProperty(crypto, 'randomUUID', {value: undefined}); // plain HTTP LAN
+if(window === top){ localStorage.clear(); sessionStorage.clear(); }
 window.setInterval=()=>0;
 const requests=[];
-let unavailable=false, delayTargets=false;
+let unavailable=false, delayTargets=false, workerStart;
 const targetWaiters=[];
 const state={document:{items:[],later:[],closed:[]},agent_up:true,chats:[],chat_histories:{},health:{ok:true},active_chat_ids:[]};
 window.fetch=async (url,options={})=>{
@@ -34,7 +35,10 @@ window.fetch=async (url,options={})=>{
   else if(url==='/api/chat-ideas') value={ideas:[]};
   else if(url==='/api/board/count') value={items:0};
   else if(url.startsWith('/api/workspace/document?'))value={path:'notes/plan.md',content:'# Plan'};
-  else if(url.endsWith('/run')||url==='/api/board/refresh')value={triggered:true,status:'queued'};
+  else if(url.endsWith('/run')||url==='/api/board/refresh'){
+    if(workerStart) await new Promise(workerStart);
+    value={triggered:true,status:'queued'};
+  }
   else if(url.startsWith('/api/tasks/'))value={status:'running',skill:'workspace-gardener'};
   else if(url==='/api/board/chat'){
     const events=[{kind:'progress',label:'Thinking'}, {kind:'text',text:'Fixture result'}, {kind:'_close'}];
@@ -55,6 +59,7 @@ const choose=async name=>{
 const clickPrimary=()=>q('.command-dialog .btn-primary').click();
 function open(){q('[data-command-button]').click();}
 window.addEventListener('load',async()=>{
+ if(window !== top) return;
  let error=null;
  try{
   await settle();
@@ -124,6 +129,16 @@ window.addEventListener('load',async()=>{
     check(document.activeElement===node&&node.getAttribute('aria-expanded')==='false','Selection retains composer focus');
     if(mode==='existing'){
       check(contextFor(activeId)[0]==='notes/plan.md'&&pendingUploads(activeId)[0].id==='abcdef012345','Binding preserves attachments and context');
+      const trip=new URL(q('#attach-files').href);
+      check(trip.searchParams.get('item')===activeId,'Workspace receives the bound conversation');
+      trip.searchParams.set('from','workspace');trip.searchParams.set('file','notes/plan.md');
+      const frame=document.createElement('iframe');
+      frame.src=location.pathname+'?'+trip.searchParams;
+      const loaded=new Promise(resolve=>frame.onload=resolve);document.body.append(frame);await loaded;await settle();
+      const returned=frame.contentDocument.querySelector('#input');
+      const binding=frame.contentWindow.roostaSkillComposers.for(returned).selected();
+      check(binding.id==='user'&&binding.path===sample.skills[1].path&&returned.value===node.value&&frame.contentWindow.contextFor(activeId)[0]==='notes/plan.md','Workspace return restores the exact source and task in a fresh page');
+      frame.remove();
       // Re-rendering a conversation preserves its task and explicit source choice.
       openItem(activeId);await settle();
       const restored=q('#input');
@@ -134,11 +149,13 @@ window.addEventListener('load',async()=>{
     const sentInline=requests.filter(r=>r.url==='/api/board/chat').slice(beforeInline);
     check(sentInline.length===1&&sentInline[0].body.invocation.skill_id==='user','Only explicit Send invokes selected source once');
     check(sentInline[0].body.message==='Preserve my task\nwith details','Send preserves task');
+    if(mode==='existing')check(!sessionStorage.getItem('assistant-skill:'+activeId),'Accepted send clears stored skill');
     if(mode==='existing')check(sentInline[0].body.uploads[0]==='abcdef012345'&&sentInline[0].body.context_paths[0]==='notes/plan.md','Send includes original uploads/context');
     const fresh=mode==='existing'?q('#input'):node;
     type(fresh,'');fresh.focus();fresh.value='/';fresh.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));await settle();
     type(fresh,'/research Keep after removal');await settle();key(fresh,'Enter');
     fresh.previousElementSibling.querySelector('button').click();
+    if(mode==='existing')check(!sessionStorage.getItem('assistant-skill:'+activeId),'Removal clears stored skill');
     check(fresh.value==='Keep after removal'&&document.activeElement===fresh,'Remove skill preserves draft and restores focus');
     type(fresh,'');fresh.value='/';delayTargets=true;
     fresh.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));
@@ -171,6 +188,17 @@ window.addEventListener('load',async()=>{
   clickPrimary();await settle();
   check(requests.filter(r=>r.url==='/api/board/refresh').length===1,'Existing board refresh action');
   key(q('.command-dialog'),'Escape');
+  for(const fails of [false,true]){
+    let finish;
+    workerStart=(resolve,reject)=>{finish=fails?()=>reject(Error('Late start failed')):resolve;};
+    open();await choose('run');await choose('Garden keeper');clickPrimary();
+    key(q('dialog'),'Escape');open();await choose('refresh board');
+    let complete;workerStart=resolve=>{complete=resolve;};clickPrimary();
+    finish();await settle();
+    check(q('dialog').querySelector('[role=status]').textContent==='Starting…'&&!q('dialog').querySelector('a'),'Stale worker completion cannot change the reopened dialog');
+    check([...q('dialog').querySelectorAll('button')].find(b=>b.textContent==='Back to commands').disabled,'Stale cleanup cannot unlock pending confirmation');
+    complete();await settle();workerStart=null;key(q('dialog'),'Escape');
+  }
   // Skill source and context are visible before invoking an unscheduled choice.
   open();await choose('skill');
   check(q('#command-options').textContent.includes('workspace .agents')&&q('#command-options').textContent.includes('user .agents'),'Skill sources disambiguated');
@@ -208,7 +236,7 @@ window.addEventListener('load',async()=>{
 """
     if handoff:
         setup += """
-const handoffKey='roosta-command-11111111-1111-1111-1111-111111111111';
+const handoffKey='roosta-command-11111111111111111111111111111111';
 sessionStorage.setItem(handoffKey,JSON.stringify({message:'One-off task',invocation:{skill_id:'user'},send:true}));
 history.replaceState(null,'','?command='+handoffKey);
 """

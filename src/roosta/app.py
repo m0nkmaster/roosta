@@ -1135,7 +1135,7 @@ async def api_board_chat(body: dict, request: Request = None):
         if item is None:
             return JSONResponse({"error": "item not found"}, status_code=404)
 
-    if "context_paths" in body:
+    if "context_paths" in body and "invocation" not in body:
         try:
             documents = await asyncio.to_thread(context_documents, paths.WORKSPACE, body["context_paths"])
         except (OSError, UnicodeError, ValueError) as exc:
@@ -1168,14 +1168,17 @@ async def api_board_chat(body: dict, request: Request = None):
         if not isinstance(message, str) or not message.strip() or len(message) > 16000:
             return JSONResponse({"error": "Provide a task or context (up to 16000 characters)."}, status_code=400)
         try:
-            selected = await asyncio.to_thread(commands.invocation, body["invocation"], paths.WORKSPACE, paths.CORE_SKILLS_DIR)
+            selected = await asyncio.to_thread(commands.invocation, body["invocation"], paths.WORKSPACE,
+                                              paths.CORE_SKILLS_DIR, body.get("context_paths", []))
         except (ValueError, OSError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         # Re-check after catalogue IO: simultaneous activations must not queue a second invocation.
         if (item_id in chat_router.active_items() or (fresh_only and (
                 chat_router.sessions.has_item(item_id) or chat_router.conversation_history(item_id)))):
             return JSONResponse({"error": "This invocation already started. Open its chat to see progress."}, status_code=409)
-        item = {**item, **selected, "context_documents": item.get("context_documents", []) + selected["context_documents"]}
+        if item.get("voice"):
+            selected["voice"] = item["voice"] + "\n\n" + selected["voice"]
+        item = {**item, **selected}
     handle = chat_router.start_turn(item["id"], item, str(body.get("message", "")))
     if handle.queued:
         return JSONResponse({"queued": True, "position": handle.position}, status_code=202)
