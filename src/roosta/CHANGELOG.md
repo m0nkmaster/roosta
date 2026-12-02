@@ -4,6 +4,8 @@ Record each release newest first. Bump minor for features and visible behaviour,
 
 ## 0.26.12 - 2026-12-02
 
+- Assistant preserves a newer draft saved in another tab and shows the unsaved local edit. A restored task waits for its saved skill to be recovered or explicitly removed.
+- Retrying a completed skill invocation in a removed worker’s 1:1 recovers the recorded outcome.
 - A delayed command tab preserves edits to a rejected draft. After a lost response, Send can retry the identical submission even if the board still shows it running.
 - Clearing a draft frees browser storage before pending writes retry. The Open command keeps its search and selected page when workspace destinations arrive.
 

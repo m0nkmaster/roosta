@@ -12,7 +12,7 @@ from httpx import ASGITransport, AsyncClient
 from roosta import app as appmod, commands, skills
 from roosta.chat import TurnHandle
 from roosta.scheduler import TaskRunner
-from roosta.task_config import TaskState
+from roosta.task_config import TaskConfig, TaskState
 
 
 def skill(root, name, description='A useful job'):
@@ -351,6 +351,41 @@ def test_recorded_draft_retry(catalogue, monkeypatch, fake_chat_connection, proj
                 # A real provider session still marks the conversation as used.
                 assert restored.sessions.get(item)
                 assert (await post()).status_code == 409
+    asyncio.run(scenario())
+
+
+def test_worker_receipt_survives_removal(catalogue, monkeypatch, fake_chat_connection):
+    from test_chat_context import capture_turns, router_at
+    workspace, _, core = catalogue
+    skill(core, 'research')
+    tasks = {'scout': TaskConfig(id='scout', skill='research', dir=str(workspace))}
+    monkeypatch.setattr(appmod, 'load_tasks_map', lambda: tasks)
+    monkeypatch.setattr(appmod.runner, 'remove', tasks.pop)
+    monkeypatch.setattr(appmod, 'chat_router', router_at(workspace))
+    monkeypatch.setattr(appmod, 'setup_item', lambda board: None)
+    monkeypatch.setattr(appmod, 'UPLOADS_DIR', workspace / 'uploads')
+    calls = capture_turns(monkeypatch)
+    item = 'worker:scout'
+    body = {'item_id': item, 'invocation': {'skill_id': skills.invocation_catalogue(workspace, core)[0]['id']},
+            'message': 'Review the note', 'draft_token': 'original'}
+
+    async def scenario():
+        async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url='http://localhost') as client:
+            url = '/api/board/chat'
+            assert (await client.post(url, json=body)).status_code == 200
+            assert (await client.delete('/api/tasks/scout')).status_code == 200
+            router = router_at(workspace)
+            monkeypatch.setattr(appmod, 'chat_router', router)
+            assert item not in router.conversation_histories()
+            assert body['message'] not in (workspace / 'history.json').read_text()
+            assert (await client.post(url, json=body, headers={'Origin': 'https://other.invalid'})).status_code == 403
+            assert (await client.post(url, json=body)).status_code == 204
+            for change in ({'message': 'changed'}, {'invocation': {}}, {'uploads': []}, {'context_paths': []}):
+                assert (await client.post(url, json={**body, **change})).status_code == 409
+            assert (await client.post(url, json={**body, 'draft_token': 'new'})).status_code == 404
+            assert (await client.post(url, json={**body, 'draft_token': 'invalid!'})).status_code == 400
+            assert len(calls) == 1
+
     asyncio.run(scenario())
 
 

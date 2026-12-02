@@ -440,11 +440,15 @@ class ConversationHistoryStore:
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
 
-    def _normalise_history(self, data) -> list[dict[str, str]]:
+    def _normalise_history(self, data, include_receipts=False) -> list[dict[str, str]]:
         if not isinstance(data, list):
             return []
         history = []
         for entry in data:
+            if (include_receipts and isinstance(entry, dict) and "role" not in entry
+                    and isinstance(entry.get("invocation_receipt"), str)):
+                history.append(entry)
+                continue
             if (
                 not isinstance(entry, dict)
                 or entry.get("role") not in self._ROLES
@@ -493,7 +497,7 @@ class ConversationHistoryStore:
                 })
         return files
 
-    def _read_all(self, *, strict=False) -> dict[str, list[dict[str, str]]]:
+    def _read_all(self, *, strict=False, include_receipts=False) -> dict[str, list[dict[str, str]]]:
         try:
             data = json.loads(self._path.read_text())
         except FileNotFoundError:
@@ -508,12 +512,12 @@ class ConversationHistoryStore:
             return {
                 str(item_id): history
                 for item_id, raw_history in data.items()
-                if (history := self._normalise_history(raw_history))
+                if (history := self._normalise_history(raw_history, include_receipts))
             }
         return {}
 
-    def read(self, item_id: str, *, strict=False) -> list[dict[str, str]]:
-        return self._read_all(strict=strict).get(item_id, [])
+    def read(self, item_id: str, *, strict=False, include_receipts=False) -> list[dict[str, str]]:
+        return self._read_all(strict=strict, include_receipts=include_receipts).get(item_id, [])
 
     def read_all(self) -> dict[str, list[dict[str, str]]]:
         return self._read_all()
@@ -524,7 +528,7 @@ class ConversationHistoryStore:
         files = self._normalise_attachments(attachments) if role == "user" else []
         if not item_id or role not in self._ROLES or not (clean or files):
             return
-        histories = self._read_all(strict=True)
+        histories = self._read_all(strict=True, include_receipts=True)
         history = histories.get(item_id, [])
         entry = {"role": role, "text": clean, "at": datetime.now(timezone.utc).isoformat()}
         if files:
@@ -539,16 +543,21 @@ class ConversationHistoryStore:
         paths.write_json(self._path, histories)
 
     def finish_invocation(self, item_id: str, receipt: str, failure: dict | None = None) -> None:
-        histories = self._read_all(strict=True)
+        histories = self._read_all(strict=True, include_receipts=True)
         entry = next(row for row in reversed(histories[item_id]) if row.get("invocation_receipt") == receipt)
         entry.pop("invocation_pending", None)
         if failure is not None:
             entry["invocation_failure"] = failure
         paths.write_json(self._path, histories)
 
-    def clear(self, item_id: str) -> None:
-        histories = self._read_all(strict=True)
-        histories.pop(item_id, None)
+    def clear(self, item_id: str, *, keep_receipts=False) -> None:
+        histories = self._read_all(strict=True, include_receipts=True)
+        removed = histories.pop(item_id, [])
+        if keep_receipts:
+            receipts = [{key: row[key] for key in ("invocation_receipt", "invocation_pending", "invocation_failure")
+                         if key in row} for row in removed if "invocation_receipt" in row]
+            if receipts:
+                histories[item_id] = receipts
         paths.write_json(self._path, histories)
 
 
@@ -822,10 +831,11 @@ class ChatRouter:
         if self._topics:
             self._topics.delete(item_id)
         if self._persistent_history:
-            self._persistent_history.clear(item_id)
+            self._persistent_history.clear(item_id, keep_receipts=True)
 
-    def conversation_history(self, item_id: str, *, strict=False) -> list[dict[str, str]]:
-        return self._persistent_history.read(item_id, strict=strict) if self._persistent_history else []
+    def conversation_history(self, item_id: str, *, strict=False, include_receipts=False) -> list[dict[str, str]]:
+        return (self._persistent_history.read(item_id, strict=strict, include_receipts=include_receipts)
+                if self._persistent_history else [])
 
     def document_invocation_history(self, item_id: str, submitted_id: str) -> list[dict]:
         if not self._persistent_history:

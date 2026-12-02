@@ -1123,12 +1123,8 @@ async def api_board_chat(body: dict, request: Request = None):
         if item is None and not submitted_document:
             return JSONResponse({"error": "document not found"}, status_code=404)
     elif item_id.startswith(WORKER_CHAT_PREFIX):
-        # A 1:1 with a worker, opened from its Office dossier or its Workers row.
-        item = worker_chat_item(item_id, load_tasks_map(),
-                                runner.get_state(item_id[len(WORKER_CHAT_PREFIX):]),
-                                activity.recent(ActivityLog.MAX))
-        if item is None:
-            return JSONResponse({"error": "worker not found"}, status_code=404)
+        # Resolve the current worker after checking the stable ID for a replay.
+        item = {"id": item_id}
     elif item_id.startswith(HIRE_CHAT_PREFIX):
         # New worker on the Workers page: design a skill and put it on the schedule.
         item = hire_chat_item(item_id)
@@ -1142,12 +1138,6 @@ async def api_board_chat(body: dict, request: Request = None):
         if item is None:
             return JSONResponse({"error": "item not found"}, status_code=404)
 
-    if "context_paths" in body and "invocation" not in body:
-        try:
-            documents = await asyncio.to_thread(context_documents, paths.WORKSPACE, body["context_paths"])
-        except (OSError, UnicodeError, ValueError) as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
-        item = {**item, "context_documents": documents}
     if "invocation" in body:
         local_ai_settings(request)
         item_id = submitted_document or item["id"]
@@ -1171,7 +1161,7 @@ async def api_board_chat(body: dict, request: Request = None):
             if token:
                 try:
                     history = (chat_router.document_invocation_history(item_id, submitted_document) if submitted_document
-                               else chat_router.conversation_history(item_id, strict=True))
+                               else chat_router.conversation_history(item_id, strict=True, include_receipts=True))
                 except (ValueError, OSError):
                     return JSONResponse({"error": "Could not read the conversation. Retry when history is available."}, status_code=503)
                 for entry in history:
@@ -1202,6 +1192,19 @@ async def api_board_chat(body: dict, request: Request = None):
                 item_id = item["id"]
                 if response := invocation_guard():
                     return response
+    if item_id.startswith(WORKER_CHAT_PREFIX):
+        # A 1:1 with a worker, opened from its Office dossier or its Workers row.
+        item = worker_chat_item(item_id, load_tasks_map(),
+                                runner.get_state(item_id[len(WORKER_CHAT_PREFIX):]),
+                                activity.recent(ActivityLog.MAX))
+        if item is None:
+            return JSONResponse({"error": "worker not found"}, status_code=404)
+    if "context_paths" in body and "invocation" not in body:
+        try:
+            documents = await asyncio.to_thread(context_documents, paths.WORKSPACE, body["context_paths"])
+        except (OSError, UnicodeError, ValueError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        item = {**item, "context_documents": documents}
     if "uploads" in body:
         try:
             files = await asyncio.to_thread(attachments.describe, UPLOADS_DIR, str(body["item_id"]), body["uploads"])

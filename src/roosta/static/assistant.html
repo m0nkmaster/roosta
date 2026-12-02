@@ -414,24 +414,42 @@ const icon=n=>`<svg class="icon" aria-hidden="true"><use href="/static/ui-icons.
 const ORDER_KEY='assistant-order-v1', PINS_KEY='assistant-pins-v1';
 const pendingPreferences=new Map();
 function readPreference(key,fallback,strict=false){
-  if(pendingPreferences.has(key)) return pendingPreferences.get(key)??fallback;
+  if(pendingPreferences.has(key)) return pendingPreferences.get(key).value??fallback;
   try{ return JSON.parse(localStorage.getItem(key))??fallback; }
   catch(error){ if(strict) throw error; return fallback; }
 }
 function flushPreferences(){
-  for(const [key,value] of pendingPreferences){
-    if(value!==null) continue;
-    localStorage.removeItem(key);
+  // Check all parts before applying any: a stale binding must not accompany a peer's task.
+  const conflicts=new Set(), draftOf=key=>key.includes(':')?key.slice(key.indexOf(':')+1):key;
+  for(const [key,{original,value}] of pendingPreferences){
+    const current=localStorage.getItem(key), next=value===null?null:JSON.stringify(value);
+    if(current!==next && current!==(original??null)) conflicts.add(draftOf(key));
+  }
+  for(const [key,{value}] of pendingPreferences){
+    if(!conflicts.has(draftOf(key))) continue;
+    showClosedNotice(value===null?'A newer saved value was kept.':typeof value==='string'?value:JSON.stringify(value),
+      {heading:'Another tab changed '+draftOf(key)+' · unsaved local edit',error:true,persistent:true});
     pendingPreferences.delete(key);
   }
-  for(const [key,value] of pendingPreferences){
-    localStorage.setItem(key,JSON.stringify(value));
-    pendingPreferences.delete(key);
+  // A deletion can free quota for the binding and task that follow it.
+  for(const removing of [true,false]){
+    for(const [key,{value}] of pendingPreferences){
+      if((value===null)!==removing) continue;
+      if(removing) localStorage.removeItem(key);
+      else localStorage.setItem(key,JSON.stringify(value));
+      pendingPreferences.delete(key);
+    }
   }
 }
 function writePreference(key,value){
+  let pending=pendingPreferences.get(key);
+  if(!pending){
+    let original;
+    try{ original=localStorage.getItem(key); }catch{}
+    pending={original};
+  }
   pendingPreferences.delete(key);
-  pendingPreferences.set(key,value);
+  pendingPreferences.set(key,{...pending,value});
   try{ flushPreferences(); }catch{} // Keep the binding ahead of its task if storage is full.
 }
 function writeDraftPart(kind,id,value){
@@ -473,15 +491,16 @@ function draftKeys(){
   function attachSkillComposer(input, draft) {
     if (controllers.has(input)) return controllers.get(input);
     const storageKey = 'assistant-skill:' + draft;
-    function restore(strict=false) {
-      let saved;
-      try { saved = readPreference(storageKey, null, true); }
-      catch (error) { if (strict) throw error; return; }
+    let unreadable = false;
+    function restore() {
+      const saved = readPreference(storageKey, null, true);
+      if (saved !== null && !validSkillBinding(saved)) throw Error('Invalid saved skill');
+      unreadable = false;
       if (JSON.stringify(saved) === JSON.stringify(bindings.get(draft) || null)) return;
       bindings.delete(draft);
       if (validSkillBinding(saved)) bindings.set(draft, saved);
     }
-    restore();
+    try { restore(); } catch { unreadable = Boolean(input.value); }
     function clearBinding() {
       bindings.delete(draft);
       writePreference(storageKey, null);
@@ -504,20 +523,38 @@ function draftKeys(){
     input.setAttribute('aria-controls', options.id);
     let active = false, dismissed = false, token = 0, choices = [], cursor = 0;
     const query = () => /^\/([a-z0-9_-][a-z0-9_.-]*)?(?=\s|$)/i.exec(input.value);
-    function syncPanel() { panel.hidden = input.hidden || !(active || bindings.has(draft)); }
+    function syncPanel() { panel.hidden = input.hidden || !(active || unreadable || bindings.has(draft)); }
     function close() {
       active = false; token++; choices = []; options.replaceChildren(); options.hidden = true;
       notice.textContent = ''; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); syncPanel();
     }
     function showBound() {
-      bound.replaceChildren(); const selected = bindings.get(draft); bound.hidden = !selected; syncPanel();
+      bound.replaceChildren(); const selected = bindings.get(draft); bound.hidden = !selected && !unreadable; syncPanel();
+      if (unreadable) {
+        bound.append(el('span', 'Saved skill could not be read. Retry Send or remove the skill. '));
+        const remove = el('button', 'Remove skill', 'btn btn-sm btn-ghost-secondary');
+        remove.type = 'button';
+        remove.onclick = () => {
+          try {
+            // A peer may have repaired the binding since we displayed this button.
+            try { restore(); } catch {
+              localStorage.removeItem(storageKey);
+              pendingPreferences.delete(storageKey);
+              bindings.delete(draft);
+              unreadable = false;
+            }
+            showBound(); input.focus();
+          } catch { storageNotice(); }
+        };
+        bound.append(remove); return;
+      }
       if (!selected) return;
       bound.append(el('span', selected.project ? `Project refresh: ${selected.project} ` : `Skill: ${selected.name} — ${selected.source} · ${selected.path} `));
       const remove = el('button', selected.project ? 'Remove refresh' : 'Remove skill', 'btn btn-sm btn-ghost-secondary'); remove.type = 'button';
       remove.onclick = () => {
         try {
           if (draft === 'new-chat-box' && refreshRailDraft()) return;
-          restore(true);
+          restore();
           if (bindings.get(draft) !== selected) { showBound(); return; }
         } catch { storageNotice(); return; }
         clearBinding(); showBound(); input.focus();
@@ -536,6 +573,7 @@ function draftKeys(){
       if (!transfer) choice = {...choice, draftToken: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')};
       if (draft === 'new-chat-box') choice.destination = mintChatId();
       writeDraftPart('skill',draft,choice);
+      unreadable = false;
       bindings.set(draft, choice);
       showBound();
     }
@@ -591,9 +629,9 @@ function draftKeys(){
       }
     }, true);
     const controller = {bind, refresh: (strict=false) => {
-      const previous = bindings.get(draft);
-      restore(strict);
-      if (previous === bindings.get(draft)) return false;
+      const previous = bindings.get(draft), wasUnreadable = unreadable;
+      try { restore(); } catch (error) { if (strict || unreadable) throw error; }
+      if (previous === bindings.get(draft) && wasUnreadable === unreadable) return false;
       showBound(); return true;
     }, selected: () => bindings.get(draft), clear: choice => {
       if (!input.value) dismissed = false;
@@ -818,7 +856,7 @@ function closedLabel(id,fallback){
   // A board poll can drop the item before its Done event lands; the convo keeps its title.
   return (!isGeneralChatId(id) && ((it && it.title) || (convos[id] && convos[id].title))) || fallback || '';
 }
-function showClosedNotice(title,{heading='Action closed',undo,error=false}={}){
+function showClosedNotice(title,{heading='Action closed',undo,error=false,persistent=false}={}){
   let stack=document.getElementById('closed-notices');
   if(!stack){
     stack=document.createElement('div'); stack.id='closed-notices';
@@ -833,7 +871,7 @@ function showClosedNotice(title,{heading='Action closed',undo,error=false}={}){
     <div class="toast-body">${esc(title||'One less thing on your list.')}</div></div>`;
   notice.querySelector('.btn-close').onclick=()=>notice.remove();
   stack.appendChild(notice);
-  const timer=setTimeout(()=>notice.remove(),undo?10000:5000);
+  const timer=persistent?null:setTimeout(()=>notice.remove(),undo?10000:5000);
   if(undo){
     const button=document.createElement('button');
     button.type='button'; button.className='btn btn-sm ms-2'; button.textContent='Undo';
@@ -2061,10 +2099,10 @@ searchInput.addEventListener('input',()=>{
 document.querySelector('.rail-tabs').addEventListener('click',e=>{
   const tab=e.target.closest('[data-tab]'); if(tab) setRailTab(tab.dataset.tab); });
 const askBox=document.getElementById('ask-box');
-const railPicker=window.roostaSkillComposers.attach(askBox,'new-chat-box');
 const railDraftKey='assistant-draft:new-chat-box';
 let railText=readPreference(railDraftKey,'');
-if(railPicker.selected()) askBox.value=railText;
+if(railText) askBox.value=railText;
+const railPicker=window.roostaSkillComposers.attach(askBox,'new-chat-box');
 function refreshRailDraft(){
   const changed=railPicker.refresh(Boolean(railPicker.selected()));
   const saved=readPreference(railDraftKey,'',Boolean(railPicker.selected()));
@@ -2074,7 +2112,7 @@ function refreshRailDraft(){
 }
 askBox.addEventListener('input',()=>{
   try{
-    if(!refreshRailDraft() && railPicker.selected()) writePreference(railDraftKey,railText=askBox.value);
+    if(!refreshRailDraft() && (railPicker.selected() || railText)) writePreference(railDraftKey,railText=askBox.value);
   }catch{ storageNotice(); }
 });
 let newChatPending=false;
@@ -2100,6 +2138,7 @@ function sendNewChat(){
     }
   }else send(activeId,message);
   try{ if(refreshRailDraft()) return; }catch{ storageNotice(); return; }
+  if(!skill && railText) writePreference(railDraftKey,null);
   askBox.value=railText='';
   railPicker.clear(skill);
 }

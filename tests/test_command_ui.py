@@ -1020,6 +1020,7 @@ def test_deletion_frees_quota_before_retrying_binding_and_text():
 const assert=require('node:assert/strict');
 const disk=new Map(), writes=[];
 const localStorage={
+  getItem(key){return disk.get(key)??null;},
   removeItem(key){disk.delete(key);},
   setItem(key,value){
     if([...disk.values()].join('').length+value.length>20) throw Error('Quota exceeded');
@@ -1033,6 +1034,73 @@ writePreference('old',null);
 assert.deepEqual(writes,['old','binding','task']);
 assert.deepEqual([...disk.values()].map(s=>JSON.parse(s)),['skill','edited']);
 assert.equal(pendingPreferences.size,0);
+"""], check=True)
+
+
+def test_deferred_write_preserves_peer_draft():
+    html = (STATIC / 'assistant.html').read_text()
+    prefs = html[html.index('const pendingPreferences='):html.index('function writeDraftPart')]
+    subprocess.run(['node', '-e', """
+const assert=require('node:assert/strict'), disk=new Map(), notices=[];
+let full=false;
+const localStorage={getItem:key=>disk.get(key)??null,
+  setItem(key,value){if(full)throw Error('quota');disk.set(key,value);},
+  removeItem(key){if(full)throw Error('offline');disk.delete(key);}};
+function tab(){
+  const showClosedNotice=(message,options)=>notices.push({message,...options});
+""" + prefs + """
+  return {writePreference,readPreference};
+}
+const a=tab(), b=tab(), key='assistant-draft:chat:0123456789ab';
+for(const edit of ['Copy this local edit',null]){
+  b.writePreference(key,'Original');full=true;
+  a.writePreference(key,'First edit');a.writePreference(key,edit);
+  a.writePreference('assistant-skill:chat:0123456789ab','Stale skill');
+  full=false;b.writePreference(key,'Saved in B');a.writePreference('assistant-order-v1','date');
+  assert.equal(a.readPreference(key,''),'Saved in B');
+  assert.equal(b.readPreference(key,''),'Saved in B');
+  assert.equal(notices.at(-1).persistent,true);
+  if(edit) assert.equal(notices.at(-2).message,edit);
+  assert.equal(b.readPreference('assistant-skill:chat:0123456789ab',null),null);
+}
+assert.equal(notices.length,4);
+"""], check=True)
+
+
+@pytest.mark.parametrize('bad_binding', ['{', '{"id":"incomplete"}', 'read error'])
+def test_fresh_composer_requires_binding_recovery_or_explicit_removal(bad_binding):
+    html = (STATIC / 'assistant.html').read_text()
+    composer = html[html.index('const pendingPreferences='):html.index('function trackUsage')]
+    submit = html[html.index('  const sendInput='):html.index('  sendButton.onclick=sendInput;')]
+    subprocess.run(['node', '-e', """
+const assert=require('node:assert/strict'), bad=""" + json.dumps(bad_binding) + """;
+for(const recovery of ['remove','reread','peer repair']){
+  const id='worker:scout', draftKey='assistant-draft:'+id, key='assistant-skill:'+id;
+  const task='Use the saved task', choice={id:'research',name:'Research',source:'core',path:'SKILL.md',draftToken:'first'};
+  const values={[draftKey]:JSON.stringify(task),[key]:bad}, buttons=[], posts=[], window={};
+  const localStorage={getItem(key){if(values[key]==='read error')throw Error('offline');return values[key]??null;},
+    removeItem(key){delete values[key];},setItem(key,value){values[key]=value;}};
+  const element=()=>({append(){},before(){},focus(){},replaceChildren(){},
+    setAttribute(){},removeAttribute(){},addEventListener(){}});
+  const document={createElement(tag){const node=element();if(tag==='button')buttons.push(node);return node;}};
+  const MutationObserver=class{observe(){}},showClosedNotice=()=>{},autosizeComposer=()=>{};
+  const input={...element(),value:task},sendButton={},c={draftRevision:0},chatHistories={};
+  const send=(id,message,extra)=>{posts.push({message,extra});};
+""" + composer + submit + """
+  const picker=window.roostaSkillComposers.attach(input,id);
+  sendInput();sendInput();assert.equal(posts.length,0);assert.equal(input.value,task);
+  const remove=buttons.at(-1);assert.equal(remove.textContent,'Remove skill');
+  if(recovery!=='remove'){
+    values[key]=JSON.stringify(choice);
+    if(recovery==='peer repair') remove.onclick(); // A stale Remove must reveal the repaired selection.
+    else sendInput();
+    assert.equal(posts.length,0);assert.deepEqual(picker.selected(),choice);
+  }else{
+    remove.onclick();assert.equal(values[key],undefined);
+  }
+  sendInput();
+  assert.deepEqual(posts,[{message:task,extra:recovery!=='remove'?{invocation:{skill_id:'research'},draft_token:'first'}:{}}]);
+}
 """], check=True)
 
 
