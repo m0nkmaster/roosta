@@ -8,7 +8,7 @@ from chrome_probe import run_probe
 from test_columns import STATIC, chrome_path
 
 
-def fixture_page(tmp_path, handoff=False, pending=False, project=False, without_commands=False, card_probe=False):
+def fixture_page(tmp_path, handoff=False, pending=False, project=False, without_commands=False, card_probe=False, history_turn=None):
     data = {
         'workers': [{'id': 'gardener', 'name': 'Garden keeper', 'skill': 'workspace-gardener', 'status': 'idle'},
                     {'id': 'assistant', 'name': 'Assistant', 'skill': 'assistant', 'status': 'running'}],
@@ -582,6 +582,32 @@ window.addEventListener('load',async()=>{
  const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
 });
 """
+    if history_turn:
+        probe = 'const turn=' + json.dumps(history_turn) + ';' + r"""
+window.addEventListener('load',async()=>{
+ let error=null;
+ try{
+  const settle=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
+  await settle();
+  const id=mintChatId();openItem(id);
+  streamEvents=[...turn.events,{kind:'_close'}];
+  state.chat_histories[id]=turn.history;
+  const input=document.querySelector('#input');
+  input.value=turn.history[0].text;
+  input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  await settle();
+  const failures=()=>[...convo(id).log.querySelectorAll('.msg.ai .bubble')]
+    .filter(b=>b.textContent===turn.history[1].text).length;
+  for(let i=0;i<2;i++){
+    await load();
+    if(failures()!==1 || convo(id).historyCount!==turn.history.length)throw Error('Duplicated or missing failure after refresh');
+  }
+  delete convos[id];openItem(id);
+  if(failures()!==1)throw Error('Missing saved failure on reopen');
+ }catch(e){error=e.stack||e.message;}
+ const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
+});
+"""
     (tmp_path / 'nav.js').write_text(nav)
     source = source.replace('/static/nav-count.js', (tmp_path / 'nav.js').as_uri())
     source = source.replace('/static/', STATIC.as_uri() + '/')
@@ -601,6 +627,17 @@ def test_shared_command_interactions(tmp_path, width):
 def test_chat_card_receipt_and_approval(tmp_path, width):
     result = run_probe(chrome_path(), fixture_page(tmp_path, card_probe=True), width, 900, 'command-result')
     assert result['error'] is None, result
+
+
+@pytest.mark.parametrize('width', [1440, 480])
+def test_actor_error_after_board_refresh(tmp_path, monkeypatch, fake_chat_connection, width):
+    from test_board import card_turn
+
+    router, events = card_turn(monkeypatch, tmp_path, 'Partial answer.\n<<<ERROR>>>{"reason":"private"}')
+    history = router.conversation_history("item-1")
+    assert [row["text"] for row in history[1:]] == ["The Assistant could not finish this reply."]
+    page = fixture_page(tmp_path, history_turn={"events": events, "history": history})
+    assert run_probe(chrome_path(), page, width, 900, 'command-result')['error'] is None
 
 
 @pytest.mark.parametrize("project", [False, True])

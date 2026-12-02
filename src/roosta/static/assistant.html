@@ -2021,8 +2021,8 @@ function handle(id,ev,ai){
   if(ai._terminal&&ev.kind!=='_close') return;
   ai.querySelector('.reply-progress')?.remove();
   if(ev.kind!=='text') ai._terminal=true;
-  if(typeof ev.prose==='string'){ ai._prose=ev.prose; b.innerHTML=md(ev.prose); }
-  if(ev.history_saved===false) ai._historyFailed=true;
+  if(typeof ev.prose==='string') b.innerHTML=md(ev.prose);
+  if(ev.history_saved===true) ai._historySaved=true;
   if(ev.kind==='text'){ ai._got=true; ai._raw+=ev.text; b.innerHTML=md(visibleReply(ai._raw)); }
   else if(ev.kind==='pause'){ renderApproval(id,ai,ev.run_id,ev.payload||{}); }
   else if(ev.kind==='defer'){
@@ -2058,7 +2058,6 @@ function handle(id,ev,ai){
     // else: it just answered - keep the item, conversation continues.
   }
   else if(ev.kind==='error'){
-    ai._interrupted=ev.payload?.interrupted;
     const token=b.dataset?.draftToken, failure=ev.invocation_failure;
     if(token && failure?.error) writePreference('assistant-failure:'+id,{token,message:ai._submittedMessage,error:failure.error});
     if(!ai._got) b.innerHTML='';
@@ -2067,14 +2066,12 @@ function handle(id,ev,ai){
   for(const note of ev.payload?.card_notes||[]){
     b.insertAdjacentHTML('beforeend',`<div class="mt-2 text-secondary" role="status">${esc(note)}</div>`);
   }
-  if(ev.payload?.card_notes) ai._noted=true;
   if(ev.kind==='reply_end'||ev.kind==='_close'){
     if(ev.payload&&ev.payload.learned) showLearned(ai,ev.payload.learned,id);
     if(!ai._got&&!b.hasChildNodes()) b.innerHTML='<span class="err-line">No reply.</span>';
     if(ev.kind==='_close'){
       ai._closed=true;
-      const visible=ai._prose??visibleReply(ai._raw).trim();
-      if(!ai._historyFailed&&(visible||ai._interrupted||ai._noted)) c.historyCount+=1;
+      if(ai._historySaved) c.historyCount+=1;
     }
   }
   scrollLog(c);

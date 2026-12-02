@@ -889,6 +889,7 @@ class TurnHandle:
     position: int = 0
 
 
+FAILED_REPLY = "The Assistant could not finish this reply."
 INTERRUPTED_REPLY = "Reply interrupted. Completed actions still apply."
 
 
@@ -1148,7 +1149,8 @@ class ChatRouter:
                         break
                 event = {"kind": "error", "payload": {"reason": reason, "interrupted": True}, "prose": prose.strip()}
                 if self._persistent_history:
-                    self._persistent_history.append(item_id, "assistant", (prose.rstrip() + "\n\n" + reason).strip())
+                    event["history_saved"] = self._persistent_history.append(
+                        item_id, "assistant", (prose.rstrip() + "\n\n" + reason).strip())
                     receipt = item.get("invocation_receipt")
                     if receipt and any(row.get("invocation_receipt") == receipt and row.get("invocation_pending")
                                        for row in self.conversation_history(item_id, strict=True, include_receipts=True)):
@@ -1158,7 +1160,7 @@ class ChatRouter:
                 publish(event)
                 return True
             except Exception:
-                publish({"kind": "error", "payload": {"reason": "The Assistant could not finish this reply."}})
+                publish({"kind": "error", "payload": {"reason": FAILED_REPLY}})
             finally:
                 owner.close()
 
@@ -1221,7 +1223,7 @@ class ChatRouter:
             receipt_recorded = False
 
             def turn_error(exc, *, dispatched=False):
-                reason = str(exc) or "The Assistant could not finish this reply."
+                reason = str(exc) or FAILED_REPLY
                 event = {"kind": "error", "payload": {"reason": reason}, "run_id": run_id}
                 if receipt_recorded:
                     failure = invocation_failure(reason, item, dispatched=dispatched)
@@ -1343,16 +1345,33 @@ class ChatRouter:
             actor_error = any(m["control"] == "error" for m in controls)
             if actor_error:
                 prose = ""
-                term = {"kind": "error", "payload": {"reason": "The Assistant could not finish this reply."}}
+                term = {"kind": "error", "payload": {"reason": FAILED_REPLY}}
             elif len(controls) > 1:
                 term = {"kind": "error", "payload": {"reason": "Conflicting chat controls. No approval or item action was applied."}}
             else:
                 term = terminal_event(controls[0] if controls else None, now)
             card_turn = any(m["control"] in {"remind", "pause"} for m in markers)
-            if self._persistent_history and not card_turn:
-                self._persistent_history.append(item_id, "assistant", term["payload"]["reason"] if actor_error else prose)
-            if self._topics:
-                self._topics.finish(item_id, markers[-1].get("thread_summary") if markers else None)
+            answer = FAILED_REPLY if actor_error else prose
+            history_saved = False
+
+            def storage_error():
+                return {"kind": "error", "payload": {"reason": FAILED_REPLY}, "run_id": run_id,
+                        "prose": prose, "history_saved": history_saved}
+
+            try:
+                if self._persistent_history and not card_turn:
+                    history_saved = self._persistent_history.append(item_id, "assistant", answer)
+                if self._topics:
+                    self._topics.finish(item_id, markers[-1].get("thread_summary") if markers else None)
+            except Exception:
+                if self._persistent_history and card_turn:
+                    # No actions ran, so the finished answer is the entire transcript entry.
+                    try:
+                        history_saved = self._persistent_history.append(item_id, "assistant", answer)
+                    except (OSError, ValueError):
+                        pass
+                yield storage_error()
+                return
             notes, errors = [], []
             for marker in markers:
                 if marker["control"] == "remind":
@@ -1389,9 +1408,8 @@ class ChatRouter:
                 if term["kind"] == "error":
                     transcript.append(term["payload"]["reason"])
                 try:
-                    self._persistent_history.append(item_id, "assistant", "\n\n".join(transcript).strip())
+                    history_saved = self._persistent_history.append(item_id, "assistant", "\n\n".join(transcript).strip())
                 except (OSError, ValueError):
-                    term["history_saved"] = False
                     notes.append("Could not save the conversation history.")
             if receipt_recorded:
                 failure = {"error": term["payload"]["reason"]} if term["kind"] == "error" else None
@@ -1399,11 +1417,13 @@ class ChatRouter:
                     self._persistent_history.finish_invocation(item_id, receipt, failure)
                 except (OSError, ValueError):
                     if not card_turn:
-                        raise
+                        yield storage_error()
+                        return
                     notes.append("Could not save the invocation outcome.")
                 else:
                     if failure:
                         term["invocation_failure"] = failure
+            term["history_saved"] = history_saved
             if notes or (card_turn and term["kind"] == "error"):
                 # Keep display receipts out of the action retained for approval.
                 term["payload"] = {**term.get("payload", {}), "card_notes": notes}

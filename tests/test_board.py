@@ -1264,8 +1264,9 @@ def test_persistent_chat_is_not_marked_handled_after_acting(monkeypatch, tmp_pat
     ]
 
 
+@pytest.mark.parametrize("card", [False, True])
 @pytest.mark.parametrize("fail_summary", [False, True])
-def test_item_chat_persists_visible_history(monkeypatch, tmp_path, fake_chat_connection, fail_summary):
+def test_item_chat_persists_visible_history(monkeypatch, tmp_path, fake_chat_connection, fail_summary, card):
     captured = {}
 
 
@@ -1277,7 +1278,8 @@ def test_item_chat_persists_visible_history(monkeypatch, tmp_path, fake_chat_con
                 event = {
                     "type": "assistant",
                     "message": {"content": [{"type": "text", "text":
-                        'It is waiting on review.\n<<<STATE>>>{"thread_summary":"Waiting on review."}'}]},
+                        'It is waiting on review.\n' + ('<<<REMIND>>>{"title":"Review"}' if card else
+                        '<<<STATE>>>{"thread_summary":"Waiting on review."}')}]},
                     "timestamp_ms": 1,
                 }
                 yield (json.dumps(event) + "\n").encode()
@@ -1304,22 +1306,23 @@ def test_item_chat_persists_visible_history(monkeypatch, tmp_path, fake_chat_con
     router = cmod.ChatRouter(
         cmod.SessionMap(tmp_path / "sessions.json"),
         "/workspace",
-        topics, persistent_history=history,
+        topics, board=BoardState(tmp_path), persistent_history=history,
     )
 
     async def run():
-        return [event async for event in router.run_turn(
-            "item-1", {"id": "item-1"}, "What is the status?")]
+        events = router.start_turn("item-1", {"id": "item-1"}, "What is the status?").events
+        while (event := await events.get())["kind"] != "_close":
+            terminal = event
+        return terminal
 
-    if fail_summary:
-        with pytest.raises(OSError, match="topic completion failed"):
-            asyncio.run(run())
-    else:
-        asyncio.run(run())
-
+    terminal = asyncio.run(run())
+    assert terminal["kind"] == ("error" if fail_summary else "reply_end")
+    assert terminal["history_saved"] is True
+    saved_card = card and not fail_summary
+    assert [r["title"] for r in router.board.reminders()] == (["Review"] if saved_card else [])
     assert _texts(history.read("item-1")) == [
         {"role": "user", "text": "What is the status?"},
-        {"role": "assistant", "text": "It is waiting on review."},
+        {"role": "assistant", "text": "It is waiting on review." + ("\n\nAdded to your board: Review" if saved_card else "")},
     ]
     assert "--force" in captured["args"]
     assert fake_chat_connection[-1]["profile"] == "safe"
