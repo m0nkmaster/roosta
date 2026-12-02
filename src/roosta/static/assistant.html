@@ -342,10 +342,20 @@ function workspaceMarkdownPath(text){
   const parts=path.split('/');
   return parts.some(part=>!part||part==='.'||part==='..')?'':path;
 }
-function assistantLinkHref(href){
+// base: the document a link sits in. Its ./x.md and ../x.md links resolve from that
+// document's folder, as in the document viewer; chat replies link from the workspace root.
+function assistantLinkHref(href,base=''){
   const path=href.split('#',1)[0];
   if(!/^[a-z][a-z0-9+.-]*:|^\/\//i.test(path)&&!path.includes('?')&&/\.(md|html|txt|json|ya?ml|csv)$/i.test(path)){
-    const relative=decodeURIComponent(path.replace(/^\//,''));
+    let relative=decodeURIComponent(path.replace(/^\//,''));
+    if(base&&!path.startsWith('/')){
+      const parts=String(base).split('/').slice(0,-1);
+      for(const part of relative.split('/')){
+        if(part==='..'){ if(!parts.length) throw new Error('unsafe path'); parts.pop(); }
+        else if(part&&part!=='.') parts.push(part);
+      }
+      relative=parts.join('/');
+    }
     const parts=relative.toLowerCase().split('/').filter(part=>part && part!=='.');
     const config=parts[0]==='.roosta' && parts[1]!=='state';
     const skillDoc=parts[0]==='.agents' && parts[1]==='skills' && parts.length>=4 && /\.md$/i.test(relative);
@@ -359,7 +369,7 @@ function assistantLinkHref(href){
 // The user's own message: same sanitised Markdown, keeping every line break they typed.
 const userMd=source=>md(source,false,true);
 let userParser;
-function md(source,copyBlocks=true,userMessage=false){
+function md(source,copyBlocks=true,userMessage=false,base=''){
   try{
     const template=document.createElement('template');
     if(userMessage) userParser??=new marked.Marked({
@@ -380,7 +390,7 @@ function md(source,copyBlocks=true,userMessage=false){
       [...element.attributes].forEach(attribute=>element.removeAttribute(attribute.name));
       if(element.tagName==='A'&&href){
         try{
-          element.href=assistantLinkHref(href);
+          element.href=assistantLinkHref(href,base);
           if(element.origin!==location.origin || element.pathname!=='/document') element.target='_blank';
           element.rel='noopener';
         }catch(error){ element.removeAttribute('href'); }
@@ -1613,7 +1623,7 @@ function renderRail(){
 }
 // Items that link a workspace document (and document threads) show it beside the
 // chat. ponytail: first linked document only, tabs if an item ever needs more.
-const docEditor=documentEditor(document.getElementById('docpane-editor'),document.querySelector('#docpane .md'),text=>md(text,false),refreshDocPane);
+const docEditor=documentEditor(document.getElementById('docpane-editor'),document.querySelector('#docpane .md'),text=>md(text,false,false,document.querySelector('#docpane .docpane-head .path').textContent),refreshDocPane);
 let docPaneToken=0,docPaneMarkdown='';
 // Anywhere on the board copies as Markdown: items, chats and the document pane.
 markdownCopy.watch('.main');
@@ -1636,7 +1646,7 @@ function showDocPane(it){
       const pathLabel=el.querySelector('.docpane-head .path');
       pathLabel.textContent=pathLabel.title=d.path;
       el.querySelector('.docpane-head a').href=documentHref(d.path,it.id);
-      el.querySelector('.md').innerHTML=md(d.content,false);
+      el.querySelector('.md').innerHTML=md(d.content,false,false,d.path);
       docEditor.setPath(path,d.title);
       el.hidden=false;
       docPaneMarkdown=d.content;
@@ -1658,7 +1668,7 @@ function refreshDocPane(){
     .then(d=>{
       if(!d||token!==docPaneToken) return;
       docPaneMarkdown=d.content;
-      const html=md(d.content,false);
+      const html=md(d.content,false,false,path.textContent);
       if(body.innerHTML===html) return;
       const top=el.scrollTop; body.innerHTML=html; el.scrollTop=top;
     })

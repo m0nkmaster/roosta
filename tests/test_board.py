@@ -1710,6 +1710,7 @@ def test_assistant_skill_section_link_opens_validated_document(path, tmp_path, m
     static = Path(appmod.DASHBOARD_ROOT) / "static"
     assistant = (static / "assistant.html").read_text()
     viewer = (static / "document.html").read_text()
+    assert "element.href=assistantLinkHref(href,base)" in assistant
     helpers = (assistant[assistant.index("function assistantLinkHref"):assistant.index("function md(source")]
                + assistant[assistant.index("const currentFrom="):assistant.index("const visibleReply=")]
                + re.search(r"function linkedHeading\(.*?\n\}", viewer, re.S).group())
@@ -1747,6 +1748,35 @@ console.log(JSON.stringify([link.pathname, link.searchParams.get('path'), link.s
     target.symlink_to(private)
     assert asyncio.run(appmod.api_workspace_document(requested_path)).status_code == 400
     assert (heading, missing, external) == ("Workspace scope", None, "https://example.com/other.md#section")
+
+
+def test_doc_pane_links_resolve_from_the_documents_folder():
+    # A README's ../sibling/x.md links were dropped as unsafe and same-folder links
+    # opened from the workspace root, so the chat's document pane had dead links.
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    assistant = (Path(appmod.DASHBOARD_ROOT) / "static" / "assistant.html").read_text()
+    assert "innerHTML=md(d.content,false,false,d.path)" in assistant
+    assert "md(d.content,false,false,path.textContent)" in assistant
+    helpers = (assistant[assistant.index("function assistantLinkHref"):assistant.index("function md(source")]
+               + assistant[assistant.index("const currentFrom="):assistant.index("const visibleReply=")])
+    js = helpers + """
+const location = new URL('https://roosta.test/assistant?item=doc');
+const base = 'projects/agentx/README.md';
+const opens = (href, from) => new URL(assistantLinkHref(href, from), location).searchParams.get('path');
+const refused = href => { try { assistantLinkHref(href, base); return false; } catch { return true; } };
+console.log(JSON.stringify([
+  opens('../weaponx-assistant/agentx-scorecard.md', base), opens('../../notes/a%20b.md#x', base),
+  opens('local-testing.md', base), opens('./plan.md', base), opens('/PRIORITIES.md', base),
+  opens('projects/x/README.md', ''), new URL(assistantLinkHref('../../notes/a.md#x', base), location).hash,
+  ['../../../outside.md', '../../.git/config.md', '../../.roosta/state/x.md'].every(refused),
+  (() => { try { assistantLinkHref('../x.md'); return false; } catch { return true; } })()]));
+"""
+    result = subprocess.run([node, "-e", js], capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout) == [
+        "projects/weaponx-assistant/agentx-scorecard.md", "notes/a b.md", "projects/agentx/local-testing.md",
+        "projects/agentx/plan.md", "PRIORITIES.md", "projects/x/README.md", "#x", True, True]
 
 
 def test_engineer_draft_survives_board_normalisation_and_opens(monkeypatch, tmp_path):
