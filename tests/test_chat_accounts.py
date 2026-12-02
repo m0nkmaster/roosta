@@ -161,3 +161,33 @@ def test_auth_failure_on_existing_pin_never_dispatches_to_default(tmp_path, chat
     prepare.assert_called_once_with(pin["id"], str(tmp_path), session_id=OLD_SESSION, model="pinned")
     new.assert_not_called()
     assert not prompts and path.read_bytes() == before
+
+
+def test_invocation_http_acceptance_follows_history_write(tmp_path, monkeypatch, chat_accounts):
+    from httpx import ASGITransport, AsyncClient
+    from test_chat_context import router_at
+
+    data, new, _, _ = chat_accounts
+    router = router_at(tmp_path)
+    monkeypatch.setattr(app, "chat_router", router)
+    monkeypatch.setattr(app, "setup_item", lambda board: None)
+    monkeypatch.setattr(app.commands, "invocation", lambda *args: {
+        "invoked_skill": {"name": "research", "path": "research/SKILL.md"}, "voice": "Research"})
+    item = "chat:123456789abc"
+    body = {"item_id": item, "message": "Read the notes", "invocation": {"skill_id": "research"}}
+
+    async def scenario():
+        async with AsyncClient(transport=ASGITransport(app=app.app), base_url="http://localhost") as client:
+            data["connections"][0]["connected"] = False
+            rejected = await client.post("/api/board/chat", json=body)
+            assert rejected.status_code == 503 and rejected.json()["error"]
+            assert not router.conversation_history(item)
+            new.assert_not_called()
+
+            data["connections"][0]["connected"] = True
+            new.side_effect = ValueError("Session unavailable")
+            accepted = await client.post("/api/board/chat", json=body)
+            assert accepted.status_code == 200 and "Session unavailable" in accepted.text
+            assert [entry["text"] for entry in router.conversation_history(item)] == ["Read the notes"]
+
+    asyncio.run(scenario())

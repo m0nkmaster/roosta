@@ -943,7 +943,7 @@ class ChatRouter:
                     else:
                         if event["kind"] == "text":
                             self.active_progress[item_id] = {"run_id": run_id, "label": "Writing reply"}
-                        else:
+                        elif event["kind"] != "invocation_accepted":
                             self.active_progress.pop(item_id, None)
                         publish(event)
             except Exception:
@@ -1008,6 +1008,8 @@ class ChatRouter:
                     self._persistent_history.append(item_id, "user", message, [
                         {key: upload.get(key) for key in ("id", "name", "size", "image")}
                         for upload in uploads])
+                if item.get("invoked_skill"):
+                    yield {"kind": "invocation_accepted", "run_id": run_id}
                 sid = await self._ensure_session(item_id, item, record, connection_id)
             except ValueError as exc:  # e.g. Cursor could not create a chat for this account
                 yield {"kind": "error", "payload": {"reason": str(exc)}, "run_id": run_id}

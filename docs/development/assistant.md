@@ -215,7 +215,7 @@ assistant task, sensor, pushed-notification and reminder sources.
 Commands confirm the selected source/file and a task/context before dispatching a new `chat:<12 hex>`
 conversation. The Assistant adapter preserves the previous chat draft; a cross-page handoff uses a
 per-tab, once-consumed random `sessionStorage` key, never an auto-send `ask` link. `/chat` alone only
-prefills a draft. The desktop uses this same page/adapter; it has no second dispatcher.
+prefills a draft. For an explicit invocation the route starts the HTTP 200 stream after recording the user message. Earlier errors return an unsuccessful status so the composer retains its binding and uploads. The desktop uses this same page/adapter; it has no second dispatcher.
 
 `POST /api/board/chat` optionally accepts `invocation: {skill_id}` or `{project: <README path>}`.
 Only this explicit path requires local/same-origin checks and a non-empty task (up to 16000

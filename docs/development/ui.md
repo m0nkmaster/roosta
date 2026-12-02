@@ -115,7 +115,7 @@ A typed initial `/` in either Assistant composer instead opens an inline skill l
 canonical catalogue. The slash/query stays in the textarea with focus; name, description, source and
 exact path distinguish independent copies. Arrows navigate; Enter/Tab bind a choice without sending
 and remove only the query prefix, preserving task text, uploads and context. A visible removable binding
-survives conversation re-renders and a round trip through Workspace in the same tab. Removing the binding or an accepted send clears it. Only normal Send (or the normal Enter send shortcut after selection)
+persists with the conversation draft across tabs and Workspace visits. Assistant owns the inline picker and confirmed handoff receiver so both work even if the global Commands script fails to load. Removing the binding or an accepted send clears it. Only normal Send (or the normal Enter send shortcut after selection)
 invokes it once for that turn. A rejected invocation keeps its task, skill and pending uploads for retry.
 The rail transfers a selected skill and its task to the new conversation before sending. Retry there
 with the same attachments and document context. Project refresh also keeps its project bound to

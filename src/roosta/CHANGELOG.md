@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.4 - 2026-12-02
+
+- Assistant keeps explicit drafts and uploads when an account is disconnected. Fresh tabs restore the selected skill or project, and confirmed handoffs work even when the Commands menu fails to load.
+
 ## 0.26.3 - 2026-12-02
 
 - Retry rejected rail skills and project refreshes in their original conversation with the task, files and context intact.

@@ -419,6 +419,144 @@ function readPreference(key,fallback){
 function writePreference(key,value){
   try{ localStorage.setItem(key,JSON.stringify(value)); }catch(error){}
 }
+(() => {
+  const el = (tag, text, cls) => {
+    const node = document.createElement(tag);
+    if (text) node.textContent = text;
+    if (cls) node.className = cls;
+    return node;
+  };
+  async function json(url, options) {
+    const response = await fetch(url, options);
+    const value = await response.json();
+    if (!response.ok) throw Error(value.error || 'Request failed. Open Settings or try again.');
+    return value;
+  }
+  // Inline skill picking is separate from the global command dialog. Bindings are per draft,
+  // not inferred from message text; a dismissed slash is always ordinary text.
+  const bindings = new Map(), controllers = new WeakMap();
+  let pickerId = 0;
+  function attachSkillComposer(input, draft) {
+    if (controllers.has(input)) return controllers.get(input);
+    const storageKey = 'assistant-skill:' + draft;
+    const durable = draft !== 'new-chat-box';
+    function restore() {
+      if (!durable) return;
+      const saved = readPreference(storageKey, null);
+      if (JSON.stringify(saved) === JSON.stringify(bindings.get(draft) || null)) return;
+      bindings.delete(draft);
+      if (saved && (typeof saved.project === 'string' || ['id', 'name', 'source', 'path'].every(key => typeof saved[key] === 'string'))) bindings.set(draft, saved);
+    }
+    restore();
+    function clearBinding() {
+      bindings.delete(draft);
+      if (durable) localStorage.removeItem(storageKey);
+    }
+    const panel = el('div', '', 'skill-composer'); panel.hidden = true;
+    const visibility = new MutationObserver(() => { if (input.hidden) close(); syncPanel(); });
+    visibility.observe(input, {attributes: true, attributeFilter: ['hidden']});
+    const bound = el('div', '', 'mb-2');
+    const options = el('div', '', 'list-group skill-options');
+    options.id = 'skill-options-' + ++pickerId; options.setAttribute('role', 'listbox');
+    options.setAttribute('aria-label', 'Skill suggestions');
+    const notice = el('div', '', 'text-secondary small'); notice.setAttribute('role', 'status');
+    panel.append(bound, options, notice);
+    const host = el('div', '', 'skill-composer-host'); input.before(host); host.append(panel, input);
+    input.setAttribute('role', 'combobox'); input.setAttribute('aria-autocomplete', 'list');
+    input.setAttribute('aria-controls', options.id);
+    let active = false, dismissed = false, token = 0, choices = [], cursor = 0;
+    const query = () => /^\/([a-z0-9_-][a-z0-9_.-]*)?(?=\s|$)/i.exec(input.value);
+    function syncPanel() { panel.hidden = input.hidden || !(active || bindings.has(draft)); }
+    function close() {
+      active = false; token++; choices = []; options.replaceChildren(); options.hidden = true;
+      notice.textContent = ''; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); syncPanel();
+    }
+    function showBound() {
+      bound.replaceChildren(); const selected = bindings.get(draft); bound.hidden = !selected; syncPanel();
+      if (!selected) return;
+      bound.append(el('span', selected.project ? `Project refresh: ${selected.project} ` : `Skill: ${selected.name} — ${selected.source} · ${selected.path} `));
+      const remove = el('button', selected.project ? 'Remove refresh' : 'Remove skill', 'btn btn-sm btn-ghost-secondary'); remove.type = 'button';
+      remove.onclick = () => { clearBinding(); showBound(); input.focus(); }; bound.append(remove);
+    }
+    function highlight() {
+      [...options.children].forEach((node, i) => {
+        node.setAttribute('aria-selected', String(i === cursor)); node.classList.toggle('active', i === cursor);
+      });
+      const current = options.children[cursor];
+      if (current) { input.setAttribute('aria-activedescendant', current.id); current.scrollIntoView({block: 'nearest'}); }
+      else input.removeAttribute('aria-activedescendant');
+    }
+    function bind(choice) {
+      if (durable) {
+        choice = {...choice, draftToken: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')};
+        writePreference(storageKey, choice);
+      }
+      bindings.set(draft, choice);
+      showBound();
+    }
+    function select(choice) {
+      const match = query(); if (!active || !match) return;
+      bind(choice);
+      // Remove only the slash/query and its separating space, never the task or context.
+      input.value = input.value.slice(match[0].length).replace(/^[ \t]+/, '');
+      close(); dismissed = true; input.dispatchEvent(new Event('input', {bubbles: true})); input.focus();
+    }
+    async function suggest() {
+      const match = query(); if (!active || !match) { close(); return; }
+      const request = ++token;
+      choices = []; options.replaceChildren(); options.hidden = true;
+      input.setAttribute('aria-expanded', 'true'); input.removeAttribute('aria-activedescendant');
+      notice.textContent = 'Loading skills…'; syncPanel();
+      try {
+        const result = await json('/api/commands/targets');
+        if (request !== token || !active || !input.isConnected || !query()) return;
+        const filter = (match[1] || '').toLowerCase();
+        choices = result.skills.filter(s => `${s.name} ${s.description} ${s.source} ${s.path}`.toLowerCase().includes(filter));
+        cursor = 0; options.replaceChildren(); options.hidden = false; input.setAttribute('aria-expanded', 'true');
+        choices.forEach((choice, i) => {
+          const option = el('div', '', 'list-group-item list-group-item-action');
+          option.id = options.id + '-' + i; option.setAttribute('role', 'option');
+          option.append(el('strong', choice.name), el('small', choice.description, 'd-block'),
+            el('small', `${choice.source} · ${choice.path}`, 'd-block text-secondary'));
+          option.onmousedown = e => e.preventDefault(); option.onclick = () => select(choice); options.append(option);
+        });
+        notice.textContent = choices.length ? '↑/↓ navigate · Enter/Tab choose · Escape dismiss · Send runs the selected skill' : 'No matching skills. Escape keeps literal text.';
+        highlight();
+      } catch (error) { if (request === token && active) notice.textContent = error.message; }
+    }
+    input.addEventListener('input', event => {
+      if (event.isComposing) { close(); return; }
+      if (!input.value) dismissed = false;
+      if (!active && !dismissed && event.data === '/' && event.inputType === 'insertText' && input.value === '/') active = true;
+      if (active) suggest();
+    });
+    input.addEventListener('compositionstart', close);
+    input.addEventListener('blur', close);
+    input.addEventListener('keydown', event => {
+      if (!active || event.isComposing) return;
+      if (!query()) { close(); return; }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); dismissed = true; close(); }
+      else if (['ArrowDown', 'ArrowUp', 'Enter', 'Tab'].includes(event.key)) {
+        // Enter never leaks through to Send while suggestions are loading or empty.
+        if (event.key === 'Tab' && !choices.length) { dismissed = true; close(); return; }
+        event.preventDefault(); event.stopImmediatePropagation();
+        if (event.key === 'Enter' || event.key === 'Tab') { if (choices[cursor]) select(choices[cursor]); }
+        else { cursor = (cursor + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % (choices.length || 1); highlight(); }
+      }
+    }, true);
+    const controller = {bind, refresh: () => {
+      const previous = bindings.get(draft);
+      restore();
+      if (previous === bindings.get(draft)) return false;
+      showBound(); return true;
+    }, selected: () => bindings.get(draft), clear: choice => {
+      if (!input.value) dismissed = false;
+      if (choice && choice === bindings.get(draft)) { clearBinding(); showBound(); }
+    }};
+    controllers.set(input, controller); close(); showBound(); return controller;
+  }
+  window.roostaSkillComposers = {attach: attachSkillComposer, for: input => controllers.get(input)};
+})();
 function trackUsage(event,properties={}){
   fetch('/api/usage',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({event,properties}),keepalive:true}).catch(()=>{});
@@ -751,13 +889,7 @@ function renderUploads(id){
     +state.busy.map(name=>`<span class="tag text-secondary">Uploading ${esc(name)}…</span>`).join('')
     +state.errors.map((message,index)=>`<span class="text-danger small" role="alert">${esc(message)} <button type="button" class="btn-close" data-dismiss-upload="${index}" aria-label="Dismiss"></button></span>`).join('');
   const sendButton=document.getElementById('send-message');
-  if(sendButton){
-    let restoring=false;
-    if(!window.roostaSkillComposers?.for(document.getElementById('input'))){
-      try{ restoring=Boolean(sessionStorage.getItem('assistant-skill:'+id)); }catch{}
-    }
-    sendButton.disabled=restoring||state.busy.length>0||Boolean(convo(id).invocationPending);
-  }
+  if(sendButton) sendButton.disabled=state.busy.length>0||Boolean(convo(id).invocationPending);
   node.onclick=e=>{
     const remove=e.target.closest('[data-remove-upload]'), dismiss=e.target.closest('[data-dismiss-upload]');
     if(remove){ const list=pendingUploads(id); list.splice(Number(remove.dataset.removeUpload),1); setPendingUploads(id,list); }
@@ -1396,21 +1528,28 @@ function openItem(id){
     autosizeComposer(input);
     input.focus();
   }
-  window.roostaSkillComposers?.attach(input,id);
+  window.roostaSkillComposers.attach(input,id);
   renderUploads(id);
   const sendButton=document.getElementById('send-message');
   const sendInput=()=>{
     if(sendButton.disabled) return;
     const submitted=input.value, value=submitted.trim(), revision=c.draftRevision;
-    const binding=window.roostaSkillComposers?.for(input)?.selected();
+    const picker=window.roostaSkillComposers.for(input);
+    if(picker.refresh()){
+      input.value=readPreference(draftKey,''); autosizeComposer(input); return;
+    }
+    const binding=picker.selected();
     if(!value && (binding || !pendingUploads(id).length)) return;
-    const invocation=binding?.id?{skill_id:binding.id}:binding;
+    const invocation=binding && (binding.id?{skill_id:binding.id}:{project:binding.project});
     const request=send(id,value,invocation?{invocation}:{});
     if(!request) return;
     const clearSubmitted=()=>{
       const current=(activeId===id && document.getElementById('input')) || input;
+      const controller=window.roostaSkillComposers.for(current);
+      controller.refresh();
+      if(controller.selected() && controller.selected()!==binding) return;
       if(c.draftRevision===revision && current.value===submitted) current.value='';
-      window.roostaSkillComposers?.for(current)?.clear(binding);
+      controller.clear(binding);
       if(c.draftRevision===revision && readPreference(draftKey,'')===submitted) localStorage.removeItem(draftKey);
       autosizeComposer(current);
     };
@@ -1735,16 +1874,7 @@ searchInput.addEventListener('input',()=>{
 document.querySelector('.rail-tabs').addEventListener('click',e=>{
   const tab=e.target.closest('[data-tab]'); if(tab) setRailTab(tab.dataset.tab); });
 const askBox=document.getElementById('ask-box');
-function attachSkillComposers(){
-  window.roostaSkillComposers?.attach(askBox,'new-chat-box');
-  const input=document.getElementById('input');
-  if(input&&activeId){
-    window.roostaSkillComposers?.attach(input,activeId);
-    renderUploads(activeId);
-  }
-}
-window.addEventListener('roosta-commands-ready',attachSkillComposers);
-attachSkillComposers();
+window.roostaSkillComposers.attach(askBox,'new-chat-box');
 let newChatPending=false;
 function sendNewChat(){
   if(newChatPending) return;
@@ -1803,10 +1933,9 @@ window.roostaCommandChat=({message='',invocation=null,skill=null,contextPath='',
   }
   return true;
 };
-load().then(async()=>{
+load().then(()=>{
   const key=new URLSearchParams(location.search).get('command');
   if(!key||!/^roosta-command-[a-f0-9]{32}$/.test(key)) return;
-  if(!window.roostaSkillComposers) await new Promise(resolve=>window.addEventListener('roosta-commands-ready',resolve,{once:true}));
   const value=sessionStorage.getItem(key);
   sessionStorage.removeItem(key); // consume before dispatch; reload must never invoke twice
   const url=new URL(location.href); url.searchParams.delete('command'); history.replaceState(null,'',url);

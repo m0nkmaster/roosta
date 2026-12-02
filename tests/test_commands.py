@@ -223,6 +223,8 @@ def test_invocation_api_validation_duplicate_activation_and_origin(catalogue, mo
             calls.append((item_id, item, message))
             active.add(item_id)
             queue = asyncio.Queue()
+            if item.get('invoked_skill'):
+                queue.put_nowait({'kind': 'invocation_accepted'})
             queue.put_nowait({'kind': '_close'})
             return TurnHandle(events=queue)
     monkeypatch.setattr(appmod, 'chat_router', Router())

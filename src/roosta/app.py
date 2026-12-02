@@ -1188,6 +1188,16 @@ async def api_board_chat(body: dict, request: Request = None):
     if events is None:
         return JSONResponse({"error": "chat could not start"}, status_code=500)
 
+    if "invocation" in body:
+        # The producer announces progress before it resolves the account or records the task.
+        while True:
+            event = await events.get()
+            if event["kind"] == "invocation_accepted":
+                break
+            if event["kind"] != "progress":
+                reason = event.get("payload", {}).get("reason") or "Invocation could not start."
+                return JSONResponse({"error": reason}, status_code=503)
+
     async def gen():
         while True:
             ev = await events.get()

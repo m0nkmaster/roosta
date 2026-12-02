@@ -7,7 +7,7 @@ from chrome_probe import run_probe
 from test_columns import STATIC, chrome_path
 
 
-def fixture_page(tmp_path, handoff=False, pending=False, project=False, delayed=False):
+def fixture_page(tmp_path, handoff=False, pending=False, project=False, without_commands=False):
     data = {
         'workers': [{'id': 'gardener', 'name': 'Garden keeper', 'skill': 'workspace-gardener', 'status': 'idle'},
                     {'id': 'assistant', 'name': 'Assistant', 'skill': 'assistant', 'status': 'running'}],
@@ -152,7 +152,7 @@ window.addEventListener('load',async()=>{
       type(restored,'/research Preserve my task\nwith details');await settle();key(restored,'ArrowDown');key(restored,'Enter');
     }
     const sendButton=q(mode==='existing'?'#send-message':'#send-new-chat');
-    chatStatus=mode==='existing'?409:400;
+    chatStatus=mode==='existing'?503:400;
     sendButton.click();await settle();
     const destination=activeId, field=q('#input');
     check(field.value==='Preserve my task\nwith details'&&roostaSkillComposers.for(field).selected()?.id==='user','Rejected invocation retains editable task and skill');
@@ -161,14 +161,14 @@ window.addEventListener('load',async()=>{
       writePreference('assistant-context:'+destination,['notes/plan.md']);
       setPendingUploads(destination,[{id:'abcdef012345',name:'evidence.txt'}]);
     }
-    check(readPreference('assistant-draft:'+destination,'')===field.value&&pendingUploads(destination)[0]?.id==='abcdef012345','Conflict retains saved task and uploads');
+    check(readPreference('assistant-draft:'+destination,'')===field.value&&pendingUploads(destination)[0]?.id==='abcdef012345','Rejection retains saved task and uploads');
     chatStatus=200;
     q('#send-message').click();q('#send-message').click();
     await settle();
     const sentInline=requests.filter(r=>r.url==='/api/board/chat').slice(beforeInline+1);
     check(sentInline.length===1&&sentInline[0].body.invocation.skill_id==='user','Only explicit Send invokes selected source once');
     check(sentInline[0].body.message==='Preserve my task\nwith details','Send preserves task');
-    check(sentInline[0].body.item_id===destination&&!sessionStorage.getItem('assistant-skill:'+destination),'Retry uses destination and clears stored skill');
+    check(sentInline[0].body.item_id===destination&&!localStorage.getItem('assistant-skill:'+destination),'Retry uses destination and clears stored skill');
     check(sentInline[0].body.uploads[0]==='abcdef012345'&&sentInline[0].body.context_paths[0]==='notes/plan.md','Send includes original uploads/context');
     const fresh=mode==='existing'?q('#input'):node;
     check(!fresh.value,'Accepted send empties submitted text');
@@ -192,7 +192,7 @@ window.addEventListener('load',async()=>{
     type(fresh,'');fresh.value='/';fresh.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));
     type(fresh,'/research Keep after removal');await settle();key(fresh,'Enter');
     fresh.previousElementSibling.querySelector('button').click();
-    if(mode==='existing')check(!sessionStorage.getItem('assistant-skill:'+activeId),'Removal clears stored skill');
+    if(mode==='existing')check(!localStorage.getItem('assistant-skill:'+activeId),'Removal clears stored skill');
     check(fresh.value==='Keep after removal'&&document.activeElement===fresh,'Remove skill preserves draft and restores focus');
     type(fresh,'');fresh.value='/';delayTargets=true;
     fresh.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));
@@ -396,15 +396,15 @@ window.addEventListener('load',async()=>{
     source = (STATIC / 'assistant.html').read_text()
     source = re.sub(r'<script src="https://[^\"]+"[^>]*></script>', '', source)
     nav = (STATIC / 'nav-count.js').read_text().replace("commands.src = '/static/commands.js'", f"commands.src = '{STATIC.as_uri()}/commands.js'")
-    if delayed:
+    if without_commands:
+        nav = nav.replace('document.head.appendChild(commands);', '')
+    if without_commands and not handoff:
         setup += """
 const restored='chat:0123456789ab';
 history.replaceState(null,'','?item='+restored+'&from=workspace&file=notes/plan.md');
 localStorage.setItem('assistant-draft:'+restored,JSON.stringify('Use the attachment'));
-sessionStorage.setItem('assistant-skill:'+restored,JSON.stringify(sample.skills[1]));
+localStorage.setItem('assistant-skill:'+restored,JSON.stringify(sample.skills[1]));
 """
-        nav = nav.replace('document.head.appendChild(commands);',
-                          'window.loadPicker=()=>document.head.appendChild(commands);')
         probe = """
 window.addEventListener('load',async()=>{
  let error=null;
@@ -412,14 +412,17 @@ window.addEventListener('load',async()=>{
   await load();
   const field=document.querySelector('#input');
   if(field.value!=='Use the attachment')throw Error('Missing restored draft');
-  field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
-  document.querySelector('#send-message').click();
-  if(requests.some(r=>r.url==='/api/board/chat')||field.value!=='Use the attachment')throw Error('Sent before binding restored');
-  const ready=new Promise(resolve=>window.addEventListener('roosta-commands-ready',resolve,{once:true}));
-  loadPicker();await ready;
   document.querySelector('#send-message').click();
   const posts=requests.filter(r=>r.url==='/api/board/chat');
   if(posts.length!==1||posts[0].body.invocation?.skill_id!=='user'||posts[0].body.context_paths[0]!=='notes/plan.md')throw Error('Wrong restored invocation');
+  for(let i=0;i<80;i++)await Promise.resolve();
+  openItem(restored);
+  const next=document.querySelector('#input');
+  if(next.value||roostaSkillComposers.for(next).selected())throw Error('Accepted draft restored again');
+  next.value='/literal';next.dispatchEvent(new Event('input'));
+  document.querySelector('#send-message').click();
+  const last=requests.filter(r=>r.url==='/api/board/chat').at(-1).body;
+  if(last.invocation||last.message!=='/literal')throw Error('Ordinary chat needs to work without Commands');
  }catch(e){error=e.stack||e.message;}
  const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
 });
@@ -441,7 +444,7 @@ def test_shared_command_interactions(tmp_path, width):
 
 @pytest.mark.parametrize("project", [False, True])
 def test_cross_page_handoff_is_consumed_once(tmp_path, project):
-    result = run_probe(chrome_path(), fixture_page(tmp_path, handoff=True, project=project), 1440, 900, 'command-result')
+    result = run_probe(chrome_path(), fixture_page(tmp_path, handoff=True, project=project, without_commands=True), 1440, 900, 'command-result')
     assert result['error'] is None, result
 
 
@@ -459,6 +462,6 @@ def test_pending_skill_invocation_and_command_retry(tmp_path):
     assert result['error'] is None, result
 
 
-def test_restored_draft_waits_for_picker(tmp_path):
-    result = run_probe(chrome_path(), fixture_page(tmp_path, delayed=True), 1440, 900, 'command-result')
+def test_fresh_tab_restores_bound_draft_without_commands(tmp_path):
+    result = run_probe(chrome_path(), fixture_page(tmp_path, without_commands=True), 1440, 900, 'command-result')
     assert result['error'] is None, result
