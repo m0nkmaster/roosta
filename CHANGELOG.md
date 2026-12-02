@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.9 - 2026-12-02
+
+- Retrying a skill through a changed document link recovers the original result. Edited failed tasks keep their files and can start a fresh invocation.
+- Chats preserves newer rail drafts across tabs and shows recorded failures even when board history is unavailable.
+
 ## 0.26.8 - 2026-12-02
 
 - The new-chat rail restores its selected skill and task after navigation. Archived chats keep their document context without reappearing as unsent drafts.

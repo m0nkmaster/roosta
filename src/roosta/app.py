@@ -83,7 +83,7 @@ from roosta.task_config import (
 )
 from roosta.pulse import build_pulse, project_brief, review_project
 from roosta.usage import UsageStore
-from roosta.workspace import (SOURCE_SUFFIXES, build_catalogue, context_documents, markdown_title,
+from roosta.workspace import (SOURCE_SUFFIXES, build_catalogue, context_documents, markdown_path, markdown_title,
                               read_document, resolve_workspace_text, source_as_markdown, split_front_matter)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -1109,12 +1109,18 @@ async def api_board_chat(body: dict, request: Request = None):
     ):
         return JSONResponse({"error": "Choose a default AI account in Settings and finish its software and model setup.",
                              "settings_url": "/settings#account-setup"}, status_code=503)
+    submitted_document = None
     if is_general_chat_id(item_id):
         item = {**GENERAL_CHAT_ITEM, "id": item_id}
     elif item_id.startswith(DOCUMENT_CHAT_PREFIX):
         # Likewise a document thread is opened from the viewer, not the rail.
-        item = document_chat_item(item_id)
-        if item is None:
+        if "invocation" in body and body.get("draft_token") is not None:
+            relative = markdown_path(item_id[len(DOCUMENT_CHAT_PREFIX):])
+            if relative:
+                submitted_document = DOCUMENT_CHAT_PREFIX + relative
+        # Check the submitted link's receipt before following its current target.
+        item = None if submitted_document else document_chat_item(item_id)
+        if item is None and not submitted_document:
             return JSONResponse({"error": "document not found"}, status_code=404)
     elif item_id.startswith(WORKER_CHAT_PREFIX):
         # A 1:1 with a worker, opened from its Office dossier or its Workers row.
@@ -1144,7 +1150,7 @@ async def api_board_chat(body: dict, request: Request = None):
         item = {**item, "context_documents": documents}
     if "invocation" in body:
         local_ai_settings(request)
-        item_id = item["id"]  # Document path aliases share the router's canonical turn.
+        item_id = submitted_document or item["id"]
         # Skill selection is a one-turn route, including in an existing conversation.
         # Project refresh remains a fresh-chat action. Never queue an explicit invocation.
         fresh_only = isinstance(body["invocation"], dict) and "project" in body["invocation"]
@@ -1158,23 +1164,26 @@ async def api_board_chat(body: dict, request: Request = None):
             receipt = f"{token}:{digest}"
 
         def invocation_guard():
-            if item_id in chat_router.active_items():
+            if item_id in chat_router.active_items() or (
+                submitted_document and submitted_document in chat_router.active_invocation_documents
+            ):
                 return JSONResponse({"error": "Wait for the current turn. No invocation was queued."}, status_code=409)
             if token:
                 try:
-                    history = chat_router.conversation_history(item_id, strict=True)
+                    history = (chat_router.document_invocation_history(item_id, submitted_document) if submitted_document
+                               else chat_router.conversation_history(item_id, strict=True))
                 except (ValueError, OSError):
                     return JSONResponse({"error": "Could not read the conversation. Retry when history is available."}, status_code=503)
                 for entry in history:
                     recorded = entry.get("invocation_receipt", "")
                     if recorded.startswith(token + ":"):
+                        if recorded != receipt:
+                            return JSONResponse({"error": "The original draft already ran. Select the skill again to send a new task."}, status_code=409)
                         if failure := entry.get("invocation_failure"):
                             return JSONResponse(failure, status_code=503, headers={"Roosta-Invocation-Receipt": token})
                         if entry.get("invocation_pending"):
                             return JSONResponse({"error": "The invocation outcome could not be verified. Check the conversation before starting another turn."}, status_code=503)
-                        if recorded == receipt:
-                            return Response(status_code=204)
-                        return JSONResponse({"error": "The original draft already ran. Select the skill again to send a new task."}, status_code=409)
+                        return Response(status_code=204)
                 if fresh_only and history:
                     failure = history[-1].get("invocation_failure", {})
                     if (failure.get("retry_token") == token and failure.get("project")
@@ -1185,6 +1194,14 @@ async def api_board_chat(body: dict, request: Request = None):
 
         if response := invocation_guard():
             return response
+        if submitted_document:
+            item = document_chat_item(submitted_document)
+            if item is None:
+                return JSONResponse({"error": "document not found"}, status_code=404)
+            if item_id != item["id"]:
+                item_id = item["id"]
+                if response := invocation_guard():
+                    return response
     if "uploads" in body:
         try:
             files = await asyncio.to_thread(attachments.describe, UPLOADS_DIR, str(body["item_id"]), body["uploads"])
@@ -1213,6 +1230,8 @@ async def api_board_chat(body: dict, request: Request = None):
             return response
         if receipt:
             selected["invocation_receipt"] = receipt
+            if submitted_document:
+                selected["invocation_document"] = submitted_document
             if fresh_only:
                 selected["invocation_project"] = body["invocation"]["project"]
         if item.get("voice"):

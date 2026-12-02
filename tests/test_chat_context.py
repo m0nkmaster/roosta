@@ -248,7 +248,7 @@ class Element{
 }
 const ids={}, document={createElement:tag=>new Element(tag),
   getElementById:id=>ids[id]??=new Element(id)};
-const activeId='doc:notes/a.md', activeChats=new Set(), pendingApprovals={};
+const activeId='doc:notes/a.md', activeChats=new Set(), pendingApprovals={}, readPreference=()=>null;
 let boardRequest=1, appliedBoardRequest=1;
 const message=text=>({role:'user',text});
 const old=[message('first segment')], next=message('second segment');

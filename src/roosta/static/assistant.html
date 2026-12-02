@@ -434,9 +434,9 @@ function writeDraftPart(kind,id,value){
   writePreference('assistant-'+kind+':'+id,value);
   if(value && isUnsentChat(id)) writePreference('assistant-displaced:'+id,true);
 }
-function retireDraft(id){
+function retireDraft(id,fromBoard=false){
   const key='assistant-displaced:'+id;
-  if(readPreference(key,false)) writePreference(key,null);
+  if(readPreference(key,false) && !(fromBoard && readPreference('assistant-failure:'+id,null))) writePreference(key,null);
 }
 function storageNotice(){
   showClosedNotice('Browser storage is unavailable. Keep this page open and retry Send.',{heading:'Draft could not be verified',error:true});
@@ -481,7 +481,10 @@ function draftKeys(){
     function clearBinding() {
       bindings.delete(draft);
       writePreference(storageKey, null);
-      if (draft === 'new-chat-box') writePreference('assistant-draft:'+draft, null);
+      if (draft === 'new-chat-box') {
+        writePreference('assistant-draft:'+draft, null);
+        railText='';
+      }
     }
     const panel = el('div', '', 'skill-composer'); panel.hidden = true;
     const visibility = new MutationObserver(() => { if (input.hidden) close(); syncPanel(); });
@@ -507,7 +510,11 @@ function draftKeys(){
       if (!selected) return;
       bound.append(el('span', selected.project ? `Project refresh: ${selected.project} ` : `Skill: ${selected.name} — ${selected.source} · ${selected.path} `));
       const remove = el('button', selected.project ? 'Remove refresh' : 'Remove skill', 'btn btn-sm btn-ghost-secondary'); remove.type = 'button';
-      remove.onclick = () => { clearBinding(); showBound(); input.focus(); }; bound.append(remove);
+      remove.onclick = () => {
+        if (draft === 'new-chat-box' && refreshRailDraft()) return;
+        clearBinding(); showBound(); input.focus();
+      };
+      bound.append(remove);
     }
     function highlight() {
       [...options.children].forEach((node, i) => {
@@ -525,6 +532,7 @@ function draftKeys(){
     }
     function select(choice) {
       const match = query(); if (!active || !match) return;
+      if (draft === 'new-chat-box' && refreshRailDraft()) { close(); return; }
       bind(choice);
       // Remove only the slash/query and its separating space, never the task or context.
       input.value = input.value.slice(match[0].length).replace(/^[ \t]+/, '');
@@ -1181,6 +1189,17 @@ function syncConversation(id){
     else bubble.insertAdjacentHTML('beforeend',`<div class="err-line">${esc(failure)}</div>`);
     changed=true;
   }
+  const failure=readPreference('assistant-failure:'+id,null);
+  const fallback=c.log.querySelector('.receipt-failure');
+  const savedError=failure && c.log.querySelector(`[data-draft-token="${CSS.escape(failure.token)}"] .err-line`);
+  const needsFallback=failure && !savedError;
+  if(fallback && (!needsFallback || fallback.dataset.token!==failure.token)){
+    fallback.remove(); changed=true;
+  }
+  if(needsFallback && fallback?.dataset.token!==failure.token){
+    c.log.insertAdjacentHTML('beforeend',`<div class="msg ai receipt-failure" data-token="${escAttr(failure.token)}"><div class="who">Assistant</div><div class="bubble err-line">${esc(failure.error)}</div></div>`);
+    changed=true;
+  }
   // A card the live stream never delivered (queued turn, dropped stream, reload).
   (pendingApprovals[id]||[]).forEach(p=>{
     if(!p.run_id||c.log.querySelector(`.approval[data-run="${CSS.escape(p.run_id)}"]`)) return;
@@ -1241,9 +1260,9 @@ async function load(){
   chatContexts=d.chat_contexts||{};
   if(Array.isArray(d.chats)){
     chats=d.chats;
-    for(const row of chats) retireDraft(row.id);
+    for(const row of chats) retireDraft(row.id,true);
   }
-  for(const [id,history] of Object.entries(chatHistories)) if(history.length) retireDraft(id);
+  for(const [id,history] of Object.entries(chatHistories)) if(history.length) retireDraft(id,true);
   pendingApprovals=d.pending_approvals&&typeof d.pending_approvals==='object'?d.pending_approvals:{};
   chatProgress=d.chat_progress||{};
   activeChats=new Set(Array.isArray(d.active_chat_ids)?d.active_chat_ids:[]);
@@ -1608,7 +1627,7 @@ function openItem(id){
     try{
       const bound=Boolean(picker.selected());
       if(bound) flushPreferences();
-      if(picker.refresh(bound)){
+      if(picker.refresh(bound) || (bound && readPreference(draftKey,'',true)!==submitted)){
         input.value=readPreference(draftKey,'',true); autosizeComposer(input); return;
       }
     }catch{
@@ -1616,8 +1635,20 @@ function openItem(id){
       return;
     }
     let binding=picker.selected();
-    if(binding && !binding.draftToken){ picker.bind(binding); binding=picker.selected(); }
     if(!value && (binding || !pendingUploads(id).length)) return;
+    if(binding){
+      const recorded=(chatHistories[id]||[]).find(entry=>entry.invocation_failure &&
+        entry.invocation_receipt?.split(':',1)[0]===binding.draftToken);
+      const failure=readPreference('assistant-failure:'+id,null);
+      const failedTask=recorded?.text ?? (failure?.token===binding.draftToken ? failure.message : null);
+      if(recorded?.invocation_failure.retry_token){
+        writePreference('assistant-skill:'+id,{...binding,draftToken:recorded.invocation_failure.retry_token});
+        picker.refresh();
+      }else if(!binding.draftToken || (failedTask!=null && value!==failedTask)){
+        picker.bind(binding);
+      }
+      binding=picker.selected();
+    }
     const invocation=binding && (binding.id?{skill_id:binding.id}:{project:binding.project});
     const request=send(id,value,invocation?{invocation,draft_token:binding.draftToken}:{});
     if(!request) return;
@@ -1626,8 +1657,12 @@ function openItem(id){
       const controller=window.roostaSkillComposers.for(current);
       try{ controller.refresh(Boolean(binding)); }catch{ storageNotice(); return; }
       if(controller.selected()!==binding) return;
+      const saved=readPreference(draftKey,'');
+      if(binding && saved && current.value!==saved && saved!==submitted){
+        current.value=saved; controller.bind(binding); autosizeComposer(current); return;
+      }
       if(c.draftRevision===revision && current.value===submitted) current.value='';
-      if(c.draftRevision===revision && readPreference(draftKey,'')===submitted){
+      if(c.draftRevision===revision && saved===submitted){
         writePreference(draftKey,null);
       }
       controller.clear(binding);
@@ -1720,6 +1755,8 @@ function send(id,message,extra={}){
     storageNotice();
     return false;
   }
+  const failureKey='assistant-failure:'+id;
+  const previousFailure=extra.invocation && readPreference(failureKey,null);
   const sent=Boolean(message||uploads.length);
   if(uploads.length&&!extra.invocation){ setPendingUploads(id,[]); renderUploads(id); }
   const payload=JSON.stringify({...extra,item_id:id,message,context_paths:context,
@@ -1761,13 +1798,16 @@ function send(id,message,extra={}){
   }
   function reconcileReceipt(){
     userRow?.remove(); ai?.remove();
-    c.stream=null; c.busy=false; load();
+    c.stream=null; c.busy=false; activeChats.delete(id); load();
   }
   if(!queued) startReply();
   if(extra.invocation){ c.invocationPending=true; renderUploads(id); }
   const request=fetch('/api/board/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:payload});
   request.then(async res=>{
-      if(res.ok && extra.invocation) retireDraft(id);
+      if(res.ok && extra.invocation){
+        retireDraft(id);
+        if(previousFailure && previousFailure.token===readPreference(failureKey,null)?.token) writePreference(failureKey,null);
+      }
       if(res.ok && extra.invocation && uploads.length){
         try{
           setPendingUploads(id,pendingUploads(id,true).filter(current=>!uploads.some(sent=>sent.id===current.id)));
@@ -1785,6 +1825,8 @@ function send(id,message,extra={}){
       }
       if(!res.ok){
         const detail=await res.json().catch(()=>({}));
+        const recorded=extra.draft_token && res.headers?.get('Roosta-Invocation-Receipt')===extra.draft_token;
+        if(recorded) writePreference(failureKey,{token:extra.draft_token,message,error:detail.error});
         if(detail.retry_token && extra.draft_token){
           const key='assistant-skill:'+id, binding=readPreference(key,null);
           if(binding?.draftToken===extra.draft_token){
@@ -1792,9 +1834,9 @@ function send(id,message,extra={}){
             if(activeId===id) window.roostaSkillComposers.for(document.getElementById('input'))?.refresh();
           }
         }
-        if(extra.draft_token && res.headers?.get('Roosta-Invocation-Receipt')===extra.draft_token){
-          retireDraft(id);
-          reconcileReceipt(); return;
+        if(recorded){
+          if(isGeneralChatId(id) && readPreference('assistant-skill:'+id,null)) writePreference('assistant-displaced:'+id,true);
+          reconcileReceipt(); syncConversation(id); return;
         }
         throw new Error(detail.error||'Could not start ('+res.status+').');
       }
@@ -1987,17 +2029,27 @@ document.querySelector('.rail-tabs').addEventListener('click',e=>{
 const askBox=document.getElementById('ask-box');
 const railPicker=window.roostaSkillComposers.attach(askBox,'new-chat-box');
 const railDraftKey='assistant-draft:new-chat-box';
-if(railPicker.selected()) askBox.value=readPreference(railDraftKey,'');
+let railText=readPreference(railDraftKey,'');
+if(railPicker.selected()) askBox.value=railText;
+function refreshRailDraft(){
+  const changed=railPicker.refresh(Boolean(railPicker.selected()));
+  const saved=readPreference(railDraftKey,'',Boolean(railPicker.selected()));
+  if(!changed && saved===railText) return false;
+  askBox.value=railText=saved;
+  return true;
+}
 askBox.addEventListener('input',()=>{
-  if(railPicker.selected()) writePreference(railDraftKey,askBox.value);
+  try{
+    if(!refreshRailDraft() && railPicker.selected()) writePreference(railDraftKey,railText=askBox.value);
+  }catch{ storageNotice(); }
 });
 let newChatPending=false;
 function sendNewChat(){
   if(newChatPending) return;
   const message=askBox.value.trim(); if(!message) return;
   try{
-    if(railPicker.refresh(Boolean(railPicker.selected()))){
-      askBox.value=readPreference(railDraftKey,''); return;
+    if(refreshRailDraft() || (railPicker.selected() && askBox.value!==railText)){
+      askBox.value=railText; return;
     }
   }catch{ storageNotice(); return; }
   const skill=railPicker.selected();
@@ -2010,7 +2062,8 @@ function sendNewChat(){
       request.finally(()=>{ newChatPending=false; });
     }
   }else send(activeId,message);
-  askBox.value='';
+  try{ if(refreshRailDraft()) return; }catch{ storageNotice(); return; }
+  askBox.value=railText='';
   railPicker.clear(skill);
 }
 document.getElementById('send-new-chat').onclick=sendNewChat;

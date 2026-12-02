@@ -464,6 +464,8 @@ class ConversationHistoryStore:
                     item["at"] = entry["at"]
                 if entry["role"] == "user" and isinstance(entry.get("invocation_receipt"), str):
                     item["invocation_receipt"] = entry["invocation_receipt"]
+                    if isinstance(entry.get("invocation_document"), str):
+                        item["invocation_document"] = entry["invocation_document"]
                     if entry.get("invocation_pending") is True:
                         item["invocation_pending"] = True
                     if isinstance(entry.get("invocation_failure"), dict):
@@ -517,7 +519,7 @@ class ConversationHistoryStore:
         return self._read_all()
 
     def append(self, item_id: str, role: str, text: str, attachments: list[dict] | None = None,
-               invocation_receipt: str | None = None) -> None:
+               invocation_receipt: str | None = None, invocation_document: str | None = None) -> None:
         clean = str(text).strip()
         files = self._normalise_attachments(attachments) if role == "user" else []
         if not item_id or role not in self._ROLES or not (clean or files):
@@ -530,6 +532,8 @@ class ConversationHistoryStore:
         if invocation_receipt:
             entry["invocation_receipt"] = invocation_receipt
             entry["invocation_pending"] = True
+            if invocation_document:
+                entry["invocation_document"] = invocation_document
         history.append(entry)
         histories[item_id] = history
         paths.write_json(self._path, histories)
@@ -809,6 +813,7 @@ class ChatRouter:
         self._sending: dict[asyncio.Task, str] = {}
         self.active_progress: dict[str, dict] = {}
         self._active_runs: dict[str, asyncio.Task] = {}
+        self.active_invocation_documents: set[str] = set()
         self._message_queues: dict[str, deque[tuple[dict, str]]] = {}
 
     def forget(self, item_id: str) -> None:
@@ -821,6 +826,13 @@ class ChatRouter:
 
     def conversation_history(self, item_id: str, *, strict=False) -> list[dict[str, str]]:
         return self._persistent_history.read(item_id, strict=strict) if self._persistent_history else []
+
+    def document_invocation_history(self, item_id: str, submitted_id: str) -> list[dict]:
+        if not self._persistent_history:
+            return []
+        histories = self._persistent_history._read_all(strict=True)
+        return [entry for thread, rows in histories.items() for entry in rows
+                if thread == item_id or entry.get("invocation_document") == submitted_id]
 
     def conversation_histories(self) -> dict[str, list[dict[str, str]]]:
         return self._persistent_history.read_all() if self._persistent_history else {}
@@ -974,6 +986,8 @@ class ChatRouter:
             if self._active_runs.get(item_id) is not task:
                 return
             self._active_runs.pop(item_id)
+            if submitted_document:
+                self.active_invocation_documents.discard(submitted_document)
             self.active_progress.pop(item_id, None)
             queue = self._message_queues.get(item_id)
             if queue:
@@ -982,6 +996,9 @@ class ChatRouter:
                     self._message_queues.pop(item_id)
                 self._launch_turn(item_id, next_item, next_message)
 
+        submitted_document = item.get("invocation_document")
+        if submitted_document:
+            self.active_invocation_documents.add(submitted_document)
         progress("Reply running")
         task = asyncio.create_task(produce(), name=f"chat-{item_id[:80]}")
         self._active_runs[item_id] = task
@@ -1045,7 +1062,7 @@ class ChatRouter:
                 if (message or uploads) and self._persistent_history:
                     self._persistent_history.append(item_id, "user", message, [
                         {key: upload.get(key) for key in ("id", "name", "size", "image")}
-                        for upload in uploads], receipt)
+                        for upload in uploads], receipt, item.get("invocation_document"))
                     receipt_recorded = bool(receipt)
                 awaiting_dispatch = receipt_recorded
                 if item.get("invoked_skill") and not awaiting_dispatch:

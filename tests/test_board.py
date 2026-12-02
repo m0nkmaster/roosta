@@ -1955,13 +1955,13 @@ def test_idle_poll_does_not_yank_chat_scroll():
     fn = re.search(r"function syncConversation\(id\)\{.*?\n\}", html, re.S)
     assert fn, "syncConversation not found"
     js = _reply_progress_js(html) + fn.group(0) + """
-const chatContexts={}, activeId=null;
+const chatContexts={}, activeId=null, readPreference=()=>null;
 let scrolls=0, pending=null;
 const scrollLog=()=>scrolls++, renderHistory=()=>{}, clearQueuedNotes=()=>{};
 const assert=require('node:assert/strict');
 const chatProgress={};
 const document={createElement:()=>({dataset:{}, lastElementChild:statusNode(), remove(){pending=null;}})};
-const log={querySelector:()=>pending, appendChild:row=>{pending=row;}};
+const log={querySelector:sel=>sel==='.server-progress'?pending:null, appendChild:row=>{pending=row;}};
 const convos={a:{log, seeded:true, busy:false, historyCount:1}};
 const chatHistories={a:[{}]}, activeChats=new Set(), pendingApprovals={};
 const out=[];
@@ -3324,7 +3324,7 @@ def test_assistant_restores_approval_cards_missed_by_the_stream():
     assert "div.dataset.run=runId" in html
     fn = re.search(r"function syncConversation\(id\)\{.*?\n\}", html, re.S)
     js = _reply_progress_js(html) + fn.group(0) + """
-const chatContexts={}, activeId=null;
+const chatContexts={}, activeId=null, readPreference=()=>null;
 const shown=new Set(), rendered=[];
 const scrollLog=()=>{}, renderHistory=()=>{}, clearQueuedNotes=()=>{};
 const CSS={escape:s=>s}, document={createElement:()=>({})};

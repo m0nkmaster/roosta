@@ -352,6 +352,53 @@ def test_recorded_draft_retry(catalogue, monkeypatch, fake_chat_connection, proj
     asyncio.run(scenario())
 
 
+def test_document_receipt_survives_link_retarget(catalogue, monkeypatch, fake_chat_connection):
+    from test_chat_context import capture_turns, router_at
+    workspace, _, core = catalogue
+    skill(core, 'research')
+    (workspace / 'monday.md').write_text('# Monday')
+    (workspace / 'tuesday.md').write_text('# Tuesday')
+    link = workspace / 'current.md'
+    link.symlink_to('monday.md')
+    monkeypatch.setattr(appmod, 'chat_router', router_at(workspace))
+    monkeypatch.setattr(appmod, 'setup_item', lambda board: None)
+    calls = capture_turns(monkeypatch)
+    body = {'item_id': 'doc:./current.md', 'invocation': {
+        'skill_id': skills.invocation_catalogue(workspace, core)[0]['id']},
+        'message': 'Review the note', 'draft_token': 'original'}
+
+    async def scenario():
+        async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url='http://localhost') as client:
+            async def post(**changes):
+                return await client.post('/api/board/chat', json={**body, **changes})
+
+            # Retarget before the first turn has even written its transcript.
+            router = appmod.chat_router
+            lock = router._topic_locks.setdefault('doc:monday.md', asyncio.Lock())
+            async with lock:
+                first = asyncio.create_task(post())
+                async with asyncio.timeout(3):
+                    while 'doc:monday.md' not in router.active_items():
+                        await asyncio.sleep(0)
+                link.unlink()
+                link.symlink_to('tuesday.md')
+                assert (await post()).status_code == 409
+                assert not calls
+            assert (await first).status_code == 200
+            monkeypatch.setattr(appmod, 'chat_router', router_at(workspace))
+            link.unlink()
+            assert (await post(item_id='doc:current.md')).status_code == 204
+            assert (await post(draft_token='new')).status_code == 404
+            link.symlink_to('tuesday.md')
+            assert (await post()).status_code == 204
+            assert (await post(message='Different task')).status_code == 409
+            assert len(calls) == 1
+            assert (await post(draft_token='new')).status_code == 200
+            assert len(calls) == 2 and 'tuesday.md' in calls[-1][1]
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize('failure_point', ['session', 'session_runtime', 'history_failure', 'spawn', 'pi_handshake', 'after_dispatch', 'mid_stream'])
 def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, failure_point):
     from roosta import ai_backend
@@ -420,6 +467,8 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
                 assert 'disk full' in first.json()['error']
                 assert 'could not be verified' in replay.json()['error'] and not dispatched
                 return
+            edited = await post(message='Revised task')
+            assert edited.status_code == 409 and header not in edited.headers
             assert replay.headers[header] == body['draft_token']
             if failure_point in ('after_dispatch', 'mid_stream'):
                 assert first.status_code == 200 and 'Provider stopped' in first.text
