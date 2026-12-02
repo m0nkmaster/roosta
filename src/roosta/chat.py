@@ -462,6 +462,8 @@ class ConversationHistoryStore:
                     item["attachments"] = files
                 if isinstance(entry.get("at"), str) and entry["at"]:
                     item["at"] = entry["at"]
+                if entry["role"] == "user" and isinstance(entry.get("invocation_receipt"), str):
+                    item["invocation_receipt"] = entry["invocation_receipt"]
                 history.append(item)
         return history
 
@@ -504,13 +506,14 @@ class ConversationHistoryStore:
             }
         return {}
 
-    def read(self, item_id: str) -> list[dict[str, str]]:
-        return self._read_all().get(item_id, [])
+    def read(self, item_id: str, *, strict=False) -> list[dict[str, str]]:
+        return self._read_all(strict=strict).get(item_id, [])
 
     def read_all(self) -> dict[str, list[dict[str, str]]]:
         return self._read_all()
 
-    def append(self, item_id: str, role: str, text: str, attachments: list[dict] | None = None) -> None:
+    def append(self, item_id: str, role: str, text: str, attachments: list[dict] | None = None,
+               invocation_receipt: str | None = None) -> None:
         clean = str(text).strip()
         files = self._normalise_attachments(attachments) if role == "user" else []
         if not item_id or role not in self._ROLES or not (clean or files):
@@ -520,6 +523,8 @@ class ConversationHistoryStore:
         entry = {"role": role, "text": clean, "at": datetime.now(timezone.utc).isoformat()}
         if files:
             entry["attachments"] = files
+        if invocation_receipt:
+            entry["invocation_receipt"] = invocation_receipt
         history.append(entry)
         histories[item_id] = history
         paths.write_json(self._path, histories)
@@ -801,8 +806,8 @@ class ChatRouter:
         if self._persistent_history:
             self._persistent_history.clear(item_id)
 
-    def conversation_history(self, item_id: str) -> list[dict[str, str]]:
-        return self._persistent_history.read(item_id) if self._persistent_history else []
+    def conversation_history(self, item_id: str, *, strict=False) -> list[dict[str, str]]:
+        return self._persistent_history.read(item_id, strict=strict) if self._persistent_history else []
 
     def conversation_histories(self) -> dict[str, list[dict[str, str]]]:
         return self._persistent_history.read_all() if self._persistent_history else {}
@@ -1007,7 +1012,7 @@ class ChatRouter:
                 if (message or uploads) and self._persistent_history:
                     self._persistent_history.append(item_id, "user", message, [
                         {key: upload.get(key) for key in ("id", "name", "size", "image")}
-                        for upload in uploads])
+                        for upload in uploads], item.get("invocation_receipt"))
                 if item.get("invoked_skill"):
                     yield {"kind": "invocation_accepted", "run_id": run_id}
                 sid = await self._ensure_session(item_id, item, record, connection_id)

@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -100,7 +101,6 @@ def test_discovery_root_cannot_redirect_outside_its_owner(catalogue, scope):
 
 
 def test_selected_source_reaches_actual_actor_prompt(catalogue, monkeypatch, fake_chat_connection):
-    import uuid
     from test_chat_context import router_at, capture_turns, use_sessions
     workspace, home, core = catalogue
     skill(workspace / '.agents/skills', 'research')
@@ -217,7 +217,7 @@ def test_invocation_api_validation_duplicate_activation_and_origin(catalogue, mo
     existing = 'chat:2123456789ab'
     class Router:
         sessions = SimpleNamespace(has_item=lambda item: item in active or item == existing)
-        conversation_history = lambda self, item: [{'role': 'user', 'text': 'Earlier task'}] if item == existing else []
+        known_item = lambda self, item: {'id': existing} if item == existing else None
         active_items = lambda self: list(active)
         def start_turn(self, item_id, item, message):
             calls.append((item_id, item, message))
@@ -288,4 +288,56 @@ def test_invocation_api_validation_duplicate_activation_and_origin(catalogue, mo
             response = await client.post('/api/board/chat', json={'item_id': 'chat:1123456789ab', 'message': '/run literal text'})
             assert response.status_code == 200 and calls[-1][2] == '/run literal text'
             assert 'invoked_skill' not in calls[-1][1]
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("project", [False, True])
+def test_recorded_draft_retry(catalogue, monkeypatch, fake_chat_connection, project):
+    from test_chat_context import capture_turns, router_at, use_sessions
+    workspace, _, core = catalogue
+    skill(core, 'project-refresh')
+    readme = workspace / 'projects/pilot/README.md'
+    readme.parent.mkdir(parents=True)
+    readme.write_text('# Pilot')
+    selection = {'project': 'projects/pilot/README.md'} if project else {
+        'skill_id': skills.invocation_catalogue(workspace, core)[0]['id']}
+    router = router_at(workspace)
+    monkeypatch.setattr(appmod, 'chat_router', router)
+    monkeypatch.setattr(appmod, 'setup_item', lambda board: None)
+    async def create():
+        return str(uuid.uuid4())
+    use_sessions(monkeypatch, create)
+    calls = capture_turns(monkeypatch)
+    item = 'chat:0123456789ab'
+    body = {'item_id': item, 'invocation': selection, 'message': 'Original task', 'draft_token': 'first-draft'}
+
+    async def scenario():
+        async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url='http://localhost') as client:
+            async def post(**changes):
+                return await client.post('/api/board/chat', json={**body, **changes})
+
+            if project:
+                with monkeypatch.context() as patch:
+                    def disk_full(*args):
+                        raise OSError('disk full')
+                    patch.setattr(router._persistent_history, 'append', disk_full)
+                    assert (await post()).status_code == 503
+                assert router.sessions.binding(item) and not router.sessions.get(item)
+                assert not router.conversation_history(item) and not calls
+            # The browser loses the response. A new router sees only durable state.
+            assert (await post()).status_code == 200
+            restored = router_at(workspace)
+            monkeypatch.setattr(appmod, 'chat_router', restored)
+            assert (await post()).status_code == 204
+            assert (await post(message='Edited task')).status_code == 409
+            assert len(calls) == 1
+            assert len([row for row in restored.conversation_history(item) if row['role'] == 'user']) == 1
+            response = await post(draft_token='second-draft')
+            assert response.status_code == (409 if project else 200)
+            assert len(calls) == (1 if project else 2)
+            if project:
+                restored._persistent_history.clear(item)
+                # A real provider session still marks the conversation as used.
+                assert restored.sessions.get(item)
+                assert (await post()).status_code == 409
     asyncio.run(scenario())

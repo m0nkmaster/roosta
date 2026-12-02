@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import json
 import logging
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import FastAPI, Request, Depends, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -1161,10 +1162,34 @@ async def api_board_chat(body: dict, request: Request = None):
         # Skill selection is a one-turn route, including in an existing conversation.
         # Project refresh remains a fresh-chat action. Never queue an explicit invocation.
         fresh_only = isinstance(body["invocation"], dict) and "project" in body["invocation"]
-        if (item_id in chat_router.active_items() or (fresh_only and (
-                not is_general_chat_id(item_id) or chat_router.sessions.has_item(item_id)
-                or chat_router.conversation_history(item_id)))):
-            return JSONResponse({"error": "Wait for the current turn, or start a fresh chat for project refresh. No invocation was queued."}, status_code=409)
+        token = body.get("draft_token")
+        receipt = None
+        if token is not None:
+            if not isinstance(token, str) or not re.fullmatch(r"[a-zA-Z0-9-]{1,80}", token):
+                return JSONResponse({"error": "Invalid draft token."}, status_code=400)
+            submitted = [body.get(key) for key in ("message", "invocation", "context_paths", "uploads")]
+            digest = hashlib.sha256(json.dumps(submitted, sort_keys=True).encode()).hexdigest()
+            receipt = f"{token}:{digest}"
+
+        def invocation_guard():
+            if item_id in chat_router.active_items():
+                return JSONResponse({"error": "Wait for the current turn. No invocation was queued."}, status_code=409)
+            if token:
+                try:
+                    history = chat_router.conversation_history(item_id, strict=True)
+                except (ValueError, OSError):
+                    return JSONResponse({"error": "Could not read the conversation. Retry when history is available."}, status_code=503)
+                for entry in history:
+                    recorded = entry.get("invocation_receipt", "")
+                    if recorded == receipt:
+                        return Response(status_code=204)
+                    if recorded.startswith(token + ":"):
+                        return JSONResponse({"error": "The original draft already ran. Select the skill again to send a new task."}, status_code=409)
+            if fresh_only and (not is_general_chat_id(item_id) or chat_router.known_item(item_id)):
+                return JSONResponse({"error": "Start a fresh chat for project refresh. No invocation was queued."}, status_code=409)
+
+        if response := invocation_guard():
+            return response
         message = body.get("message")
         if not isinstance(message, str) or not message.strip() or len(message) > 16000:
             return JSONResponse({"error": "Provide a task or context (up to 16000 characters)."}, status_code=400)
@@ -1174,9 +1199,10 @@ async def api_board_chat(body: dict, request: Request = None):
         except (ValueError, OSError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         # Re-check after catalogue IO: simultaneous activations must not queue a second invocation.
-        if (item_id in chat_router.active_items() or (fresh_only and (
-                chat_router.sessions.has_item(item_id) or chat_router.conversation_history(item_id)))):
-            return JSONResponse({"error": "This invocation already started. Open its chat to see progress."}, status_code=409)
+        if response := invocation_guard():
+            return response
+        if receipt:
+            selected["invocation_receipt"] = receipt
         if item.get("voice"):
             selected["voice"] = item["voice"] + "\n\n" + selected["voice"]
         item = {**item, **selected}

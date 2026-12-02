@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.5 - 2026-12-02
+
+- Retrying a recorded skill draft opens its result without running the skill twice. Project refresh can retry when its first message failed to save.
+- Chats keeps displaced unsent drafts accessible. Confirmed commands wait for the board to load successfully before opening their chat.
+
 ## 0.26.4 - 2026-12-02
 
 - Assistant keeps explicit drafts and uploads when an account is disconnected. Fresh tabs restore the selected skill or project, and confirmed handoffs work even when the Commands menu fails to load.

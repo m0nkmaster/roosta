@@ -22,7 +22,7 @@ Object.defineProperty(crypto, 'randomUUID', {value: undefined}); // plain HTTP L
 if(window === top){ localStorage.clear(); sessionStorage.clear(); }
 window.setInterval=()=>0;
 const requests=[];
-let unavailable=false, delayTargets=false, workerStart, chatStatus=200, holdChat, finishChat;
+let boardUnavailable=false, unavailable=false, delayTargets=false, workerStart, chatStatus=200, holdChat, finishChat;
 const targetWaiters=[];
 const state={document:{items:[],later:[],closed:[]},agent_up:true,chats:[],chat_histories:{},health:{ok:true},active_chat_ids:[]};
 window.fetch=async (url,options={})=>{
@@ -30,7 +30,10 @@ window.fetch=async (url,options={})=>{
   if(options.method==='POST') requests.push({url,body});
   let value={};
   if(url==='/api/commands/targets') { if(unavailable)throw Error('Catalogue unavailable');value=(delayTargets && await new Promise(resolve=>targetWaiters.push(resolve))) || sample; }
-  else if(url.startsWith('/api/board?')) value=state;
+  else if(url.startsWith('/api/board?')){
+    if(boardUnavailable)return {ok:false,status:503,json:async()=>({error:'Unavailable'})};
+    value=state;
+  }
   else if(url==='/api/changelog') value={version:'0.25.0'};
   else if(url==='/api/pages') value=[];
   else if(url==='/api/chat-ideas') value={ideas:[]};
@@ -43,6 +46,8 @@ window.fetch=async (url,options={})=>{
   else if(url.startsWith('/api/tasks/'))value={status:'running',skill:'workspace-gardener'};
   else if(url==='/api/board/chat'){
     if(holdChat)await new Promise(resolve=>{finishChat=resolve;});
+    if(chatStatus===0)throw Error('Response lost');
+    if(chatStatus===204)return new Response(null,{status:204});
     if(chatStatus!==200)return {ok:false,status:chatStatus,json:async()=>({error:'Rejected invocation'})};
     const events=[{kind:'progress',label:'Thinking'}, {kind:'text',text:'Fixture result'}, {kind:'_close'}];
     return new Response(events.map(ev=>'data: '+JSON.stringify({...ev,item_id:body.item_id,run_id:'fixture-run'})+'\n\n').join(''),{status:200,headers:{'Content-Type':'text/event-stream'}});
@@ -272,6 +277,26 @@ window.addEventListener('load',async()=>{
   check(q('#input').value==='New topic','Chat topic is a draft');
   check(requests.filter(r=>r.url==='/api/board/chat').length===before,'New chat does not auto-send');
   check(contextFor(activeId)[0]==='notes/plan.md','Chosen context displayed');
+  for(const command of ['chat','skill','refresh project']){
+    openItem(NEW_CHAT);
+    const previous=activeId, field=q('#input');
+    const binding=command==='chat'?null:sample.skills[1];
+    if(binding)roostaSkillComposers.for(field).bind(binding);
+    type(field,'Unsent '+command);
+    open();await choose(command);
+    if(command==='skill')await choose('user .agents');
+    if(command==='refresh project')await choose('Pilot');
+    type(q('#command-task'),'New destination');clickPrimary();await settle();
+    const destination=activeId;
+    check(previous!==destination,'Command opened its own conversation');
+    await load();
+    const rows=document.querySelectorAll('#rail [data-id="'+previous+'"]');
+    check(rows.length===1 && rows[0].textContent.includes('Unsent '+command),'One discoverable displaced draft');
+    rows[0].click();
+    check(activeId===previous && q('#input').value==='Unsent '+command,'Reopened original unsent text');
+    check(roostaSkillComposers.for(q('#input')).selected()?.id===binding?.id,'Reopened original binding');
+    check(document.querySelectorAll('#rail [data-id="'+previous+'"]').length===1,'Active draft has one row');
+  }
   // Page navigation/help remain discoverable without any AI or target API availability.
   unavailable=true;open();await choose('open');
   check(q('#command-options').textContent.includes('Settings'),'Local destinations survive catalogue failure');
@@ -286,6 +311,7 @@ window.addEventListener('load',async()=>{
     if handoff:
         setup += "const projectRefresh=" + json.dumps(project) + ";\n"
         setup += """
+boardUnavailable=true;
 if(projectRefresh)chatStatus=409;
 const handoffKey='roosta-command-11111111111111111111111111111111';
 sessionStorage.setItem(handoffKey,JSON.stringify({message:'One-off task',...(projectRefresh?{invocation:{project:sample.projects[0].path}}:{skill:sample.skills[1]})}));
@@ -295,6 +321,9 @@ history.replaceState(null,'','?command='+handoffKey);
 window.addEventListener('load',async()=>{
  let error=null;
  try {
+  for(let i=0;i<80;i++)await Promise.resolve();
+  if(!sessionStorage.getItem(handoffKey)||requests.some(r=>r.url==='/api/board/chat'))throw Error('Failed board load consumed the command');
+  boardUnavailable=false;await Promise.all([load(),load()]);
   for(let i=0;i<80;i++)await Promise.resolve();
   const sent=requests.filter(r=>r.url==='/api/board/chat');
   if(sent.length!==1||(projectRefresh?sent[0].body.invocation.project!==sample.projects[0].path:sent[0].body.invocation.skill_id!=='user'))throw Error('Cross-page dispatch must run once');
@@ -363,6 +392,7 @@ window.addEventListener('load',async()=>{
   writePreference('assistant-context:'+destination,['notes/plan.md']);
   openItem(destination);await settle();chatStatus=200;q('#send-message').click();await settle();
   const retried=posts().at(-1).body;
+  check(retried.draft_token && retried.draft_token===rejected.draft_token,'Rejected draft retries with its original token');
   check(retried.item_id===destination && retried.message===rejected.message && retried.invocation.skill_id==='user' && retried.uploads[0]==='abcdef012348' && retried.context_paths[0]==='notes/plan.md','Rail retry includes destination context and files');
   const field=q('#input');
   roostaSkillComposers.for(field).bind(sample.skills[0]);type(field,'First task');
@@ -412,11 +442,19 @@ window.addEventListener('load',async()=>{
   await load();
   const field=document.querySelector('#input');
   if(field.value!=='Use the attachment')throw Error('Missing restored draft');
+  chatStatus=0;
   document.querySelector('#send-message').click();
   const posts=requests.filter(r=>r.url==='/api/board/chat');
   if(posts.length!==1||posts[0].body.invocation?.skill_id!=='user'||posts[0].body.context_paths[0]!=='notes/plan.md')throw Error('Wrong restored invocation');
   for(let i=0;i<80;i++)await Promise.resolve();
   openItem(restored);
+  const retryField=document.querySelector('#input');
+  if(retryField.value!=='Use the attachment')throw Error('Lost response cleared the draft');
+  chatStatus=204;document.querySelector('#send-message').click();
+  const replay=requests.filter(r=>r.url==='/api/board/chat').at(-1).body;
+  if(!replay.draft_token||replay.draft_token!==posts[0].body.draft_token)throw Error('Retry changed identity');
+  for(let i=0;i<80;i++)await Promise.resolve();
+  chatStatus=200;openItem(restored);
   const next=document.querySelector('#input');
   if(next.value||roostaSkillComposers.for(next).selected())throw Error('Accepted draft restored again');
   next.value='/literal';next.dispatchEvent(new Event('input'));

@@ -1171,7 +1171,12 @@ async function load(){
   for(const id of [...openedChats].reverse()){
     if(id!==selected&&threads.size<20) threads.append('thread',id);
   }
-  try{ d=await (await fetch('/api/board?'+threads)).json(); }catch(e){ return; }
+  try{
+    const response=await fetch('/api/board?'+threads);
+    if(!response.ok) return;
+    d=await response.json();
+  }catch(e){ return; }
+  if(!Array.isArray(d?.document?.items)) return;
   if(request<appliedBoardRequest) return;
   appliedBoardRequest=request;
   const aiSetup=d.document.items.find(it=>it.id==='roosta-ai-setup');
@@ -1200,6 +1205,7 @@ async function load(){
   }
   tryOpenRequested();
   openDefaultItem();
+  consumeCommandHandoff();
 }
 // Deep link from a notification click (/assistant?item=<id>). The item may be missing from the
 // first board fetch (merge lag), or have been snoozed/closed since the alert fired, so retry
@@ -1266,8 +1272,13 @@ function renderChats(){
   // The open chat shows even before its first message reaches the server.
   const rows=isChatId(activeId)&&!isUnsentChat(activeId)&&!chats.some(r=>r.id===activeId)?[{id:activeId},...chats]:chats;
   const shown=rows.filter(r=>!query||[chatItem(r.id)?.title,r.preview,r.id].join(' ').toLowerCase().includes(query));
-  return (query?'':newChatRow())+(shown.length?shown.map(chatRailItem).join('')
-    :query?'<div class="empty" style="padding:1rem">No matches.</div>':'');
+  const drafts=Object.keys(localStorage).filter(key=>key.startsWith('assistant-displaced:')).map(key=>{
+    const id=key.slice('assistant-displaced:'.length), text=readPreference('assistant-draft:'+id,'');
+    if(!isGeneralChatId(id)||activeId===id||chats.some(row=>row.id===id)||typeof text!=='string'||!text||!text.toLowerCase().includes(query)) return '';
+    return `<div class="rail-item general-item thread-item" data-id="${escAttr(id)}"><div class="t">${esc(text.slice(0,80))}</div><div class="w">Unsent draft</div></div>`;
+  }).join('');
+  return (query?'':newChatRow())+drafts+(shown.length?shown.map(chatRailItem).join('')
+    :query&&!drafts?'<div class="empty" style="padding:1rem">No matches.</div>':'');
 }
 function renderRail(){
   const rail=document.getElementById('rail');
@@ -1520,7 +1531,8 @@ function openItem(id){
   autosizeComposer(input);
   input.addEventListener('input',()=>{
     c.draftRevision++;
-    if(input.value) writePreference(draftKey,input.value); else localStorage.removeItem(draftKey);
+    if(input.value) writePreference(draftKey,input.value);
+    else { localStorage.removeItem(draftKey); localStorage.removeItem('assistant-displaced:'+id); }
   });
   if(requestedAsk&&!requestedAskUsed&&id===requestedItem){
     requestedAskUsed=true;
@@ -1538,10 +1550,11 @@ function openItem(id){
     if(picker.refresh()){
       input.value=readPreference(draftKey,''); autosizeComposer(input); return;
     }
-    const binding=picker.selected();
+    let binding=picker.selected();
+    if(binding && !binding.draftToken){ picker.bind(binding); binding=picker.selected(); }
     if(!value && (binding || !pendingUploads(id).length)) return;
     const invocation=binding && (binding.id?{skill_id:binding.id}:{project:binding.project});
-    const request=send(id,value,invocation?{invocation}:{});
+    const request=send(id,value,invocation?{invocation,draft_token:binding.draftToken}:{});
     if(!request) return;
     const clearSubmitted=()=>{
       const current=(activeId===id && document.getElementById('input')) || input;
@@ -1650,11 +1663,12 @@ function send(id,message,extra={}){
     mode:sent?'message':'recommendation'
   });
   const queued=c.busy||activeChats.has(id), sequence=++sendSequence;
-  let note, ai;
+  let note, ai, userRow;
   if(sent){
     c.log.insertAdjacentHTML('beforeend',
       `<div class="msg you${queued?' queued':''}" ${queued?'data-queued="1"':''}><div class="who">You${stamp(c.log,new Date())}</div><div class="bubble">${esc(message)}${files}${queued?'<div class="queued-note">Queued…</div>':''}</div></div>`);
-    note=c.log.lastElementChild.querySelector('.queued-note');
+    userRow=c.log.lastElementChild;
+    note=userRow.querySelector('.queued-note');
     scrollLog(c);
   }
   function startReply(){
@@ -1676,6 +1690,11 @@ function send(id,message,extra={}){
       if(res.ok && extra.invocation && uploads.length){
         setPendingUploads(id,pendingUploads(id).filter(current=>!uploads.some(sent=>sent.id===current.id)));
       }
+      if(res.ok) localStorage.removeItem('assistant-displaced:'+id);
+      if(res.status===204 && extra.invocation){
+        userRow?.remove(); ai?.remove();
+        c.stream=null; c.busy=false; load(); return;
+      }
       if(res.status===202){
         const out=await res.json();
         c.queuedCount=Math.max(c.queuedCount,out.position||1);
@@ -1695,6 +1714,7 @@ function send(id,message,extra={}){
       if(sent) c.historyCount+=1;
       return streamBody(id,res,ai);
     }).catch(error=>{
+      if(extra.invocation) userRow?.remove();
       if(note) note.textContent=error.message;
       if(ai&&c.stream===ai){
         ai.querySelector('.reply-progress')?.remove();
@@ -1918,7 +1938,13 @@ function submitBoundDraft(message,binding){
   return document.getElementById('send-message').onclick();
 }
 window.roostaCommandChat=({message='',invocation=null,skill=null,contextPath='',send:shouldSend=true})=>{
+  const previous=activeId, displaced=isUnsentChat(previous) && document.getElementById('input')?.value;
   if(openItem(NEW_CHAT)===false) return false;
+  if(displaced){
+    writePreference('assistant-draft:'+previous,displaced);
+    writePreference('assistant-displaced:'+previous,true);
+    renderRail();
+  }
   const id=activeId;
   if(contextPath){ writePreference('assistant-context:'+id,[contextPath]); renderContextFiles(id); }
   const input=document.getElementById('input');
@@ -1933,17 +1959,20 @@ window.roostaCommandChat=({message='',invocation=null,skill=null,contextPath='',
   }
   return true;
 };
-load().then(()=>{
+function consumeCommandHandoff(){
   const key=new URLSearchParams(location.search).get('command');
   if(!key||!/^roosta-command-[a-f0-9]{32}$/.test(key)) return;
   const value=sessionStorage.getItem(key);
   sessionStorage.removeItem(key); // consume before dispatch; reload must never invoke twice
   const url=new URL(location.href); url.searchParams.delete('command'); history.replaceState(null,'',url);
   if(!value) return;
-  try{ window.roostaCommandChat(JSON.parse(value)); }catch{
+  try{
+    if(window.roostaCommandChat(JSON.parse(value))===false) throw Error();
+  }catch{
     showClosedNotice('Open Commands again. No automatic retry was made.',{heading:'Could not start command',error:true});
   }
-});
+}
+load();
 setInterval(load,5000);
 setInterval(()=>{ if(activeChats.size) load(); },2000);
 </script>

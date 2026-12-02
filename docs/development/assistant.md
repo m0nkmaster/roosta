@@ -215,7 +215,8 @@ assistant task, sensor, pushed-notification and reminder sources.
 Commands confirm the selected source/file and a task/context before dispatching a new `chat:<12 hex>`
 conversation. The Assistant adapter preserves the previous chat draft; a cross-page handoff uses a
 per-tab, once-consumed random `sessionStorage` key, never an auto-send `ask` link. `/chat` alone only
-prefills a draft. For an explicit invocation the route starts the HTTP 200 stream after recording the user message. Earlier errors return an unsuccessful status so the composer retains its binding and uploads. The desktop uses this same page/adapter; it has no second dispatcher.
+prefills a draft. Assistant consumes the handoff on the first successful board load. The Chats rail
+can reopen a displaced local unsent draft by its original item id. For an explicit invocation the route starts the HTTP 200 stream after recording the user message. Earlier errors return an unsuccessful status so the composer retains its binding and uploads. The desktop uses this same page/adapter; it has no second dispatcher.
 
 `POST /api/board/chat` optionally accepts `invocation: {skill_id}` or `{project: <README path>}`.
 Only this explicit path requires local/same-origin checks and a non-empty task (up to 16000
@@ -225,7 +226,11 @@ route in the invocation prompt so a lower-precedence custom choice is not redisc
 ordinary turns retain normal discovery. Dispatch, connection identity, progress, history and
 approvals are unchanged. Skill invocations can use an existing conversation; the explicit route applies
 to this turn only and preserves its history, account and selected context. Project refresh still requires
-a fresh general chat. Any explicit invocation during an active turn returns 409 instead of queuing,
+a fresh general chat. An account binding alone leaves it fresh if the first transcript write failed.
+The browser sends its durable binding token as `draft_token`. The user transcript entry stores the
+receipt atomically with the message. Replaying the same submission after completion returns 204.
+A changed submission using a recorded token returns 409 and keeps the edits for a new selection.
+Any explicit invocation during an active turn returns 409 instead of queuing,
 including concurrent double activation after catalogue IO. The inline composer binds an exact catalogue
 ID without sending, displays a removable source/file label, and dispatches only through normal Send.
 Ordinary chat messages, including leading slashes after dismissal, are never parsed as commands.
