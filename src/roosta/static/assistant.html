@@ -1151,10 +1151,16 @@ function renderHistory(log,id,start){
       start=boundary.end;
     }
   }
-  renderMessages(log,id,history.slice(start));
+  renderMessages(log,id,history.slice(start),history[start-1]);
 }
-function renderMessages(log,id,messages){
-  messages.forEach(message=>{
+function renderMessages(log,id,messages,prior){
+  messages.forEach((message,index)=>{
+    const previous=index?messages[index-1]:prior;
+    if(message.role==='assistant' && previous?.role==='user' && previous.invocation_receipt &&
+       previous.invocation_failure?.error===message.text){
+      const token=previous.invocation_receipt.split(':',1)[0];
+      if(log.querySelector(`:scope > .msg.you > .bubble[data-draft-token="${CSS.escape(token)}"]`)) return;
+    }
     const role=message.role==='user'?'you':'ai';
     const who=role==='you'?'You':'Assistant';
     const text=role==='ai'

@@ -1,4 +1,5 @@
 """Actual shared header/Assistant scripts with local styles and in-memory API fixtures."""
+import asyncio
 import json
 import re
 import subprocess
@@ -6,6 +7,7 @@ import subprocess
 import pytest
 from chrome_probe import run_probe
 from test_columns import STATIC, chrome_path
+from test_commands import catalogue, skill
 
 
 def fixture_page(tmp_path, handoff=False, pending=False, project=False, without_commands=False, card_probe=False, history_turn=None):
@@ -589,21 +591,46 @@ window.addEventListener('load',async()=>{
  try{
   const settle=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
   await settle();
-  const id=mintChatId();openItem(id);
-  streamEvents=[...turn.events,{kind:'_close'}];
+  const id=turn.body?.item_id||mintChatId();openItem(id);
+  streamEvents=turn.events;
   state.chat_histories[id]=turn.history;
-  const input=document.querySelector('#input');
-  input.value=turn.history[0].text;
-  input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  const [user,assistant]=turn.history;
+  if(turn.body) await send(id,user.text,{invocation:turn.body.invocation,draft_token:turn.body.draft_token});
+  else{
+    const input=document.querySelector('#input');
+    input.value=user.text;
+    input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  }
   await settle();
-  const failures=()=>[...convo(id).log.querySelectorAll('.msg.ai .bubble')]
-    .filter(b=>b.textContent===turn.history[1].text).length;
+  const log=()=>convo(id).log;
+  const failures=()=>log().textContent.split(assistant.text).length-1;
   for(let i=0;i<2;i++){
     await load();
-    if(failures()!==1 || convo(id).historyCount!==turn.history.length)throw Error('Duplicated or missing failure after refresh');
+    if(failures()!==1 || convo(id).historyCount!==2)throw Error('Duplicated or missing failure after refresh');
   }
   delete convos[id];openItem(id);
-  if(failures()!==1)throw Error('Missing saved failure on reopen');
+  if(failures()!==1 || convo(id).historyCount!==2)throw Error('Duplicated or missing failure on reopen');
+  if(turn.body){
+    const card='Added to your board: Check notes';
+    const bubbles=()=>[...log().querySelectorAll('.msg .bubble')].map(b=>b.textContent);
+    const check=expected=>{
+      if(JSON.stringify(bubbles())!==JSON.stringify(expected) ||
+         convo(id).historyCount!==state.chat_histories[id].length)throw Error(JSON.stringify(bubbles()));
+    };
+    const receipt=user.text+assistant.text;
+    check([receipt]);
+    state.chat_histories[id]=[user];await load();delete convos[id];openItem(id);
+    check([receipt]);
+    state.chat_histories[id]=[user,assistant];await load();
+    check([receipt]);
+    const note={...assistant,text:card+'\n\n'+assistant.text};
+    state.chat_histories[id]=[user,note,assistant];await load();delete convos[id];openItem(id);
+    check([receipt,note.text,assistant.text]);
+    const slice=document.createElement('div');
+    chatHistories[id]=turn.history;
+    renderHistory(slice,id,1);
+    if(slice.textContent.split(assistant.text).length!==2)throw Error('Missing failure in a partial history');
+  }
  }catch(e){error=e.stack||e.message;}
  const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
 });
@@ -636,8 +663,50 @@ def test_actor_error_after_board_refresh(tmp_path, monkeypatch, fake_chat_connec
     router, events = card_turn(monkeypatch, tmp_path, 'Partial answer.\n<<<ERROR>>>{"reason":"private"}')
     history = router.conversation_history("item-1")
     assert [row["text"] for row in history[1:]] == ["The Assistant could not finish this reply."]
-    page = fixture_page(tmp_path, history_turn={"events": events, "history": history})
+    page = fixture_page(tmp_path, history_turn={"events": [*events, {"kind": "_close"}], "history": history})
     assert run_probe(chrome_path(), page, width, 900, 'command-result')['error'] is None
+
+
+@pytest.mark.parametrize('width', [1440, 480])
+def test_failed_project_refresh_reopen(tmp_path, catalogue, monkeypatch, fake_chat_connection, width):
+    from httpx import ASGITransport, AsyncClient
+    from roosta import ai_backend, app as appmod
+    from test_chat_context import router_at
+
+    workspace, _, core = catalogue
+    skill(core, 'project-refresh')
+    project = 'projects/pilot/README.md'
+    readme = workspace / project
+    readme.parent.mkdir(parents=True)
+    readme.write_text('# Pilot')
+    item = 'chat:0123456789ab'
+    body = dict(item_id=item, message='Refresh notes', invocation={'project': project}, draft_token='draft')
+    monkeypatch.setattr(appmod, 'chat_router', router_at(workspace))
+    monkeypatch.setattr(appmod, 'setup_item', lambda board: None)
+
+    async def stream(run, prompt):
+        run.prompt_dispatched = True
+        content = [{'type': 'text', 'text': '<<<ERROR>>>{"reason":"Provider stopped"}'}]
+        yield json.dumps({'type': 'assistant', 'timestamp_ms': 1, 'message': {'content': content}})
+
+    monkeypatch.setattr(ai_backend, 'stream', stream)
+
+    async def invoke():
+        async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url='http://localhost') as client:
+            response = await client.post('/api/board/chat', json=body)
+            assert response.status_code == 200
+            replay = await client.post('/api/board/chat', json=body)
+            assert replay.status_code == 503 and replay.headers['Roosta-Invocation-Receipt'] == body['draft_token']
+            events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
+            history = router_at(workspace).conversation_history(item)
+            user, assistant = history
+            assert assistant['text'] == 'The Assistant could not finish this reply.'
+            assert user['invocation_failure'] == replay.json() == {'error': assistant['text']}
+            return dict(body=body, events=events, history=history)
+
+    page = fixture_page(tmp_path, history_turn=asyncio.run(invoke()))
+    result = run_probe(chrome_path(), page, width, 900, 'command-result')
+    assert result['error'] is None, result
 
 
 @pytest.mark.parametrize("project", [False, True])
