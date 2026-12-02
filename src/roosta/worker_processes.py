@@ -51,6 +51,18 @@ def _runner_adopts_orphans():
     return os.getpid() == 1 or result != 0 or bool(subreaper.value)
 
 
+def _linux_may_be_namespace_init(pid):
+    try:
+        lines = Path(f"/proc/{pid}/status").read_bytes().splitlines()
+    except OSError:
+        return True
+    for line in lines:
+        if line.startswith(b"NSpid:"):
+            pids = line.split()[1:]
+            return not pids or pids[-1] == b"1"
+    return True
+
+
 def _linux_process(pid):
     try:
         directory = Path(f"/proc/{pid}")
@@ -232,7 +244,7 @@ class WorkerProcesses:
                     if (p.pid, p.birth) in self.before:
                         if self.linux_ancestors is None or (p.pid, p.birth) in self.linux_ancestors:
                             return None
-                        return False
+                        return None if _linux_may_be_namespace_init(p.pid) else False
                     # A new wrapper in an old session needs a live parent chain of its own.
                     if _linux_process(p.pid) != p:
                         return None

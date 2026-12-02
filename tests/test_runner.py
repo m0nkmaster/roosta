@@ -1920,6 +1920,7 @@ def test_linux_worker_cleanup_with_live_shell(tmp_path, monkeypatch, runner_pare
     monkeypatch.setattr(processes, "_linux_process", lambda pid: next((p for p in table if p.pid == pid), None))
     monkeypatch.setattr(processes, "_signal", lambda *args: pytest.fail("Signalled unrelated job"))
     monkeypatch.setattr(processes, "Path", lambda path: tmp_path / Path(path).name)
+    (tmp_path / "status").write_bytes(b"NSpid:\t20\n")
     owner = processes.WorkerProcesses()
     owner.before_spawn()
     table[:] = [shell, job]
@@ -1939,6 +1940,31 @@ def test_linux_worker_cleanup_with_live_shell(tmp_path, monkeypatch, runner_pare
     # Once reparented to init, this unmarked process really is ambiguous.
     table[-1] = job._replace(parent=1)
     assert owner._sweep()
+
+
+def test_linux_worker_cleanup_marks_orphan_adopted_by_namespace_init(tmp_path, monkeypatch):
+    from roosta import worker_processes as processes
+
+    runner = processes.Process(os.getpid(), 250, 1, 10, 0)
+    init = processes.Process(20, 200, 1, 20, 0)
+    orphan = processes.Process(30, 300, init.pid, 30, 0)
+    table = [runner, init]
+    signals = []
+    monkeypatch.setattr(processes, "sys", types.SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(processes, "_snapshot", lambda *_: table)
+    monkeypatch.setattr(processes, "_signal", lambda p, sig: signals.append((p, sig)))
+    monkeypatch.setattr(processes, "Path", lambda path: tmp_path / Path(path).relative_to("/proc"))
+    (tmp_path / "20").mkdir()
+    (tmp_path / "20/status").write_bytes(b"NSpid:\t20\t1\n")
+    (tmp_path / "30").mkdir()
+    owner = processes.WorkerProcesses()
+    owner.before_spawn()
+    table.append(orphan)
+    assert owner._sweep()
+    assert not signals
+    (tmp_path / "30/environ").write_bytes(f"ROOSTA_WORKER_RUN={owner.marker}\0".encode())
+    assert owner._sweep()
+    assert signals == [(orphan, processes.signal.SIGKILL)]
 
 
 def test_linux_snapshot_skips_denied_outsider_but_checks_owned_pid(monkeypatch):

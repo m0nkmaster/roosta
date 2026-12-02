@@ -2024,11 +2024,11 @@ time.sleep(20)
                     sender, = router.begin_shutdown()
                     sender.cancel()
                     assert await approval == {"ok": False, "delivery": "unknown"}
-                    assert inspect(helper.pid) is None
                 else:
                     result = await approval
                     assert not result["ok"] and "stopped responding" in result["reason"]
                     assert all(proc._transport.get_pipe_transport(fd).is_closing() for fd in (1, 2))
+                assert inspect(helper.pid) is None
         finally:
             if helper:
                 current = inspect(helper.pid)

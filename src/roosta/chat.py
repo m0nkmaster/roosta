@@ -1229,6 +1229,7 @@ class ChatRouter:
             await owner.stop()
             raise
         except (ValueError, OSError) as exc:
+            await ai_backend._join_on_cancel(owner.stop())
             return {"ok": False, "sent": False, "reason": str(exc)}
         finally:
             owner.close()
