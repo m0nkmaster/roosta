@@ -118,7 +118,9 @@ and remove only the query prefix, preserving task text, uploads and context. A v
 persists with the conversation draft across tabs and Workspace visits. Assistant owns the inline picker and confirmed handoff receiver so both work even if the global Commands script fails to load. Removing the binding or an accepted send clears it. Only normal Send (or the normal Enter send shortcut after selection)
 invokes it once for that turn. A rejected invocation keeps its task, skill and pending uploads for retry.
 The rail checks its saved task text and skill before transfer. A stale tab restores the current draft and waits for Send. The destination keeps a recorded failure with the draft when board history is unavailable. Retry there
-with the same attachments and document context. Project refresh also keeps its project bound to
+with the same attachments and document context. A lost POST response releases the local busy state
+so Send can replay the original submission token even while board polling is unavailable.
+Project refresh also keeps its project bound to
 the editable destination draft until accepted or removed.
 Acceptance clears the submitted values and preserves edits and uploads added while waiting. Escape keeps the draft literal until cleared; paths/embedded slashes do
 not activate suggestions. Request generations discard stale catalogue replies, including after dismissal

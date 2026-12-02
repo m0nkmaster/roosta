@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.11 - 2026-12-02
+
+- Duplicating a command’s destination tab keeps one chat and one submission. If the POST response is lost, Retry can resend that submission while the board is offline.
+- Assistant retains actor-reported errors when board history is unavailable. Explicit skill and project requests report success only after dispatch starts, including requests without a draft token.
+
 ## 0.26.10 - 2026-12-02
 
 - Two tabs sending the same rail skill share a conversation. A stale Remove button shows the current selection.

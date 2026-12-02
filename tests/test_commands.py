@@ -329,8 +329,10 @@ def test_recorded_draft_retry(catalogue, monkeypatch, fake_chat_connection, proj
                     assert (await post()).status_code == 503
                 assert router.sessions.binding(item) and not router.sessions.get(item)
                 assert not router.conversation_history(item) and not calls
+            # Two destination tabs consumed copies of the same confirmed handoff.
+            statuses = sorted(response.status_code for response in await asyncio.gather(post(), post()))
+            assert statuses in ([200, 409], [200, 204])  # Still active or already recorded.
             # The browser loses the response. A new router sees only durable state.
-            assert (await post()).status_code == 200
             restored = router_at(workspace)
             monkeypatch.setattr(appmod, 'chat_router', restored)
             appmod.attachments.remove(uploads, item)
@@ -399,7 +401,7 @@ def test_document_receipt_survives_link_retarget(catalogue, monkeypatch, fake_ch
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize('failure_point', ['session', 'session_runtime', 'history_failure', 'spawn', 'pi_handshake', 'after_dispatch', 'mid_stream'])
+@pytest.mark.parametrize('failure_point', ['session', 'session_runtime', 'history_failure', 'spawn', 'pi_handshake', 'after_dispatch', 'mid_stream', 'actor_marker'])
 def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, failure_point):
     from roosta import ai_backend
     from test_chat_context import router_at
@@ -427,7 +429,8 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
         dispatched.append(prompt)
         if run_first and failure_point == 'after_dispatch':
             raise ValueError('Provider stopped')
-        yield '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}'
+        reply = '<<<ERROR>>>{"reason":"Provider stopped"}' if run_first and failure_point == 'actor_marker' else 'Done.'
+        yield json.dumps({'type': 'assistant', 'timestamp_ms': 1, 'message': {'content': [{'type': 'text', 'text': reply}]}})
         if run_first and failure_point == 'mid_stream':
             raise RuntimeError('Provider stopped')
 
@@ -470,9 +473,12 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
             edited = await post(message='Revised task')
             assert edited.status_code == 409 and header not in edited.headers
             assert replay.headers[header] == body['draft_token']
-            if failure_point in ('after_dispatch', 'mid_stream'):
+            if failure_point in ('after_dispatch', 'mid_stream', 'actor_marker'):
                 assert first.status_code == 200 and 'Provider stopped' in first.text
-                assert replay.status_code == 503 and replay.json() == {'error': 'Provider stopped'}
+                events = [json.loads(line[6:]) for line in first.text.splitlines() if line.startswith('data: ')]
+                terminal, = (event for event in events if event['kind'] == 'error')
+                assert terminal['invocation_failure'] == replay.json() == {'error': 'Provider stopped'}
+                assert replay.status_code == 503
                 assert restored.conversation_history(item)[0]['invocation_failure'] == replay.json()
                 retry = {'draft_token': 'fresh-token', 'message': 'Edited refresh'}
                 assert (await post(**retry)).status_code == 409

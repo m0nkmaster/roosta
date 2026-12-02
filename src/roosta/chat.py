@@ -1064,9 +1064,7 @@ class ChatRouter:
                         {key: upload.get(key) for key in ("id", "name", "size", "image")}
                         for upload in uploads], receipt, item.get("invocation_document"))
                     receipt_recorded = bool(receipt)
-                awaiting_dispatch = receipt_recorded
-                if item.get("invoked_skill") and not awaiting_dispatch:
-                    yield {"kind": "invocation_accepted", "run_id": run_id}
+                awaiting_dispatch = bool(item.get("invoked_skill"))
                 sid = await self._ensure_session(item_id, item, record, connection_id)
                 now = datetime.now(timezone.utc)
                 me = profile.load()
@@ -1164,6 +1162,8 @@ class ChatRouter:
             if receipt_recorded:
                 failure = {"error": term["payload"]["reason"]} if term["kind"] == "error" else None
                 self._persistent_history.finish_invocation(item_id, receipt, failure)
+                if failure:
+                    term["invocation_failure"] = failure
             yield term
 
     async def approve(self, run_id: str, approved: bool, edit: str | None):

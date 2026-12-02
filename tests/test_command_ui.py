@@ -316,7 +316,7 @@ window.addEventListener('load',async()=>{
 boardUnavailable=true;
 if(projectRefresh)chatStatus=409;
 const handoffKey='roosta-command-11111111111111111111111111111111';
-sessionStorage.setItem(handoffKey,JSON.stringify({message:'One-off task',...(projectRefresh?{invocation:{project:sample.projects[0].path}}:{skill:sample.skills[1]})}));
+sessionStorage.setItem(handoffKey,JSON.stringify({message:'One-off task',destination:'chat:111111111111',draftToken:'handoff-token',...(projectRefresh?{invocation:{project:sample.projects[0].path}}:{skill:sample.skills[1]})}));
 history.replaceState(null,'','?command='+handoffKey);
 """
         probe = """
@@ -329,6 +329,7 @@ window.addEventListener('load',async()=>{
   for(let i=0;i<80;i++)await Promise.resolve();
   const sent=requests.filter(r=>r.url==='/api/board/chat');
   if(sent.length!==1||(projectRefresh?sent[0].body.invocation.project!==sample.projects[0].path:sent[0].body.invocation.skill_id!=='user'))throw Error('Cross-page dispatch must run once');
+  if(sent[0].body.item_id!=='chat:111111111111'||sent[0].body.draft_token!=='handoff-token')throw Error('Receiver replaced reserved identity');
   if(sessionStorage.getItem(handoffKey)!==null)throw Error('Handoff not consumed');
   if(new URLSearchParams(location.search).has('command'))throw Error('Handoff query not removed');
   await load();await load();
@@ -508,7 +509,7 @@ window.addEventListener('load',async()=>{
   await load();
   const field=document.querySelector('#input');
   if(field.value!=='Use the attachment')throw Error('Missing restored draft');
-  chatStatus=0;
+  boardUnavailable=true;chatStatus=0;
   document.querySelector('#send-message').click();
   const posts=requests.filter(r=>r.url==='/api/board/chat');
   if(posts.length!==1||posts[0].body.invocation?.skill_id!=='user'||posts[0].body.context_paths[0]!=='notes/plan.md')throw Error('Wrong restored invocation');
@@ -517,8 +518,8 @@ window.addEventListener('load',async()=>{
   const retryField=document.querySelector('#input');
   if(retryField.value!=='Use the attachment')throw Error('Lost response cleared the draft');
   chatStatus=204;document.querySelector('#send-message').click();
-  const replay=requests.filter(r=>r.url==='/api/board/chat').at(-1).body;
-  if(!replay.draft_token||replay.draft_token!==posts[0].body.draft_token)throw Error('Retry changed identity');
+  const attempts=requests.filter(r=>r.url==='/api/board/chat');
+  if(attempts.length!==2||!posts[0].body.draft_token||JSON.stringify(attempts[1].body)!==JSON.stringify(posts[0].body))throw Error('Retry must resend the original submission');
   for(let i=0;i<80;i++)await Promise.resolve();
   chatStatus=200;openItem(restored);
   const next=document.querySelector('#input');
@@ -574,6 +575,35 @@ def test_pending_skill_invocation_and_command_retry(tmp_path):
 def test_fresh_tab_restores_bound_draft_without_commands(tmp_path):
     result = run_probe(chrome_path(), fixture_page(tmp_path, without_commands=True), 1440, 900, 'command-result')
     assert result['error'] is None, result
+
+
+def test_duplicated_confirmed_handoff_transfers_same_chat_and_token():
+    commands = (STATIC / 'commands.js').read_text()
+    html = (STATIC / 'assistant.html').read_text()
+    sender = commands[commands.index('  async function startChat'):commands.index('  async function monitor')]
+    receiver = html[html.index('window.roostaCommandChat='):html.index('function consumeCommandHandoff')]
+    subprocess.run(['node', '-e', sender + """
+const assert=require('node:assert/strict'), window={}, NEW_CHAT='new';
+const sessionStorage=new Map();sessionStorage.setItem=sessionStorage.set.bind(sessionStorage);
+let activeId, handoff;
+const go=url=>{handoff=sessionStorage.get(new URL(url,'http://localhost').searchParams.get('command'));};
+const isGeneralChatId=id=>/^chat:[0-9a-f]{12}$/.test(id),openItem=id=>{activeId=id;};
+const document={getElementById:()=>({}),createElement:()=>({})},convo=()=>({log:{prepend(){}}});
+const sends=[],submitBoundDraft=(message,binding,transfer)=>sends.push({id:activeId,message,binding,transfer});
+(async()=>{
+  for(const options of [{skill:{id:'research'}},{invocation:{project:'projects/pilot/README.md'}}]){
+    delete window.roostaCommandChat;
+    await startChat('One-off task', options);
+    const reserved=JSON.parse(handoff);
+    assert.ok(isGeneralChatId(reserved.destination));assert.ok(reserved.draftToken);
+""" + receiver + """
+    for(let tab=0;tab<2;tab++)window.roostaCommandChat(JSON.parse(handoff));
+    const expected={id:reserved.destination,message:'One-off task',transfer:true,
+      binding:{...(options.skill||options.invocation),draftToken:reserved.draftToken}};
+    assert.deepEqual(sends.splice(0),[expected,expected]);
+  }
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""], check=True)
 
 
 def test_bound_draft_storage_failures_and_rail():
@@ -831,13 +861,17 @@ const c={historyCount:0,seeded:true,log:{
   appendChild(row){rows.push(row);}
 }};
 const convos={chat:c},load=()=>{}; // The board is unavailable.
-let confirmed=false, stream=false, calls=0;
+let confirmed=false, offline=false, stream=false, replay=false, calls=0;
+const attempts=[];
 const retireDraft=()=>{},setPendingUploads=()=>{};
 const streamBody=(id,res,ai)=>handle(id,{kind:'error',item_id:id,run_id:'r',
   invocation_failure:{error:'Stream failed'},payload:{reason:'Stream failed'}},ai);
 const fetch=async(_,options)=>{
   calls++;
+  attempts.push(options.body);
   if(confirmed)activeChats=new Set(['chat']); // A newer board response identified another live turn.
+  if(offline)throw Error('Network unavailable');
+  if(replay)return {ok:true,status:204};
   if(stream)return {ok:true,status:200};
   const body=JSON.parse(options.body);
   assert.deepEqual(body.uploads,['proof']);assert.deepEqual(body.context_paths,context);
@@ -861,15 +895,29 @@ const fetch=async(_,options)=>{
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(rows[0].bubble.textContent,'Attachment not found');
   assert.equal(activeChats.has(activeId),false);
+  offline=true;
+  assert.equal(await send(activeId,'Run task',{invocation:{skill_id:'skill'},draft_token:'draft'}),false);
+  assert.equal(activeChats.has(activeId),false);
+  assert.equal(c.busy,false);assert.equal(c.stream,null);
+  assert.equal(readPreference('assistant-skill:chat').draftToken,'draft');
+  const lost=attempts.length;
+  offline=false;replay=true;
+  assert.equal(await send(activeId,'Run task',{invocation:{skill_id:'skill'},draft_token:'draft'}),true);
+  assert.equal(attempts.length,lost+1);assert.equal(attempts[lost],attempts[lost-1]);
+  assert.equal(c.busy,false);assert.equal(c.stream,null);
+  replay=false;
   confirmed=true;
-  const before=calls;
-  await send(activeId,'Run task',{invocation:{skill_id:'skill'},draft_token:'draft'});
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(calls,before+1);
-  assert.equal(activeChats.has(activeId),true);
-  assert.equal(send(activeId,'Run task',{invocation:{skill_id:'skill'}}),false);
+  for(offline of [true,false]){
+    activeChats.clear();
+    const before=calls;
+    await send(activeId,'Run task',{invocation:{skill_id:'skill'},draft_token:'draft'});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(calls,before+1);
+    assert.equal(activeChats.has(activeId),true);
+    assert.equal(send(activeId,'Run task',{invocation:{skill_id:'skill'}}),false);
+  }
 
-  confirmed=false;stream=true;activeChats.clear();savedLine=null;
+  confirmed=false;offline=false;stream=true;activeChats.clear();savedLine=null;
   await send(activeId,'Stream task',{invocation:{skill_id:'skill'},draft_token:'stream-token'});
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(readPreference('assistant-failure:chat'),{token:'stream-token',message:'Stream task',error:'Stream failed'});

@@ -154,7 +154,12 @@
       if (window.roostaCommandChat(payload) === false) throw Error('Keep or discard your document edit first. Your command has not run.');
       activated = true; dismiss(); return;
     }
-    const key = 'roosta-command-' + [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+    const token = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+    const key = 'roosta-command-' + token;
+    if (payload.skill || payload.invocation) {
+      payload.destination = 'chat:' + token.slice(0, 12);
+      payload.draftToken = token;
+    }
     sessionStorage.setItem(key, JSON.stringify(payload));
     go('/assistant?' + new URLSearchParams({command: key}));
   }

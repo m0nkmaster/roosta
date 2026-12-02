@@ -1851,7 +1851,6 @@ function send(id,message,extra={}){
           if(isGeneralChatId(id) && readPreference('assistant-skill:'+id,null)) writePreference('assistant-displaced:'+id,true);
           reconcileReceipt(); syncConversation(id); return;
         }
-        if(extra.invocation && c.stream===ai) optimisticChats.delete(id);
         throw new Error(detail.error||'Could not start ('+res.status+').');
       }
       if(sequence<c.sequence){ res.body.cancel(); return; }
@@ -1867,6 +1866,7 @@ function send(id,message,extra={}){
       if(extra.invocation) userRow?.remove();
       if(note) note.textContent=error.message;
       if(ai&&c.stream===ai){
+        if(extra.invocation) optimisticChats.delete(id);
         ai.querySelector('.reply-progress')?.remove();
         ai.querySelector('.bubble').textContent=error.message;
         c.busy=false; c.stream=null; load(); renderRail();
@@ -2131,8 +2131,9 @@ function submitBoundDraft(message,binding,transfer=false){
   return document.getElementById('send-message').onclick();
 }
 // Commands only auto-start after their own explicit preview/confirmation. Ordinary links stay drafts.
-window.roostaCommandChat=({message='',invocation=null,skill=null,contextPath='',send:shouldSend=true})=>{
-  if(openItem(NEW_CHAT)===false) return false;
+window.roostaCommandChat=({message='',invocation=null,skill=null,contextPath='',send:shouldSend=true,destination=NEW_CHAT,draftToken})=>{
+  if(destination!==NEW_CHAT && !isGeneralChatId(destination)) return false;
+  if(openItem(destination)===false) return false;
   const id=activeId;
   if(contextPath){ writeDraftPart('context',id,[contextPath]); renderContextFiles(id); }
   const input=document.getElementById('input');
@@ -2140,7 +2141,7 @@ window.roostaCommandChat=({message='',invocation=null,skill=null,contextPath='',
     const selected=invocation?.project?'Project refresh: '+invocation.project:'Explicit skill invocation';
     const banner=document.createElement('div'); banner.className='alert alert-info m-2';
     banner.textContent=selected; convo(id).log.prepend(banner);
-    if(skill || invocation?.project) submitBoundDraft(message,skill || invocation);
+    if(skill || invocation?.project) submitBoundDraft(message,{...(skill || invocation),draftToken},Boolean(draftToken));
     else send(id,message,invocation?{invocation}:{});
   }else if(input){
     input.value=message; writeDraftPart('draft',id,message||null); autosizeComposer(input); input.focus();
