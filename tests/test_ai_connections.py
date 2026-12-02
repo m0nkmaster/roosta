@@ -2009,6 +2009,26 @@ def test_approved_sender_prepare_failure_restores_draft(accounts, tmp_path, monk
     assert router._paused["draft"] == draft
 
 
+def test_approved_sender_snapshot_failure_restores_original_draft(accounts, tmp_path, monkeypatch):
+    from roosta import worker_processes
+
+    key = accounts[0]("anthropic", auth="system")["id"]
+    router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    draft = {"item_id": "item", "connection": key, "action": {
+        "kind": "message", "target": "outbox", "draft": "Original"}}
+    router._paused["draft"] = draft
+
+    def denied():
+        raise PermissionError("snapshot denied")
+
+    monkeypatch.setattr(worker_processes, "_snapshot", denied)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", lambda *a, **kw: pytest.fail("unexpected spawn"))
+    result = asyncio.run(router.approve("draft", True, "Edited"))
+    assert result == {"ok": False, "sent": False, "reason": "snapshot denied"}
+    assert router._paused["draft"] is draft
+    assert draft["action"]["draft"] == "Original"
+
+
 @pytest.mark.parametrize("shutdown, stderr_only, idle, maximum", [
     (True, False, 10, 10), (False, False, .5, 10),
     (True, True, 10, 10), (False, True, .5, 10), (False, True, 10, .65),

@@ -1232,6 +1232,8 @@ class ChatRouter:
             await ai_backend._join_on_cancel(owner.stop())
             if isinstance(exc, ai_backend.DispatchedTurnTimeout):
                 return {"ok": False, "delivery": "unknown"}
+            if not owner.started:
+                self._paused[run_id] = paused
             return {"ok": False, "sent": False, "reason": str(exc)}
         finally:
             owner.close()
