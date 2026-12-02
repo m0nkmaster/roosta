@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.27.2 - 2026-12-02
+
+- Sending a blank approval edit keeps the original draft available to correct and send.
+
 ## 0.27.1 - 2026-12-02
 
 - If an approved action cannot start, its original draft and approval buttons return. If the sender stops without confirming the outcome, check the destination before retrying.

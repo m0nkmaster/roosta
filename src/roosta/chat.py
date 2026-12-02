@@ -1314,7 +1314,8 @@ class ChatRouter:
             return {"ok": True, "sent": False}
         sender_action = normalise_sender_action(action, edit)
         if sender_action is None:
-            return {"ok": False, "reason": "invalid approved action"}
+            self._paused[run_id] = paused
+            return {"ok": False, "sent": False, "pending": action, "reason": "invalid approved action"}
         # The approved action outlives its HTTP request, just like a chat turn.
         task = asyncio.create_task(self._send_approved(run_id, paused, sender_action))
         self._sending[task] = item_id
