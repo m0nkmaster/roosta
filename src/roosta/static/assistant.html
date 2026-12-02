@@ -35,6 +35,9 @@
     padding:.4rem .5rem;border-radius:5px}
   .rail-tabs button[aria-selected="true"]{background:var(--console-selected);color:var(--text)}
   .rail-tabs b{margin-left:.3rem;font-weight:500;color:var(--tertiary)}
+  .skill-composer-host{flex:1;min-width:0}
+  .skill-options{max-height:14rem;overflow:auto}
+  .skill-composer{min-width:0;overflow-wrap:anywhere}
   .ask-box{font-size:.8125rem;width:100%;margin:0 0 .6rem;resize:none;field-sizing:content;min-height:2.4rem;max-height:8rem}
   .chat-when{font-size:.65rem;color:var(--tertiary)}
   .rail-search{font-size:.8125rem;width:100%}
@@ -249,6 +252,7 @@
         <button type="button" role="tab" id="tab-inbox" data-tab="inbox" aria-selected="true">Inbox<b id="inbox-count"></b></button>
         <button type="button" role="tab" id="tab-chats" data-tab="chats" aria-selected="false">Chats</button></div>
       <textarea id="ask-box" class="form-control ask-box" hidden placeholder="Ask anything…" aria-label="Start a new chat"></textarea>
+      <button id="send-new-chat" type="button" class="btn btn-primary btn-sm mb-2" hidden>Send</button>
       <input id="search" class="form-control rail-search" type="search" autocomplete="off" placeholder="Search inbox…" aria-label="Search the rail">
 
     </div>
@@ -408,13 +412,239 @@ function raisedLabel(iso){
 }
 const icon=n=>`<svg class="icon" aria-hidden="true"><use href="/static/ui-icons.svg#${n}"/></svg>`;
 const ORDER_KEY='assistant-order-v1', PINS_KEY='assistant-pins-v1';
-function readPreference(key,fallback){
-  try{ const value=JSON.parse(localStorage.getItem(key)); return value==null?fallback:value; }
-  catch(error){ return fallback; }
+const pendingPreferences=new Map();
+function readPreference(key,fallback,strict=false){
+  if(pendingPreferences.has(key)) return pendingPreferences.get(key).value??fallback;
+  try{ return JSON.parse(localStorage.getItem(key))??fallback; }
+  catch(error){ if(strict) throw error; return fallback; }
+}
+function flushPreferences(){
+  // Check all parts before applying any: a stale binding must not accompany a peer's task.
+  const conflicts=new Set(), draftOf=key=>key.includes(':')?key.slice(key.indexOf(':')+1):key;
+  for(const [key,{original,value}] of pendingPreferences){
+    const current=localStorage.getItem(key), next=value===null?null:JSON.stringify(value);
+    if(current!==next && current!==(original??null)) conflicts.add(draftOf(key));
+  }
+  for(const [key,{value}] of pendingPreferences){
+    if(!conflicts.has(draftOf(key))) continue;
+    showClosedNotice(value===null?'A newer saved value was kept.':typeof value==='string'?value:JSON.stringify(value),
+      {heading:'Another tab changed '+draftOf(key)+' · unsaved local edit',error:true,persistent:true});
+    pendingPreferences.delete(key);
+  }
+  // A deletion can free quota for the binding and task that follow it.
+  for(const removing of [true,false]){
+    for(const [key,{value}] of pendingPreferences){
+      if((value===null)!==removing) continue;
+      if(removing) localStorage.removeItem(key);
+      else localStorage.setItem(key,JSON.stringify(value));
+      pendingPreferences.delete(key);
+    }
+  }
+  return conflicts;
 }
 function writePreference(key,value){
-  try{ localStorage.setItem(key,JSON.stringify(value)); }catch(error){}
+  let pending=pendingPreferences.get(key);
+  if(!pending){
+    let original;
+    try{ original=localStorage.getItem(key); }catch{}
+    pending={original};
+  }
+  pendingPreferences.delete(key);
+  pendingPreferences.set(key,{...pending,value});
+  try{ flushPreferences(); }catch{} // Keep the binding ahead of its task if storage is full.
 }
+function writeDraftPart(kind,id,value){
+  writePreference('assistant-'+kind+':'+id,value);
+  if(value && isUnsentChat(id)) writePreference('assistant-displaced:'+id,true);
+}
+function retireDraft(id,fromBoard=false){
+  const key='assistant-displaced:'+id;
+  if(readPreference(key,false) && !(fromBoard && readPreference('assistant-failure:'+id,null))) writePreference(key,null);
+}
+function storageNotice(){
+  showClosedNotice('Browser storage is unavailable. Keep this page open and retry Send.',{heading:'Draft could not be verified',error:true});
+}
+function validSkillBinding(saved){
+  return saved && (typeof saved.project === 'string' || ['id', 'name', 'source', 'path'].every(key => typeof saved[key] === 'string'));
+}
+function draftKeys(){
+  let stored=[];
+  try{ stored=Object.keys(localStorage); }catch{}
+  return new Set([...stored,...pendingPreferences.keys()]);
+}
+(() => {
+  const el = (tag, text, cls) => {
+    const node = document.createElement(tag);
+    if (text) node.textContent = text;
+    if (cls) node.className = cls;
+    return node;
+  };
+  async function json(url, options) {
+    const response = await fetch(url, options);
+    const value = await response.json();
+    if (!response.ok) throw Error(value.error || 'Request failed. Open Settings or try again.');
+    return value;
+  }
+  // Inline skill picking is separate from the global command dialog. Bindings are per draft,
+  // not inferred from message text; a dismissed slash is always ordinary text.
+  const bindings = new Map(), controllers = new WeakMap();
+  let pickerId = 0;
+  function attachSkillComposer(input, draft) {
+    if (controllers.has(input)) return controllers.get(input);
+    const storageKey = 'assistant-skill:' + draft;
+    let unreadable = false;
+    function restore() {
+      const saved = readPreference(storageKey, null, true);
+      if (saved !== null && !validSkillBinding(saved)) throw Error('Invalid saved skill');
+      unreadable = false;
+      if (JSON.stringify(saved) === JSON.stringify(bindings.get(draft) || null)) return;
+      bindings.delete(draft);
+      if (validSkillBinding(saved)) bindings.set(draft, saved);
+    }
+    try { restore(); } catch { unreadable = Boolean(input.value); }
+    function clearBinding() {
+      bindings.delete(draft);
+      writePreference(storageKey, null);
+      if (draft === 'new-chat-box') {
+        writePreference('assistant-draft:'+draft, null);
+        railText='';
+      }
+    }
+    const panel = el('div', '', 'skill-composer'); panel.hidden = true;
+    const visibility = new MutationObserver(() => { if (input.hidden) close(); syncPanel(); });
+    visibility.observe(input, {attributes: true, attributeFilter: ['hidden']});
+    const bound = el('div', '', 'mb-2');
+    const options = el('div', '', 'list-group skill-options');
+    options.id = 'skill-options-' + ++pickerId; options.setAttribute('role', 'listbox');
+    options.setAttribute('aria-label', 'Skill suggestions');
+    const notice = el('div', '', 'text-secondary small'); notice.setAttribute('role', 'status');
+    panel.append(bound, options, notice);
+    const host = el('div', '', 'skill-composer-host'); input.before(host); host.append(panel, input);
+    input.setAttribute('role', 'combobox'); input.setAttribute('aria-autocomplete', 'list');
+    input.setAttribute('aria-controls', options.id);
+    let active = false, dismissed = false, token = 0, choices = [], cursor = 0;
+    const query = () => /^\/([a-z0-9_-][a-z0-9_.-]*)?(?=\s|$)/i.exec(input.value);
+    function syncPanel() { panel.hidden = input.hidden || !(active || unreadable || bindings.has(draft)); }
+    function close() {
+      active = false; token++; choices = []; options.replaceChildren(); options.hidden = true;
+      notice.textContent = ''; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); syncPanel();
+    }
+    function showBound() {
+      bound.replaceChildren(); const selected = bindings.get(draft); bound.hidden = !selected && !unreadable; syncPanel();
+      if (unreadable) {
+        bound.append(el('span', 'Saved skill could not be read. Retry Send or remove the skill. '));
+        const remove = el('button', 'Remove skill', 'btn btn-sm btn-ghost-secondary');
+        remove.type = 'button';
+        remove.onclick = () => {
+          try {
+            // A peer may have repaired the binding since we displayed this button.
+            try { restore(); } catch {
+              localStorage.removeItem(storageKey);
+              pendingPreferences.delete(storageKey);
+              bindings.delete(draft);
+              unreadable = false;
+            }
+            showBound(); input.focus();
+          } catch { storageNotice(); }
+        };
+        bound.append(remove); return;
+      }
+      if (!selected) return;
+      bound.append(el('span', selected.project ? `Project refresh: ${selected.project} ` : `Skill: ${selected.name} — ${selected.source} · ${selected.path} `));
+      const remove = el('button', selected.project ? 'Remove refresh' : 'Remove skill', 'btn btn-sm btn-ghost-secondary'); remove.type = 'button';
+      remove.onclick = () => {
+        try {
+          if (draft === 'new-chat-box' && refreshRailDraft()) return;
+          restore();
+          if (bindings.get(draft) !== selected) { showBound(); return; }
+        } catch { storageNotice(); return; }
+        clearBinding(); showBound(); input.focus();
+      };
+      bound.append(remove);
+    }
+    function highlight() {
+      [...options.children].forEach((node, i) => {
+        node.setAttribute('aria-selected', String(i === cursor)); node.classList.toggle('active', i === cursor);
+      });
+      const current = options.children[cursor];
+      if (current) { input.setAttribute('aria-activedescendant', current.id); current.scrollIntoView({block: 'nearest'}); }
+      else input.removeAttribute('aria-activedescendant');
+    }
+    function bind(choice, transfer=false) {
+      if (!transfer) choice = {...choice, draftToken: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')};
+      if (draft === 'new-chat-box') choice.destination = mintChatId();
+      writeDraftPart('skill',draft,choice);
+      unreadable = false;
+      bindings.set(draft, choice);
+      showBound();
+    }
+    function select(choice) {
+      const match = query(); if (!active || !match) return;
+      if (draft === 'new-chat-box' && refreshRailDraft()) { close(); return; }
+      bind(choice);
+      // Remove only the slash/query and its separating space, never the task or context.
+      input.value = input.value.slice(match[0].length).replace(/^[ \t]+/, '');
+      close(); dismissed = true; input.dispatchEvent(new Event('input', {bubbles: true})); input.focus();
+    }
+    async function suggest() {
+      const match = query(); if (!active || !match) { close(); return; }
+      const request = ++token;
+      choices = []; options.replaceChildren(); options.hidden = true;
+      input.setAttribute('aria-expanded', 'true'); input.removeAttribute('aria-activedescendant');
+      notice.textContent = 'Loading skills…'; syncPanel();
+      try {
+        const result = await json('/api/commands/targets');
+        if (request !== token || !active || !input.isConnected || !query()) return;
+        const filter = (match[1] || '').toLowerCase();
+        choices = result.skills.filter(s => `${s.name} ${s.description} ${s.source} ${s.path}`.toLowerCase().includes(filter));
+        cursor = 0; options.replaceChildren(); options.hidden = false; input.setAttribute('aria-expanded', 'true');
+        choices.forEach((choice, i) => {
+          const option = el('div', '', 'list-group-item list-group-item-action');
+          option.id = options.id + '-' + i; option.setAttribute('role', 'option');
+          option.append(el('strong', choice.name), el('small', choice.description, 'd-block'),
+            el('small', `${choice.source} · ${choice.path}`, 'd-block text-secondary'));
+          option.onmousedown = e => e.preventDefault(); option.onclick = () => select(choice); options.append(option);
+        });
+        notice.textContent = choices.length ? '↑/↓ navigate · Enter/Tab choose · Escape dismiss · Send runs the selected skill' : 'No matching skills. Escape keeps literal text.';
+        highlight();
+      } catch (error) { if (request === token && active) notice.textContent = error.message; }
+    }
+    input.addEventListener('input', event => {
+      if (event.isComposing) { close(); return; }
+      if (!input.value) dismissed = false;
+      if (!active && !dismissed && event.data === '/' && event.inputType === 'insertText' && input.value === '/') active = true;
+      if (active) suggest();
+    });
+    input.addEventListener('compositionstart', close);
+    input.addEventListener('blur', close);
+    input.addEventListener('keydown', event => {
+      if (!active || event.isComposing) return;
+      if (!query()) { close(); return; }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); dismissed = true; close(); }
+      else if (['ArrowDown', 'ArrowUp', 'Enter', 'Tab'].includes(event.key)) {
+        // Enter never leaks through to Send while suggestions are loading or empty.
+        if (event.key === 'Tab' && !choices.length) { dismissed = true; close(); return; }
+        event.preventDefault(); event.stopImmediatePropagation();
+        if (event.key === 'Enter' || event.key === 'Tab') { if (choices[cursor]) select(choices[cursor]); }
+        else { cursor = (cursor + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % (choices.length || 1); highlight(); }
+      }
+    }, true);
+    const controller = {bind, refresh: (strict=false) => {
+      const previous = bindings.get(draft), wasUnreadable = unreadable;
+      try { restore(); } catch (error) {
+        if (strict && draft === 'new-chat-box' && !unreadable) { unreadable = true; showBound(); }
+        if (strict || unreadable) throw error;
+      }
+      if (previous === bindings.get(draft) && wasUnreadable === unreadable) return false;
+      showBound(); return true;
+    }, selected: () => bindings.get(draft), clear: choice => {
+      if (!input.value) dismissed = false;
+      if (choice && choice === bindings.get(draft)) { clearBinding(); showBound(); }
+    }};
+    controllers.set(input, controller); close(); showBound(); return controller;
+  }
+  window.roostaSkillComposers = {attach: attachSkillComposer, for: input => controllers.get(input)};
+})();
 function trackUsage(event,properties={}){
   fetch('/api/usage',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({event,properties}),keepalive:true}).catch(()=>{});
@@ -596,6 +826,7 @@ async function archiveChat(id){
     if(!response.ok) throw new Error();
     archived=(await response.json()).archived;
   }catch{ showClosedNotice('Try closing the chat again.',{heading:'Could not close chat',error:true}); return; }
+  if(archived) retireDraft(id);
   trackUsage('chat_archived',{});
   chats=chats.filter(r=>r.id!==id);
   if(activeId===id) openItem(NEW_CHAT); else renderRail();
@@ -629,7 +860,7 @@ function closedLabel(id,fallback){
   // A board poll can drop the item before its Done event lands; the convo keeps its title.
   return (!isGeneralChatId(id) && ((it && it.title) || (convos[id] && convos[id].title))) || fallback || '';
 }
-function showClosedNotice(title,{heading='Action closed',undo,error=false}={}){
+function showClosedNotice(title,{heading='Action closed',undo,error=false,persistent=false}={}){
   let stack=document.getElementById('closed-notices');
   if(!stack){
     stack=document.createElement('div'); stack.id='closed-notices';
@@ -644,7 +875,7 @@ function showClosedNotice(title,{heading='Action closed',undo,error=false}={}){
     <div class="toast-body">${esc(title||'One less thing on your list.')}</div></div>`;
   notice.querySelector('.btn-close').onclick=()=>notice.remove();
   stack.appendChild(notice);
-  const timer=setTimeout(()=>notice.remove(),undo?10000:5000);
+  const timer=persistent?null:setTimeout(()=>notice.remove(),undo?10000:5000);
   if(undo){
     const button=document.createElement('button');
     button.type='button'; button.className='btn btn-sm ms-2'; button.textContent='Undo';
@@ -686,8 +917,8 @@ const requestedAsk=new URLSearchParams(location.search).get('ask');
 const requestedFiles=[...new Set(new URLSearchParams(location.search).getAll('file').map(workspaceMarkdownPath).filter(Boolean))].slice(0,8);
 const requestedContext=new URLSearchParams(location.search).get('from')==='workspace';
 let requestedFilesUsed=false;
-function contextFor(id){
-  const paths=readPreference('assistant-context:'+id,[]);
+function contextFor(id,strict=false){
+  const paths=readPreference('assistant-context:'+id,[],strict);
   return Array.isArray(paths)?paths.map(workspaceMarkdownPath).filter(Boolean).slice(0,8):[];
 }
 function contextLabel(path){
@@ -730,13 +961,13 @@ function attachmentsHtml(id,attachments){
       :`<a class="chat-attachment-file tag" href="${url}" download="${name}">${esc(a.name)} <span class="text-secondary">${esc(fileSize(a.size))}</span></a>`;
   }).join('')}</div>`;
 }
-function pendingUploads(id){
-  const list=readPreference('assistant-uploads:'+id,[]);
+function pendingUploads(id,strict=false){
+  const list=readPreference('assistant-uploads:'+id,[],strict);
   return Array.isArray(list)?list.filter(u=>u&&UPLOAD_ID.test(String(u.id))&&typeof u.name==='string').slice(0,MAX_UPLOADS)
     .map(u=>({id:u.id,name:u.name,size:Number(u.size)||0,image:u.image===true})):[];
 }
 function setPendingUploads(id,list){
-  if(list.length) writePreference('assistant-uploads:'+id,list); else localStorage.removeItem('assistant-uploads:'+id);
+  writeDraftPart('uploads',id,list.length?list:null);
 }
 function uploadingState(id){ return uploadState[id]||(uploadState[id]={busy:[],errors:[]}); }
 function renderUploads(id){
@@ -747,7 +978,7 @@ function renderUploads(id){
     +state.busy.map(name=>`<span class="tag text-secondary">Uploading ${esc(name)}…</span>`).join('')
     +state.errors.map((message,index)=>`<span class="text-danger small" role="alert">${esc(message)} <button type="button" class="btn-close" data-dismiss-upload="${index}" aria-label="Dismiss"></button></span>`).join('');
   const sendButton=document.getElementById('send-message');
-  if(sendButton) sendButton.disabled=state.busy.length>0;
+  if(sendButton) sendButton.disabled=state.busy.length>0||Boolean(convo(id).invocationPending);
   node.onclick=e=>{
     const remove=e.target.closest('[data-remove-upload]'), dismiss=e.target.closest('[data-dismiss-upload]');
     if(remove){ const list=pendingUploads(id); list.splice(Number(remove.dataset.removeUpload),1); setPendingUploads(id,list); }
@@ -756,8 +987,13 @@ function renderUploads(id){
     renderUploads(id);
   };
 }
-async function uploadOne(id,file,name,state){
+async function uploadOne(id,file,name,state,sourceId){
   try{
+    if(sourceId){
+      const source=await fetch(uploadUrl(sourceId,file.id));
+      if(!source.ok) throw new Error(`Could not copy ${name}. Add it again.`);
+      file=await source.blob();
+    }
     const res=await fetch('/api/board/chat/upload?'+new URLSearchParams({item_id:id,name}),
       {method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
     const out=await res.json().catch(()=>({}));
@@ -831,7 +1067,7 @@ const convos={};
 function convo(id){
   if(!convos[id]){
     const log=document.createElement('div'); log.className='log';
-    convos[id]={log, busy:false, seeded:false, historyCount:0, queuedCount:0};
+    convos[id]={log, draftRevision:0, busy:false, seeded:false, historyCount:0, queuedCount:0};
   }
   return convos[id];
 }
@@ -877,7 +1113,7 @@ function bindComposerInput(input){
     if(!text) return;
     e.preventDefault();
     input.setRangeText(text,input.selectionStart,input.selectionEnd,'end');
-    grow();
+    input.dispatchEvent(new Event('input'));
   });
   grow();
 }
@@ -923,9 +1159,12 @@ function renderMessages(log,id,messages){
       ?md(visibleReply(message.text))
       :esc(message.text).replace(/\n/g,'<br>');
     const files=role==='you'?attachmentsHtml(id,message.attachments):'';
+    const token=message.invocation_receipt?.split(':',1)[0];
+    const receipt=token?' data-draft-token="'+escAttr(token)+'"':'';
+    const failure=message.invocation_failure?.error;
     if(!text&&!files) return;
     log.insertAdjacentHTML('beforeend',
-      `<div class="msg ${role}"><div class="who">${who}${stamp(log,message.at)}</div><div class="bubble">${text}${files}</div></div>`);
+      `<div class="msg ${role}"><div class="who">${who}${stamp(log,message.at)}</div><div class="bubble"${receipt}>${text}${files}${failure?'<div class="err-line">'+esc(failure)+'</div>':''}</div></div>`);
   });
 }
 async function contextRequest(id,mode,extra={}){
@@ -1006,6 +1245,30 @@ function syncConversation(id){
     clearQueuedNotes(c);
     changed=true;
   }
+  // Receipt outcomes can change after the user message is already on screen.
+  for(const entry of history){
+    const failure=entry.invocation_failure?.error;
+    if(!failure||!entry.invocation_receipt) continue;
+    const token=entry.invocation_receipt.split(':',1)[0];
+    const bubble=c.log.querySelector(`[data-draft-token="${CSS.escape(token)}"]`);
+    if(!bubble) continue;
+    const line=bubble.querySelector('.err-line');
+    if(line?.textContent===failure) continue;
+    if(line) line.textContent=failure;
+    else bubble.insertAdjacentHTML('beforeend',`<div class="err-line">${esc(failure)}</div>`);
+    changed=true;
+  }
+  const failure=readPreference('assistant-failure:'+id,null);
+  const fallback=c.log.querySelector('.receipt-failure');
+  const savedError=failure && c.log.querySelector(`[data-draft-token="${CSS.escape(failure.token)}"] .err-line`);
+  const needsFallback=failure && !savedError;
+  if(fallback && (!needsFallback || fallback.dataset.token!==failure.token)){
+    fallback.remove(); changed=true;
+  }
+  if(needsFallback && fallback?.dataset.token!==failure.token){
+    c.log.insertAdjacentHTML('beforeend',`<div class="msg ai receipt-failure" data-token="${escAttr(failure.token)}"><div class="who">Assistant</div><div class="bubble err-line">${esc(failure.error)}</div></div>`);
+    changed=true;
+  }
   // A card the live stream never delivered (queued turn, dropped stream, reload).
   (pendingApprovals[id]||[]).forEach(p=>{
     if(!p.run_id||c.log.querySelector(`.approval[data-run="${CSS.escape(p.run_id)}"]`)) return;
@@ -1042,7 +1305,12 @@ async function load(){
   for(const id of [...openedChats].reverse()){
     if(id!==selected&&threads.size<20) threads.append('thread',id);
   }
-  try{ d=await (await fetch('/api/board?'+threads)).json(); }catch(e){ return; }
+  try{
+    const response=await fetch('/api/board?'+threads);
+    if(!response.ok) return;
+    d=await response.json();
+  }catch(e){ return; }
+  if(!Array.isArray(d?.document?.items)) return;
   if(request<appliedBoardRequest) return;
   appliedBoardRequest=request;
   const aiSetup=d.document.items.find(it=>it.id==='roosta-ai-setup');
@@ -1059,7 +1327,11 @@ async function load(){
   closed=d.document.closed||[];
   chatHistories=d.chat_histories&&typeof d.chat_histories==='object'?d.chat_histories:{};
   chatContexts=d.chat_contexts||{};
-  if(Array.isArray(d.chats)) chats=d.chats;
+  if(Array.isArray(d.chats)){
+    chats=d.chats;
+    for(const row of chats) retireDraft(row.id,true);
+  }
+  for(const [id,history] of Object.entries(chatHistories)) if(history.length) retireDraft(id,true);
   pendingApprovals=d.pending_approvals&&typeof d.pending_approvals==='object'?d.pending_approvals:{};
   chatProgress=d.chat_progress||{};
   activeChats=new Set(Array.isArray(d.active_chat_ids)?d.active_chat_ids:[]);
@@ -1071,6 +1343,7 @@ async function load(){
   }
   tryOpenRequested();
   openDefaultItem();
+  consumeCommandHandoff();
 }
 // Deep link from a notification click (/assistant?item=<id>). The item may be missing from the
 // first board fetch (merge lag), or have been snoozed/closed since the alert fired, so retry
@@ -1133,12 +1406,25 @@ function newChatRow(){
       <div class="general-mark">${icon('sparkle')}</div>
       <div class="t">New chat</div><div class="w">Ask anything, or pick an idea</div></div>`;
 }
+function draftLabel(id){
+  const text=readPreference('assistant-draft:'+id,'');
+  const skill=readPreference('assistant-skill:'+id,null);
+  return (typeof text==='string' && text) || (validSkillBinding(skill) && (skill.name || skill.project))
+    || pendingUploads(id)[0]?.name || contextFor(id)[0] || uploadState[id]?.busy[0] || '';
+}
 function renderChats(){
   // The open chat shows even before its first message reaches the server.
   const rows=isChatId(activeId)&&!isUnsentChat(activeId)&&!chats.some(r=>r.id===activeId)?[{id:activeId},...chats]:chats;
   const shown=rows.filter(r=>!query||[chatItem(r.id)?.title,r.preview,r.id].join(' ').toLowerCase().includes(query));
-  return (query?'':newChatRow())+(shown.length?shown.map(chatRailItem).join('')
-    :query?'<div class="empty" style="padding:1rem">No matches.</div>':'');
+  const drafts=[...draftKeys()].filter(key=>key.startsWith('assistant-displaced:')&&readPreference(key,false)).map(key=>{
+    const id=key.slice('assistant-displaced:'.length);
+    if(activeId===id||!isGeneralChatId(id)||chats.some(row=>row.id===id)) return '';
+    const text=draftLabel(id);
+    if(typeof text!=='string'||!text||!text.toLowerCase().includes(query)) return '';
+    return `<div class="rail-item general-item thread-item" data-id="${escAttr(id)}"><div class="t">${esc(text.slice(0,80))}</div><div class="w">Unsent draft</div></div>`;
+  }).join('');
+  return (query?'':newChatRow())+drafts+(shown.length?shown.map(chatRailItem).join('')
+    :query&&!drafts?'<div class="empty" style="padding:1rem">No matches.</div>':'');
 }
 function renderRail(){
   refreshCancelTurn();
@@ -1146,6 +1432,7 @@ function renderRail(){
   document.getElementById('inbox-count').textContent=items.length?String(items.length):'';
   document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===railTab)));
   document.getElementById('ask-box').hidden=railTab!=='chats';
+  document.getElementById('send-new-chat').hidden=railTab!=='chats';
   searchInput.placeholder=railTab==='chats'?'Search chats…':'Search inbox…';
   if(railTab==='chats'){ rail.innerHTML=renderChats(); return; }
   let html=`<div class="rail-toolbar"><span>Needs you <b>${items.length}</b></span>
@@ -1261,7 +1548,7 @@ function openItem(id){
     if(!chatHistories[id]&&chats.some(r=>r.id===id)&&!historyFetched.has(id)){
       historyFetched.add(id); activeId=id; renderRail();
       load().then(()=>{ if(activeId===id) openItem(id); });
-      return;
+      return false;
     }
   }else railTab='inbox';
   activeId=id; syncItemUrl(id); renderRail();
@@ -1307,7 +1594,7 @@ function openItem(id){
       </div></div>`;
   if(!requestedFilesUsed&&id===requestedItem){
     requestedFilesUsed=true;
-    if(requestedContext||requestedFiles.length) writePreference('assistant-context:'+id,requestedFiles);
+    if(requestedContext||requestedFiles.length) writeDraftPart('context',id,requestedFiles.length?requestedFiles:null);
   }
   const contextToggle=document.getElementById('context-toggle');
   if(contextToggle) contextToggle.onclick=()=>setContextMenu(contextToggle.getAttribute('aria-expanded')!=='true');
@@ -1334,7 +1621,6 @@ function openItem(id){
     openContextDialog(id,button.dataset.context);
   });
   renderContextFiles(id);
-  renderUploads(id);
   if(!c.seeded){
     if(persistent){
       if((chatHistories[id]||[]).length){
@@ -1408,18 +1694,75 @@ function openItem(id){
   const draftKey='assistant-draft:'+id;
   input.value=readPreference(draftKey,'');
   autosizeComposer(input);
-  input.addEventListener('input',()=>input.value?writePreference(draftKey,input.value):localStorage.removeItem(draftKey));
+  input.addEventListener('input',()=>{
+    c.draftRevision++;
+    writeDraftPart('draft',id,input.value||null);
+  });
   if(requestedAsk&&!requestedAskUsed&&id===requestedItem){
     requestedAskUsed=true;
     input.value=requestedAsk;
+    writeDraftPart('draft',id,requestedAsk);
     autosizeComposer(input);
     input.focus();
   }
+  window.roostaSkillComposers.attach(input,id);
+  renderUploads(id);
+  const sendButton=document.getElementById('send-message');
   const sendInput=()=>{
-    const value=input.value.trim();
-    if(!uploadingState(id).busy.length&&(value||pendingUploads(id).length)&&send(id,value)){ input.value=''; localStorage.removeItem(draftKey); autosizeComposer(input); }
+    if(sendButton.disabled) return;
+    const submitted=input.value, value=submitted.trim(), revision=c.draftRevision;
+    const picker=window.roostaSkillComposers.for(input);
+    try{
+      const bound=Boolean(picker.selected());
+      if(bound) flushPreferences();
+      if(picker.refresh(bound) || (bound && readPreference(draftKey,'',true)!==submitted)){
+        input.value=readPreference(draftKey,'',true); autosizeComposer(input); return;
+      }
+    }catch{
+      storageNotice();
+      return;
+    }
+    let binding=picker.selected();
+    if(!value && (binding || !pendingUploads(id).length)) return;
+    if(binding){
+      const recorded=(chatHistories[id]||[]).find(entry=>entry.invocation_failure &&
+        entry.invocation_receipt?.split(':',1)[0]===binding.draftToken);
+      const failure=readPreference('assistant-failure:'+id,null);
+      const failedTask=recorded?.text ?? (failure && failure.token===binding.draftToken ? failure.message : null);
+      if(recorded?.invocation_failure.retry_token){
+        writePreference('assistant-skill:'+id,{...binding,draftToken:recorded.invocation_failure.retry_token});
+        picker.refresh();
+      }else if(binding.project && failedTask!=null && value!==failedTask){
+        return freshProjectDraft(id,submitted,binding);
+      }else if(!binding.draftToken || (failedTask!=null && value!==failedTask)){
+        picker.bind(binding);
+      }
+      binding=picker.selected();
+    }
+    const invocation=binding && (binding.id?{skill_id:binding.id}:{project:binding.project});
+    const request=send(id,value,invocation?{invocation,draft_token:binding.draftToken}:{});
+    if(!request) return;
+    const clearSubmitted=()=>{
+      const current=(activeId===id && document.getElementById('input')) || input;
+      const controller=window.roostaSkillComposers.for(current);
+      try{ controller.refresh(Boolean(binding)); }catch{ storageNotice(); return; }
+      if(controller.selected()!==binding) return;
+      const saved=readPreference(draftKey,'');
+      if(binding && saved && current.value!==saved && saved!==submitted){
+        current.value=saved; controller.bind(binding); autosizeComposer(current); return;
+      }
+      if(c.draftRevision===revision && current.value===submitted) current.value='';
+      if(c.draftRevision===revision && saved===submitted){
+        writePreference(draftKey,null);
+      }
+      controller.clear(binding);
+      autosizeComposer(current);
+    };
+    if(binding) request.then(accepted=>{ if(accepted) clearSubmitted(); });
+    else clearSubmitted();
+    return request;
   };
-  document.getElementById('send-message').onclick=sendInput;
+  sendButton.onclick=sendInput;
   if(!persistent&&!aiSetup){
     document.getElementById('close').onclick=()=>closeItem(id);
     document.getElementById('snooze').onclick=()=>{
@@ -1430,11 +1773,6 @@ function openItem(id){
   }
   input.addEventListener('keydown',e=>{
     if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendInput();}});
-}
-function askNewChat(text){
-  const message=String(text||'').trim(); if(!message) return;
-  trackUsage('chat_started',{});
-  if(openItem(NEW_CHAT)!==false) send(activeId,message);
 }
 async function closeItem(id){
   if(activeId===id && !docEditor.leave()) return;
@@ -1494,12 +1832,26 @@ function dropItem(id){
 }
 // A turn targets a specific item id, so it streams into THAT item's log even if
 // The user has switched to another topic. Per-item busy allows parallel turns.
-function send(id,message){
+function send(id,message,extra={}){
   const c=convo(id);
-  const uploads=pendingUploads(id), sent=Boolean(message||uploads.length);
-  if(uploads.length){ setPendingUploads(id,[]); renderUploads(id); }
-  const payload=JSON.stringify({item_id:id,message,context_paths:contextFor(id),
+  // Ordinary messages may queue; an explicit skill must never be double-dispatched.
+  if(c.invocationPending || (extra.invocation && c.busy)) return false;
+  let uploads, context;
+  try{
+    if(extra.invocation) flushPreferences();
+    uploads=pendingUploads(id,Boolean(extra.invocation));
+    context=contextFor(id,Boolean(extra.invocation));
+  }catch{
+    storageNotice();
+    return false;
+  }
+  const payload=JSON.stringify({...extra,item_id:id,message,context_paths:context,
     ...(uploads.length?{uploads:uploads.map(u=>u.id)}:{})});
+  if(extra.invocation && activeChats.has(id) && c.lostInvocation!==payload) return false;
+  const failureKey='assistant-failure:'+id;
+  const previousFailure=extra.invocation && readPreference(failureKey,null);
+  const sent=Boolean(message||uploads.length);
+  if(uploads.length&&!extra.invocation){ setPendingUploads(id,[]); renderUploads(id); }
   const files=attachmentsHtml(id,uploads), label=message||(uploads[0]&&uploads[0].name)||'';
   if(sent) c.log.querySelectorAll('.examples').forEach(el=>el.remove());  // ideas only help an empty chat
   if(isChatId(id)&&sent&&!chats.some(r=>r.id===id)){
@@ -1514,12 +1866,15 @@ function send(id,message){
     scope:isGeneralChatId(id)?'general':isDocId(id)?'document':isWorkerId(id)?'worker':isHireId(id)?'hire':'item',
     mode:sent?'message':'recommendation'
   });
-  const queued=c.busy||activeChats.has(id), sequence=++sendSequence;
-  let note, ai;
+  const boardActive=activeChats.has(id);
+  const queued=!extra.invocation && (c.busy||boardActive), sequence=++sendSequence;
+  let note, ai, userRow;
+  const optimisticChats=boardActive ? null : activeChats; // Only remove a run this request added.
   if(sent){
     c.log.insertAdjacentHTML('beforeend',
       `<div class="msg you${queued?' queued':''}" ${queued?'data-queued="1"':''}><div class="who">You${stamp(c.log,new Date())}</div><div class="bubble">${esc(message)}${files}${queued?'<div class="queued-note">Queued…</div>':''}</div></div>`);
-    note=c.log.lastElementChild.querySelector('.queued-note');
+    userRow=c.log.lastElementChild;
+    note=userRow.querySelector('.queued-note');
     scrollLog(c);
   }
   function startReply(){
@@ -1534,9 +1889,24 @@ function send(id,message){
     c.stream=ai; c.sequence=sequence;
     c.log.appendChild(ai); scrollLog(c); c.busy=true; activeChats.add(id); renderRail();
   }
+  function reconcileReceipt(){
+    userRow?.remove(); ai?.remove();
+    c.stream=null; c.busy=false; optimisticChats?.delete(id); load();
+  }
   if(!queued) startReply();
-  fetch('/api/board/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:payload})
-    .then(async res=>{
+  if(extra.invocation){ c.invocationPending=true; renderUploads(id); }
+  const request=fetch('/api/board/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:payload});
+  request.then(async res=>{
+      if(res.ok && extra.invocation){
+        retireDraft(id);
+        if(previousFailure && previousFailure.token===readPreference(failureKey,null)?.token) writePreference(failureKey,null);
+      }
+      if(res.ok && extra.invocation && uploads.length){
+        try{
+          setPendingUploads(id,pendingUploads(id,true).filter(current=>!uploads.some(sent=>sent.id===current.id)));
+        }catch{ storageNotice(); }
+      }
+      if(res.status===204 && extra.invocation){ reconcileReceipt(); return; }
       if(res.status===202){
         const out=await res.json();
         c.queuedCount=Math.max(c.queuedCount,out.position||1);
@@ -1548,22 +1918,49 @@ function send(id,message){
       }
       if(!res.ok){
         const detail=await res.json().catch(()=>({}));
+        const recorded=extra.draft_token && res.headers?.get('Roosta-Invocation-Receipt')===extra.draft_token;
+        if(recorded) writePreference(failureKey,{token:extra.draft_token,message,error:detail.error});
+        if(detail.retry_token && extra.draft_token){
+          const key='assistant-skill:'+id, binding=readPreference(key,null);
+          if(binding?.draftToken===extra.draft_token){
+            writePreference(key,{...binding,draftToken:detail.retry_token});
+            if(activeId===id) window.roostaSkillComposers.for(document.getElementById('input'))?.refresh();
+          }
+        }
+        if(recorded){
+          if(isGeneralChatId(id) && readPreference('assistant-skill:'+id,null)) writePreference('assistant-displaced:'+id,true);
+          reconcileReceipt(); syncConversation(id); return;
+        }
         throw new Error(detail.error||'Could not start ('+res.status+').');
       }
       if(sequence<c.sequence){ res.body.cancel(); return; }
       note?.remove();
       if(!ai) startReply();
+      if(extra.draft_token){
+        ai.querySelector('.bubble').dataset.draftToken=extra.draft_token;
+        ai._submittedMessage=message;
+      }
       if(sent) c.historyCount+=1;
       return streamBody(id,res,ai);
     }).catch(error=>{
+      if(extra.invocation) userRow?.remove();
       if(note) note.textContent=error.message;
       if(ai&&c.stream===ai){
+        if(extra.invocation) optimisticChats?.delete(id);
         ai.querySelector('.reply-progress')?.remove();
         ai.querySelector('.bubble').textContent=error.message;
         c.busy=false; c.stream=null; load(); renderRail();
       }
     });
-  return true;
+  return request.then(res=>{
+    if(extra.invocation && res.ok) c.lostInvocation=null;
+    return res.ok;
+  },()=>{
+    if(extra.invocation && extra.draft_token) c.lostInvocation=payload;
+    return false;
+  }).finally(()=>{
+    if(extra.invocation){ c.invocationPending=false; renderUploads(id); }
+  });
 }
 function clearQueuedNotes(c){
   c.log.querySelectorAll('[data-queued="1"] .queued-note').forEach(el=>el.remove());
@@ -1656,7 +2053,13 @@ function handle(id,ev,ai){
     }
     // else: it just answered - keep the item, conversation continues.
   }
-  else if(ev.kind==='error'){ ai._interrupted=ev.payload?.interrupted; if(!ai._got) b.innerHTML=''; b.insertAdjacentHTML('beforeend',`<div class="err-line">${esc((ev.payload||{}).reason||'Failed')}</div>`); }
+  else if(ev.kind==='error'){
+    ai._interrupted=ev.payload?.interrupted;
+    const token=b.dataset?.draftToken, failure=ev.invocation_failure;
+    if(token && failure?.error) writePreference('assistant-failure:'+id,{token,message:ai._submittedMessage,error:failure.error});
+    if(!ai._got) b.innerHTML='';
+    b.insertAdjacentHTML('beforeend',`<div class="err-line">${esc((ev.payload||{}).reason||'Failed')}</div>`);
+  }
   else if(ev.kind==='reply_end'||ev.kind==='_close'){
     if(ev.payload&&ev.payload.learned) showLearned(ai,ev.payload.learned,id);
     if(!ai._got&&!b.hasChildNodes()) b.innerHTML='<span class="err-line">No reply.</span>';
@@ -1737,9 +2140,55 @@ searchInput.addEventListener('input',()=>{
 document.querySelector('.rail-tabs').addEventListener('click',e=>{
   const tab=e.target.closest('[data-tab]'); if(tab) setRailTab(tab.dataset.tab); });
 const askBox=document.getElementById('ask-box');
+const railDraftKey='assistant-draft:new-chat-box';
+let railText=readPreference(railDraftKey,'');
+if(railText) askBox.value=railText;
+const railPicker=window.roostaSkillComposers.attach(askBox,'new-chat-box');
+function refreshRailDraft(){
+  const saved=readPreference(railDraftKey,'',Boolean(railText || railPicker.selected()));
+  const textChanged=saved!==railText;
+  if(textChanged) askBox.value=railText=saved;
+  if(railPicker.refresh(Boolean(saved || railPicker.selected()))){
+    askBox.value=railText; return true;
+  }
+  return textChanged;
+}
+askBox.addEventListener('input',()=>{
+  try{
+    if(!refreshRailDraft() && (railPicker.selected() || railText)) writePreference(railDraftKey,railText=askBox.value);
+  }catch{ storageNotice(); }
+});
+let newChatPending=false;
+function sendNewChat(){
+  if(newChatPending) return;
+  const message=askBox.value.trim(); if(!message) return;
+  try{
+    const conflict=railPicker.selected() && flushPreferences().has('new-chat-box');
+    if(refreshRailDraft() || conflict || (railPicker.selected() && askBox.value!==railText)){
+      askBox.value=railText; return;
+    }
+  }catch{ storageNotice(); return; }
+  const skill=railPicker.selected();
+  if(skill && !isGeneralChatId(skill.destination)){
+    showClosedNotice('Remove and reselect the skill to reserve a chat for this draft.',{heading:'New chat',error:true}); return;
+  }
+  if(openItem(skill?.destination || NEW_CHAT)===false) return;
+  trackUsage('chat_started',{});
+  if(skill){
+    const request=submitBoundDraft(askBox.value,skill,true);
+    if(request){
+      newChatPending=true;
+      request.finally(()=>{ newChatPending=false; });
+    }
+  }else send(activeId,message);
+  try{ if(refreshRailDraft()) return; }catch{ storageNotice(); return; }
+  if(!skill && railText) writePreference(railDraftKey,null);
+  askBox.value=railText='';
+  railPicker.clear(skill);
+}
+document.getElementById('send-new-chat').onclick=sendNewChat;
 askBox.addEventListener('keydown',e=>{
-  if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){
-    e.preventDefault(); const text=askBox.value; askBox.value=''; askNewChat(text); }});
+  if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); sendNewChat(); }});
 document.getElementById('rail').addEventListener('change',e=>{
   const order=e.target.closest('[data-order]');
   if(order){ orderMode=order.value; writePreference(ORDER_KEY,orderMode);
@@ -1755,6 +2204,70 @@ document.getElementById('pane').addEventListener('click',e=>{
 loadChatIdeas();
 setInterval(loadChatIdeas,10*60*1000);
 trackUsage('assistant_opened',{});
+function freshProjectDraft(sourceId,message,binding){
+  let context, uploads;
+  try{
+    context=contextFor(sourceId,true); uploads=pendingUploads(sourceId,true);
+  }catch{ storageNotice(); return; }
+  if(openItem(NEW_CHAT)===false) return;
+  const id=activeId, input=document.getElementById('input');
+  window.roostaSkillComposers.for(input).bind({project:binding.project});
+  input.value=message; input.dispatchEvent(new Event('input'));
+  writeDraftPart('context',id,context); renderContextFiles(id);
+  const state=uploadingState(id);
+  state.busy.push(...uploads.map(file=>file.name)); renderUploads(id);
+  showClosedNotice('Review the edited project task and press Send in this new chat.',{heading:'Project retry draft'});
+  return Promise.all(uploads.map(file=>uploadOne(id,file,file.name,state,sourceId)));
+}
+function submitBoundDraft(message,binding,transfer=false){
+  const input=document.getElementById('input');
+  window.roostaSkillComposers.for(input).bind(binding,transfer);
+  input.value=message; input.dispatchEvent(new Event('input'));
+  return document.getElementById('send-message').onclick();
+}
+// Commands only auto-start after their own explicit preview/confirmation. Ordinary links stay drafts.
+window.roostaCommandChat=({message='',invocation=null,skill=null,contextPath='',send:shouldSend=true,destination=NEW_CHAT,draftToken})=>{
+  if(destination!==NEW_CHAT && !isGeneralChatId(destination)) return false;
+  if(openItem(destination)===false) return false;
+  const id=activeId;
+  const binding=(skill || invocation?.project) && {...(skill || invocation),draftToken};
+  if(destination!==NEW_CHAT && binding && draftToken){
+    try{
+      const saved=readPreference('assistant-draft:'+id,null,true);
+      const bound=readPreference('assistant-skill:'+id,null,true);
+      // openItem restored the destination. A delayed handoff must leave newer edits there.
+      if(pendingUploads(id,true).length || contextFor(id,true).length) return true;
+      const hasDraft=saved!==null || bound!==null || readPreference('assistant-displaced:'+id,false,true)
+        || readPreference('assistant-failure:'+id,null,true);
+      if(hasDraft && (saved!==message || JSON.stringify(bound)!==JSON.stringify(binding))) return true;
+    }catch{ storageNotice(); return true; }
+  }
+  if(contextPath){ writeDraftPart('context',id,[contextPath]); renderContextFiles(id); }
+  const input=document.getElementById('input');
+  if(shouldSend){
+    const selected=invocation?.project?'Project refresh: '+invocation.project:'Explicit skill invocation';
+    const banner=document.createElement('div'); banner.className='alert alert-info m-2';
+    banner.textContent=selected; convo(id).log.prepend(banner);
+    if(binding) submitBoundDraft(message,binding,Boolean(draftToken));
+    else send(id,message,invocation?{invocation}:{});
+  }else if(input){
+    input.value=message; writeDraftPart('draft',id,message||null); autosizeComposer(input); input.focus();
+  }
+  return true;
+};
+function consumeCommandHandoff(){
+  const key=new URLSearchParams(location.search).get('command');
+  if(!key||!/^roosta-command-[a-f0-9]{32}$/.test(key)) return;
+  const url=new URL(location.href); url.searchParams.delete('command'); history.replaceState(null,'',url);
+  try{
+    const value=sessionStorage.getItem(key);
+    sessionStorage.removeItem(key); // consume before dispatch
+    if(!value) throw Error();
+    if(window.roostaCommandChat(JSON.parse(value))===false) throw Error();
+  }catch{
+    showClosedNotice('Open Commands again. No automatic retry was made.',{heading:'Could not start command',error:true});
+  }
+}
 load();
 setInterval(load,5000);
 setInterval(()=>{ if(activeChats.size) load(); },2000);

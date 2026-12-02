@@ -2033,13 +2033,13 @@ def test_idle_poll_does_not_yank_chat_scroll():
     fn = re.search(r"function syncConversation\(id\)\{.*?\n\}", html, re.S)
     assert fn, "syncConversation not found"
     js = _reply_progress_js(html) + fn.group(0) + """
-const chatContexts={}, activeId=null;
+const chatContexts={}, activeId=null, readPreference=()=>null;
 let scrolls=0, pending=null;
 const scrollLog=()=>scrolls++, renderHistory=()=>{}, clearQueuedNotes=()=>{};
 const assert=require('node:assert/strict');
 const chatProgress={};
 const document={createElement:()=>({dataset:{}, lastElementChild:statusNode(), remove(){pending=null;}})};
-const log={querySelector:()=>pending, appendChild:row=>{pending=row;}};
+const log={querySelector:sel=>sel==='.server-progress'?pending:null, appendChild:row=>{pending=row;}};
 const convos={a:{log, seeded:true, busy:false, historyCount:1}};
 const chatHistories={a:[{}]}, activeChats=new Set(), pendingApprovals={};
 const out=[];
@@ -2747,7 +2747,7 @@ def test_assistant_frontend_isolates_conversations_by_item_id():
     assert "function topicKey(id)" not in html
     assert "convos[it.thread_id||it.id]" not in html
     assert "convos[it.id]" in html
-    assert "convos[id]={log, busy:false, seeded:false, historyCount:0, queuedCount:0}" in html
+    assert "convos[id]={log, draftRevision:0, busy:false, seeded:false, historyCount:0, queuedCount:0}" in html
 
 
 def test_assistant_has_persistent_general_chat_alongside_items(monkeypatch, fake_chat_connection):
@@ -3228,7 +3228,8 @@ def test_new_chat_has_no_confirm_dialog_and_starts_from_the_ask_box():
     html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
     assert "confirm(" not in html
     assert 'id="ask-box"' in html
-    assert "askNewChat(text)" in html
+    assert "if(openItem(NEW_CHAT)===false) return;" in html
+    assert "document.getElementById('send-new-chat').onclick=sendNewChat" in html
     assert "/api/chats/archive" in html
 
 
@@ -3401,7 +3402,7 @@ def test_assistant_restores_approval_cards_missed_by_the_stream():
     assert "div.dataset.run=runId" in html
     fn = re.search(r"function syncConversation\(id\)\{.*?\n\}", html, re.S)
     js = _reply_progress_js(html) + fn.group(0) + """
-const chatContexts={}, activeId=null;
+const chatContexts={}, activeId=null, readPreference=()=>null;
 const shown=new Set(), rendered=[];
 const scrollLog=()=>{}, renderHistory=()=>{}, clearQueuedNotes=()=>{};
 const CSS={escape:s=>s}, document={createElement:()=>({})};
@@ -3791,7 +3792,8 @@ def test_chat_retrieval_lifecycle(monkeypatch, tmp_path):
 def test_chat_retrieval_controls():
     html = (STATIC_DIR / "assistant.html").read_text()
     settings = (STATIC_DIR / "settings.html").read_text()
-    js = (html[html.index("async function archiveChat"):html.index("function itemById")]
+    js = (html[html.index("const pendingPreferences="):html.index("function storageNotice")]
+          + html[html.index("async function archiveChat"):html.index("function itemById")]
           + html[html.index("function showClosedNotice"):html.index("let items=[]")]
           + settings[settings.index("async function loadClosedChats"):settings.index("\nloadClosedChats();")])
     node = shutil.which("node")
@@ -3823,7 +3825,11 @@ const calls=[],fetch=async(url,options)=>{
 const timers=[], setTimeout=(fn,ms)=>{timers.push({fn,ms});return timers.length;},clearTimeout=()=>{};
 const notice=()=>elements['closed-notices'].children.at(-1);
 (async()=>{
+  writePreference('assistant-displaced:'+id,true);
+  writePreference('assistant-context:'+id,['notes.md']);
   await archiveChat(id);
+  assert.equal(readPreference('assistant-displaced:'+id,false),false);
+  assert.deepEqual(readPreference('assistant-context:'+id,[]),['notes.md']);
   assert.equal(activeId,other);
   assert.deepEqual(chats,[{id:other}]);
   assert.ok(notice().innerHTML.includes('&lt;hello>'));
@@ -3970,7 +3976,8 @@ def test_chat_admission_during_restart(tmp_path, monkeypatch):
     assert not router.active_items() and not router.conversation_history("chat:123456789abc")
 
 
-def test_cancel_chat_turn_saves_partial_and_keeps_following_approval(tmp_path, monkeypatch, fake_chat_connection):
+@pytest.mark.parametrize("explicit_skill", [False, True])
+def test_cancel_chat_turn_saves_partial_and_keeps_following_approval(tmp_path, monkeypatch, fake_chat_connection, explicit_skill):
     from httpx import ASGITransport, AsyncClient
 
     history = cmod.ConversationHistoryStore(tmp_path / "history.json")
@@ -3991,9 +3998,13 @@ def test_cancel_chat_turn_saves_partial_and_keeps_following_approval(tmp_path, m
 
     async def scenario():
         item_id = "chat:0123456789ab"
-        events = router.start_turn(item_id, {}, "first question").events
+        item = {}
+        if explicit_skill:
+            item = {"invoked_skill": {"name": "review", "path": "review/SKILL.md"}, "invocation_receipt": "test:receipt"}
+            history.append(item_id, "user", "From Telegram", telegram_message_key="a" * 64)
+        events = router.start_turn(item_id, item, "first question").events
         while (event := await asyncio.wait_for(events.get(), 1))["kind"] != "text":
-            assert event["kind"] == "progress"
+            assert event["kind"] in ("progress", "invocation_accepted")
         url = f"/api/board/chat/{event['run_id']}/cancel"
         assert router.start_turn(item_id, {}, "second question").queued
         async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url="http://localhost") as client:
@@ -4003,7 +4014,13 @@ def test_cancel_chat_turn_saves_partial_and_keeps_following_approval(tmp_path, m
             assert terminal["kind"] == "error" and terminal["payload"]["interrupted"]
             assert (await events.get())["kind"] == "_close"
             assert (await client.post(url, json={"item_id": item_id})).status_code == 409
-            assert [row["text"] for row in history.read(item_id)] == [
+            rows = history.read(item_id)
+            if explicit_skill:
+                assert not history.append(item_id, "user", "From Telegram", telegram_message_key="a" * 64)
+                assert rows[1]["invocation_failure"] == terminal["invocation_failure"] == {"error": terminal["payload"]["reason"]}
+                assert "invocation_pending" not in rows[1]
+                rows = rows[1:]
+            assert [row["text"] for row in rows] == [
                 "first question", partial.strip() + "\n\n" + terminal["payload"]["reason"],
                 "second question", "Review the draft.",
             ]

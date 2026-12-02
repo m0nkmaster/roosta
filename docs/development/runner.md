@@ -215,7 +215,7 @@ return `<task-output>` JSON with `summary`, `status` and `details`.
 
 - **Unscheduled skills sit below the workers.** `GET /api/skills/unscheduled` lists skills in the
   installed package, workspace forks and the workspace’s `.agents`, `.claude` and `.cursor` roots that no task names, with
-  their descriptions. Global-only skills are excluded, as are the dashboard-invoked `actor`
+  their descriptions. Global-only skills are excluded from this scheduling list (they remain available in Commands → `/skill`), as are the dashboard-invoked `actor`
   and `sender`. `GET /api/skills/{name}/skill` previews only those workspace skills, with the same
   document checks and any additive workspace instructions. **Schedule** opens the hire chat with the request prefilled, never sent. The
   page reloads the list when the set of scheduled skills changes and every 30s.
@@ -241,6 +241,11 @@ here.
   recorded `workspace`.
 - **Endpoints:** `GET /api/activity?limit=` is a snapshot; `GET /api/activity/stream` is live SSE;
   `GET /api/activity/{id}` is one entry.
+- **Run now requests coalesce.** A trigger already queued stays one event; a request while the worker
+  is running reports `running` without queuing a second run. The task-run and board-refresh endpoints
+  return `status: queued|running` alongside `triggered: true`. Commands reuse these endpoints and
+  poll task state for outcomes/errors; they do not introduce a second scheduler or permission grant.
+
 - **Queued runs can be cancelled.** `POST /api/tasks/{id}/cancel` clears a trigger, including one
   already waiting on the writer lock.
 - **The runner panel pins in-flight work.** `AI Activity` on `/runner` opens with a Running now block

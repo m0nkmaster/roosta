@@ -445,11 +445,15 @@ class ConversationHistoryStore:
     def _path(self) -> Path:
         return skills.local(self._workspace, self._file) if self._workspace is not None else self._file
 
-    def _normalise_history(self, data, *, include_replay_key=False) -> list[dict[str, str]]:
+    def _normalise_history(self, data, *, include_replay_key=False, include_receipts=False) -> list[dict[str, str]]:
         if not isinstance(data, list):
             return []
         history = []
         for entry in data:
+            if (include_receipts and isinstance(entry, dict) and "role" not in entry
+                    and isinstance(entry.get("invocation_receipt"), str)):
+                history.append(entry)
+                continue
             if (
                 not isinstance(entry, dict)
                 or entry.get("role") not in self._ROLES
@@ -471,6 +475,14 @@ class ConversationHistoryStore:
                     item["attachments"] = files
                 if isinstance(entry.get("at"), str) and entry["at"]:
                     item["at"] = entry["at"]
+                if entry["role"] == "user" and isinstance(entry.get("invocation_receipt"), str):
+                    item["invocation_receipt"] = entry["invocation_receipt"]
+                    if isinstance(entry.get("invocation_document"), str):
+                        item["invocation_document"] = entry["invocation_document"]
+                    if entry.get("invocation_pending") is True:
+                        item["invocation_pending"] = True
+                    if isinstance(entry.get("invocation_failure"), dict):
+                        item["invocation_failure"] = entry["invocation_failure"]
                 history.append(item)
         return history
 
@@ -522,14 +534,18 @@ class ConversationHistoryStore:
             raise ValueError("Invalid conversation history")
         return history
 
-    def read(self, item_id: str, *, strict: bool = False) -> list[dict[str, str]]:
-        return self._item_history(self._read_raw(strict=strict), item_id, strict=strict)
+    def read(self, item_id: str, *, strict: bool = False, include_receipts=False) -> list[dict[str, str]]:
+        histories = self._read_raw(strict=strict)
+        if include_receipts:
+            return self._normalise_history(histories.get(item_id, []), include_receipts=True)
+        return self._item_history(histories, item_id, strict=strict)
 
     def read_all(self) -> dict[str, list[dict[str, str]]]:
         return self._read_all()
 
     def append(self, item_id: str, role: str, text: str, attachments: list[dict] | None = None,
-               *, telegram_message_key: str | None = None, require_empty: bool = False) -> bool:
+               *, invocation_receipt: str | None = None, invocation_document: str | None = None,
+               telegram_message_key: str | None = None, require_empty: bool = False) -> bool:
         clean = str(text).strip()
         files = self._normalise_attachments(attachments) if role == "user" else []
         if not item_id or role not in self._ROLES or not (clean or files):
@@ -553,14 +569,35 @@ class ConversationHistoryStore:
             entry["telegram_message_key"] = telegram_message_key
         if files:
             entry["attachments"] = files
+        if invocation_receipt:
+            entry["invocation_receipt"] = invocation_receipt
+            entry["invocation_pending"] = True
+            if invocation_document:
+                entry["invocation_document"] = invocation_document
         history.append(entry)
         histories[item_id] = history
         paths.write_json(self._path, histories)
         return True
 
-    def clear(self, item_id: str) -> None:
+    def finish_invocation(self, item_id: str, receipt: str, failure: dict | None = None) -> None:
         histories = self._read_raw(strict=True)
-        histories.pop(item_id, None)
+        entry = next((row for row in reversed(histories.get(item_id, []))
+                      if isinstance(row, dict) and row.get("invocation_receipt") == receipt), None)
+        if entry is None:
+            raise ValueError("Invocation receipt missing from history")
+        entry.pop("invocation_pending", None)
+        if failure is not None:
+            entry["invocation_failure"] = failure
+        paths.write_json(self._path, histories)
+
+    def clear(self, item_id: str, *, keep_receipts=False) -> None:
+        histories = self._read_raw(strict=True)
+        removed = histories.pop(item_id, [])
+        if keep_receipts:
+            receipts = [{key: row[key] for key in ("invocation_receipt", "invocation_pending", "invocation_failure")
+                         if key in row} for row in removed if isinstance(row, dict) and isinstance(row.get("invocation_receipt"), str)]
+            if receipts:
+                histories[item_id] = receipts
         paths.write_json(self._path, histories)
 
 
@@ -807,6 +844,18 @@ class TurnHandle:
     position: int = 0
 
 
+INTERRUPTED_REPLY = "Reply interrupted. Completed actions still apply."
+
+
+def invocation_failure(reason, item, *, dispatched):
+    failure = {"error": reason}
+    if not dispatched:
+        failure["retry_token"] = uuid.uuid4().hex
+        if project := item.get("invocation_project"):
+            failure["project"] = project
+    return failure
+
+
 class ChatShuttingDown(RuntimeError):
     pass
 
@@ -829,6 +878,7 @@ class ChatRouter:
         self._sending: dict[asyncio.Task, str] = {}
         self.active_progress: dict[str, dict] = {}
         self._active_runs: dict[str, asyncio.Task] = {}
+        self.active_invocation_documents: set[str] = set()
         self._stopping_turns: set[str] = set()
         self.shutdown_requested = False
         self._message_queues: dict[str, deque[tuple[dict, str]]] = {}
@@ -839,10 +889,18 @@ class ChatRouter:
         if self._topics:
             self._topics.delete(item_id)
         if self._persistent_history:
-            self._persistent_history.clear(item_id)
+            self._persistent_history.clear(item_id, keep_receipts=True)
 
-    def conversation_history(self, item_id: str) -> list[dict[str, str]]:
-        return self._persistent_history.read(item_id) if self._persistent_history else []
+    def conversation_history(self, item_id: str, *, strict=False, include_receipts=False) -> list[dict[str, str]]:
+        return (self._persistent_history.read(item_id, strict=strict, include_receipts=include_receipts)
+                if self._persistent_history else [])
+
+    def document_invocation_history(self, item_id: str, submitted_id: str) -> list[dict]:
+        if not self._persistent_history:
+            return []
+        histories = self._persistent_history._read_all(strict=True)
+        return [entry for thread, rows in histories.items() for entry in rows
+                if thread == item_id or entry.get("invocation_document") == submitted_id]
 
     def conversation_histories(self) -> dict[str, list[dict[str, str]]]:
         return self._persistent_history.read_all() if self._persistent_history else {}
@@ -1002,11 +1060,23 @@ class ChatRouter:
             owner = worker_processes.WorkerProcesses()
             owner.activate()  # Includes provider session creation.
             partial = []
+            dispatched = False
+
+            def accepted():
+                nonlocal dispatched
+                if not dispatched:
+                    dispatched = True
+                    publish({"kind": "invocation_accepted"})
+
             try:
                 if self.shutdown_requested:
                     return
                 progress("Reply running")
-                async for event in self.run_turn(item_id, item, message, run_id):
+                options = {"on_dispatch": accepted} if item.get("invoked_skill") else {}
+                async for event in self.run_turn(item_id, item, message, run_id, **options):
+                    if event["kind"] == "invocation_accepted":
+                        accepted()
+                        continue
                     if event["kind"] == "progress":
                         progress(event["label"])
                     else:
@@ -1020,11 +1090,18 @@ class ChatRouter:
                 await owner.stop()
                 if run_id not in self._stopping_turns:
                     raise
-                reason = "Reply interrupted. Completed actions still apply."
+                reason = INTERRUPTED_REPLY
+                event = {"kind": "error", "payload": {"reason": reason, "interrupted": True}}
                 if self._persistent_history:
                     prose = re.split(r"<<<(?:STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>", "".join(partial), 1)[0]
                     self._persistent_history.append(item_id, "assistant", (prose.rstrip() + "\n\n" + reason).strip())
-                publish({"kind": "error", "payload": {"reason": reason, "interrupted": True}})
+                    receipt = item.get("invocation_receipt")
+                    if receipt and any(row.get("invocation_receipt") == receipt and row.get("invocation_pending")
+                                       for row in self.conversation_history(item_id, strict=True, include_receipts=True)):
+                        failure = invocation_failure(reason, item, dispatched=dispatched)
+                        self._persistent_history.finish_invocation(item_id, receipt, failure)
+                        event["invocation_failure"] = failure
+                publish(event)
                 return True
             except Exception:
                 publish({"kind": "error", "payload": {"reason": "The Assistant could not finish this reply."}})
@@ -1041,6 +1118,8 @@ class ChatRouter:
             if self._active_runs.get(item_id) is not task:
                 return
             self._active_runs.pop(item_id)
+            if submitted_document:
+                self.active_invocation_documents.discard(submitted_document)
             self.active_progress.pop(item_id, None)
             queue = self._message_queues.get(item_id)
             if queue and not self.shutdown_requested:
@@ -1049,6 +1128,9 @@ class ChatRouter:
                     self._message_queues.pop(item_id)
                 self._launch_turn(item_id, next_item, next_message)
 
+        submitted_document = item.get("invocation_document")
+        if submitted_document:
+            self.active_invocation_documents.add(submitted_document)
         task = asyncio.create_task(produce(), name=f"chat-{item_id[:80]}")
         self._active_runs[item_id] = task
         task.add_done_callback(finished)
@@ -1072,7 +1154,7 @@ class ChatRouter:
             self._topics.begin(item_id, item, sid)
         return sid
 
-    async def run_turn(self, item_id: str, item: dict, message: str, run_id: str | None = None):
+    async def run_turn(self, item_id: str, item: dict, message: str, run_id: str | None = None, *, on_dispatch=None):
         """Async generator of events: text deltas, then a terminal event."""
         lock = self._topic_locks.setdefault(item_id, asyncio.Lock())
         async with lock:
@@ -1081,6 +1163,22 @@ class ChatRouter:
             summary = record.get("summary") or "No earlier summary."
             if record.get("summary") and not record.get("summary_current"):
                 summary = "Possibly outdated or incomplete: " + summary
+            receipt = item.get("invocation_receipt")
+            receipt_recorded = False
+
+            def turn_error(exc, *, dispatched=False):
+                reason = str(exc) or "The Assistant could not finish this reply."
+                event = {"kind": "error", "payload": {"reason": reason}, "run_id": run_id}
+                if receipt_recorded:
+                    failure = invocation_failure(reason, item, dispatched=dispatched)
+                    try:
+                        self._persistent_history.finish_invocation(item_id, receipt, failure)
+                    except (ValueError, OSError) as store_error:
+                        event["payload"]["reason"] = f"{reason}. Could not save the invocation outcome: {store_error}"
+                    else:
+                        event["invocation_failure"] = failure
+                return event
+
             try:
                 connection_id = self._sessions.connection(item_id, allow_bind=not self.approval_in_progress(item_id))
                 if not self._sessions.get(item_id) and not record.get("summary_current") and not record.get("needs_session"):
@@ -1092,42 +1190,53 @@ class ChatRouter:
                     message_key = item.get("telegram_message_key") if is_general_chat_id(item_id) else None
                     appended = self._persistent_history.append(item_id, "user", message, [
                         {key: upload.get(key) for key in ("id", "name", "size", "image")}
-                        for upload in uploads],
+                        for upload in uploads], invocation_receipt=receipt, invocation_document=item.get("invocation_document"),
                         telegram_message_key=message_key)
                     if message_key is not None and not appended:
                         yield {"kind": "reply_end", "run_id": run_id}
                         return
+                    receipt_recorded = bool(receipt)
+                awaiting_dispatch = bool(item.get("invoked_skill"))
                 sid = await self._ensure_session(item_id, item, record, connection_id)
-            except ValueError as exc:  # e.g. Cursor could not create a chat for this account
-                yield {"kind": "error", "payload": {"reason": str(exc)}, "run_id": run_id}
-                return
-            if self.shutdown_requested:
-                raise asyncio.CancelledError
-            now = datetime.now(timezone.utc)
-            me = profile.load()
-            prompt = skills.instructions("actor", self._workspace, Path(self._workspace)) + CHAT_PROMPT.format(
-                user=me.user,
-                style=me.style(),
-                item=json.dumps({key: value for key, value in item.items() if key != "telegram_message_key"}),
-                message=message or "",
-                now=now.isoformat(),
-                summary=summary,
-            )
-            general = is_general_chat_id(item_id)
-            try:
+                if self.shutdown_requested:
+                    raise asyncio.CancelledError
+                now = datetime.now(timezone.utc)
+                me = profile.load()
+                routing = skills.instructions("actor", self._workspace, Path(self._workspace))
+                selected = item.get("invoked_skill")
+                if selected:
+                    # Explicit custom choices must be listed, not rediscovered by normal precedence.
+                    routing += ("\nExplicit one-off skill route for this turn only (installed actor/sender "
+                                "protocols still apply):\n"
+                                f"{selected['name']}: {selected['path']}\n")
+                prompt = routing + CHAT_PROMPT.format(
+                    user=me.user,
+                    style=me.style(),
+                    item=json.dumps({key: value for key, value in item.items() if key != "telegram_message_key"}),
+                    message=message or "",
+                    now=now.isoformat(),
+                    summary=summary,
+                )
+                general = is_general_chat_id(item_id)
                 provider = ai_connections.get(connection_id, connected=False)["provider"]
                 connection_run = ai_backend.prepare(
                     connection_id, self._workspace, session_id=sid,
                     model=ai_connections.selected_model(provider) or self._sessions.model(item_id) or ai_connections.default_model(provider, general=general))
-            except ValueError as exc:
-                yield {"kind": "error", "payload": {"reason": str(exc)}, "run_id": run_id}
+            except Exception as exc:
+                yield turn_error(exc)
                 return
+            connection_run.on_dispatch = on_dispatch
             assembled, visible_text = "", ""
             visible, hold = VisibleReplyFilter(), ToolRoundHold()
             try:
                 if self.shutdown_requested:
                     raise asyncio.CancelledError
                 async for line in ai_backend.stream(connection_run, prompt):
+                    if awaiting_dispatch:
+                        if connection_run.backend == "pi" and not connection_run.prompt_dispatched:
+                            continue
+                        yield {"kind": "invocation_accepted", "run_id": run_id}
+                        awaiting_dispatch = False
                     ev = connection_run.parse(line)
                     if ev is None:
                         continue
@@ -1145,9 +1254,14 @@ class ChatRouter:
                     if text:
                         visible_text += text
                         yield {"kind": "text", "text": text, "run_id": run_id}
-            except (ValueError, OSError) as exc:
-                yield {"kind": "error", "payload": {"reason": str(exc)}, "run_id": run_id}
+            except Exception as exc:
+                dispatched = not awaiting_dispatch or connection_run.prompt_dispatched
+                if awaiting_dispatch and dispatched:
+                    yield {"kind": "invocation_accepted", "run_id": run_id}
+                yield turn_error(exc, dispatched=dispatched)
                 return
+            if awaiting_dispatch:
+                yield {"kind": "invocation_accepted", "run_id": run_id}
             tail = visible.feed(hold.finish()) + visible.finish()
             if tail:
                 visible_text += tail
@@ -1182,6 +1296,11 @@ class ChatRouter:
                 # on a plain answer. Persistent surfaces such as chats remain
                 # available after acting.
                 self.board.mark_handled(item_id, term["payload"].get("result", "Done"), item)
+            if receipt_recorded:
+                failure = {"error": term["payload"]["reason"]} if term["kind"] == "error" else None
+                self._persistent_history.finish_invocation(item_id, receipt, failure)
+                if failure:
+                    term["invocation_failure"] = failure
             yield term
 
     async def approve(self, run_id: str, approved: bool, edit: str | None):
