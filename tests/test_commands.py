@@ -311,6 +311,11 @@ def test_recorded_draft_retry(catalogue, monkeypatch, fake_chat_connection, proj
     item = 'chat:0123456789ab'
     body = {'item_id': item, 'invocation': selection, 'message': 'Original task', 'draft_token': 'first-draft'}
 
+    uploads = workspace / 'uploads'
+    monkeypatch.setattr(appmod, 'UPLOADS_DIR', uploads)
+    attachment = appmod.attachments.save(uploads, item, 'notes.txt', b'Original evidence')
+    body['uploads'] = [attachment['id']]
+
     async def scenario():
         async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url='http://localhost') as client:
             async def post(**changes):
@@ -328,11 +333,15 @@ def test_recorded_draft_retry(catalogue, monkeypatch, fake_chat_connection, proj
             assert (await post()).status_code == 200
             restored = router_at(workspace)
             monkeypatch.setattr(appmod, 'chat_router', restored)
+            appmod.attachments.remove(uploads, item)
             assert (await post()).status_code == 204
             assert (await post(message='Edited task')).status_code == 409
             assert len(calls) == 1
             assert len([row for row in restored.conversation_history(item) if row['role'] == 'user']) == 1
-            response = await post(draft_token='second-draft')
+            missing = await post(draft_token='second-draft')
+            if not project:
+                assert missing.status_code == 400 and 'Add it again' in missing.json()['error']
+            response = await post(draft_token='second-draft', uploads=[])
             assert response.status_code == (409 if project else 200)
             assert len(calls) == (1 if project else 2)
             if project:
@@ -340,4 +349,72 @@ def test_recorded_draft_retry(catalogue, monkeypatch, fake_chat_connection, proj
                 # A real provider session still marks the conversation as used.
                 assert restored.sessions.get(item)
                 assert (await post()).status_code == 409
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('failure_point', ['session', 'spawn', 'pi_handshake', 'after_dispatch'])
+def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, failure_point):
+    from roosta import ai_backend
+    from test_chat_context import router_at
+
+    workspace, _, core = catalogue
+    skill(core, 'project-refresh')
+    project = 'projects/pilot/README.md'
+    readme = workspace / project
+    readme.parent.mkdir(parents=True)
+    readme.write_text('# Pilot')
+    item = 'chat:0123456789ab'
+    body = {'item_id': item, 'message': 'Refresh notes', 'invocation': {'project': project}, 'draft_token': 'draft'}
+    monkeypatch.setattr(appmod, 'chat_router', router_at(workspace))
+    monkeypatch.setattr(appmod, 'setup_item', lambda board: None)
+    dispatched = []
+
+    async def stream(run, prompt):
+        if run_first and failure_point == 'pi_handshake':
+            run.backend = 'pi'
+            yield '{"type":"extension_ui_request"}'
+            raise ValueError('Could not launch')
+        if failure_point == 'spawn' and run_first:
+            raise OSError('Could not launch')
+        run.prompt_dispatched = True
+        dispatched.append(prompt)
+        if failure_point == 'after_dispatch':
+            raise ValueError('Provider stopped')
+        yield '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}'
+
+    async def new_session(*args):
+        if failure_point == 'session' and run_first:
+            raise ValueError('Could not launch')
+        return str(uuid.uuid4())
+
+    monkeypatch.setattr(ai_backend, 'stream', stream)
+    monkeypatch.setattr(ai_backend, 'new_session', new_session)
+    run_first = True
+
+    async def scenario():
+        nonlocal run_first
+        async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url='http://localhost') as client:
+            async def post(**changes):
+                return await client.post('/api/board/chat', json={**body, **changes})
+
+            first = await post()
+            run_first = False
+            restored = router_at(workspace)
+            monkeypatch.setattr(appmod, 'chat_router', restored)
+            replay = await post()
+            if failure_point == 'after_dispatch':
+                assert first.status_code == 200 and 'Provider stopped' in first.text
+                assert replay.status_code == 204 and len(dispatched) == 1
+                return
+            assert first.status_code == replay.status_code == 503
+            failure = replay.json()
+            assert failure == first.json() and failure['error'] == 'Could not launch'
+            assert restored.conversation_history(item)[0]['invocation_failure'] == failure
+            assert not dispatched
+            assert (await post(draft_token='unrelated')).status_code == 409
+            retry = {'draft_token': failure['retry_token'], 'message': 'Revised task'}
+            assert (await post(**retry)).status_code == 200
+            assert (await post(**retry)).status_code == 204
+            assert len(dispatched) == 1 and 'Revised task' in dispatched[0] and project in dispatched[0]
+
     asyncio.run(scenario())

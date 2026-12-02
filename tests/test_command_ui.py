@@ -1,6 +1,7 @@
 """Actual shared header/Assistant scripts with local styles and in-memory API fixtures."""
 import json
 import re
+import subprocess
 
 import pytest
 from chrome_probe import run_probe
@@ -22,7 +23,7 @@ Object.defineProperty(crypto, 'randomUUID', {value: undefined}); // plain HTTP L
 if(window === top){ localStorage.clear(); sessionStorage.clear(); }
 window.setInterval=()=>0;
 const requests=[];
-let boardUnavailable=false, unavailable=false, delayTargets=false, workerStart, chatStatus=200, holdChat, finishChat;
+let boardUnavailable=false, unavailable=false, delayTargets=false, workerStart, chatStatus=200, retryToken, holdChat, finishChat;
 const targetWaiters=[];
 const state={document:{items:[],later:[],closed:[]},agent_up:true,chats:[],chat_histories:{},health:{ok:true},active_chat_ids:[]};
 window.fetch=async (url,options={})=>{
@@ -48,7 +49,7 @@ window.fetch=async (url,options={})=>{
     if(holdChat)await new Promise(resolve=>{finishChat=resolve;});
     if(chatStatus===0)throw Error('Response lost');
     if(chatStatus===204)return new Response(null,{status:204});
-    if(chatStatus!==200)return {ok:false,status:chatStatus,json:async()=>({error:'Rejected invocation'})};
+    if(chatStatus!==200)return {ok:false,status:chatStatus,json:async()=>({error:'Rejected invocation',retry_token:retryToken})};
     const events=[{kind:'progress',label:'Thinking'}, {kind:'text',text:'Fixture result'}, {kind:'_close'}];
     return new Response(events.map(ev=>'data: '+JSON.stringify({...ev,item_id:body.item_id,run_id:'fixture-run'})+'\n\n').join(''),{status:200,headers:{'Content-Type':'text/event-stream'}});
   }
@@ -390,7 +391,10 @@ window.addEventListener('load',async()=>{
   check(!rail.value && rejected.item_id===destination,'Rail has transferred the rejected draft');
   setPendingUploads(destination,[{id:'abcdef012348',name:'evidence.txt'}]);
   writePreference('assistant-context:'+destination,['notes/plan.md']);
-  openItem(destination);await settle();chatStatus=200;q('#send-message').click();await settle();
+  openItem(NEW_CHAT);await load();
+  const draftRow=q('#rail [data-id="'+destination+'"]');
+  check(draftRow?.textContent.includes(rejected.message),'Polling keeps rejected draft in Chats');
+  draftRow.click();await settle();chatStatus=200;q('#send-message').click();await settle();
   const retried=posts().at(-1).body;
   check(retried.draft_token && retried.draft_token===rejected.draft_token,'Rejected draft retries with its original token');
   check(retried.item_id===destination && retried.message===rejected.message && retried.invocation.skill_id==='user' && retried.uploads[0]==='abcdef012348' && retried.context_paths[0]==='notes/plan.md','Rail retry includes destination context and files');
@@ -411,13 +415,14 @@ window.addEventListener('load',async()=>{
   q('.command-dialog .btn-primary').click();await settle();
   const id=activeId, original=posts().at(-1).body;
   setPendingUploads(id,[{id:'abcdef012347',name:'retry.txt'}]);
+  retryToken='after-pre-run-failure';
   finishChat();holdChat=false;await settle();openItem(id);
   check(q('#input').value===original.message && readPreference('assistant-draft:'+id,'')===original.message,'Rejected command keeps editable and saved task');
   check(roostaSkillComposers.for(q('#input')).selected()?.path===sample.skills[1].path,'Exact command binding survives rejection and rerender');
   check(pendingUploads(id)[0]?.id==='abcdef012347','Rejected command retains pending upload');
   chatStatus=200;q('#send-message').click();await settle();
   const retry=posts().at(-1).body;
-  check(retry.item_id===id && retry.invocation.skill_id==='user' && retry.uploads[0]==='abcdef012347','Rejected command can retry in destination');
+  check(retry.draft_token===retryToken && retry.item_id===id && retry.invocation.skill_id==='user' && retry.uploads[0]==='abcdef012347','Rejected command can retry in destination');
   check(!q('#input').value && !roostaSkillComposers.for(q('#input')).selected() && !pendingUploads(id).length,'Accepted retry consumes submitted state');
  }catch(e){error=e.stack||e.message;}
  const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
@@ -503,3 +508,68 @@ def test_pending_skill_invocation_and_command_retry(tmp_path):
 def test_fresh_tab_restores_bound_draft_without_commands(tmp_path):
     result = run_probe(chrome_path(), fixture_page(tmp_path, without_commands=True), 1440, 900, 'command-result')
     assert result['error'] is None, result
+
+
+def test_bound_draft_storage_failures_and_rail():
+    html = (STATIC / 'assistant.html').read_text()
+    composer = html[html.index('const pendingPreferences='):html.index('function trackUsage')]
+    rail = html[html.index('function renderChats()'):html.index('function renderRail()')]
+    submit = html[html.index('  const sendInput='):html.index('  sendButton.onclick=sendInput;')]
+    subprocess.run(['node', '-e', 'global.window=globalThis;\n' + composer + rail + '''
+const assert=require('node:assert/strict');
+const id='chat:0123456789ab', draftKey='assistant-draft:'+id, c={draftRevision:1};
+const element=()=>({append(){},before(){},addEventListener(){},setAttribute(){},removeAttribute(){},replaceChildren(){}});
+global.document={createElement:element};
+global.MutationObserver=class {observe(){}};
+const input=element(), sendButton={}, posts=[], notices=[], chats=[];
+let activeId=null, query='', blocked=true, resolve;
+const values={}, storage={
+  getItem(key){return values[key]??null;},
+  setItem(key,value){if(blocked) throw Error('Quota exceeded');values[key]=value;},
+  removeItem(key){delete values[key];},
+};
+Object.defineProperty(global,'localStorage',{configurable:true,get(){return storage;}});
+const isChatId=key=>key===id,newChatRow=()=>'',escAttr=s=>s,esc=s=>s;
+const autosizeComposer=()=>{}, showClosedNotice=message=>notices.push(message);
+const send=(item,text,extra)=>{
+  posts.push({item,text,extra});
+  return new Promise(done=>{resolve=done;});
+};
+const picker=roostaSkillComposers.attach(input,id);
+const choice={id:'research',name:'Research',source:'user',path:'research/SKILL.md'};
+picker.bind(choice);
+input.value='Use my evidence';
+writePreference(draftKey,input.value);
+writePreference('assistant-context:'+id,['notes.md']);
+''' + submit + '''
+(async()=>{
+  sendInput();
+  assert.equal(posts.length,0);
+  assert.match(notices.pop(),/storage/);
+  assert.equal(picker.selected().id,choice.id);
+  assert.match(renderChats(),/Use my evidence/);
+  Object.defineProperty(global,'localStorage',{configurable:true,get(){throw Error('Storage disabled');}});
+  assert.match(renderChats(),/Unsent draft/);
+  sendInput();
+  assert.equal(posts.length,0);
+  Object.defineProperty(global,'localStorage',{value:storage,configurable:true});
+  blocked=false;
+  const first=sendInput();
+  assert.equal(posts[0].extra.invocation.skill_id,choice.id);
+  assert.deepEqual(JSON.parse(values['assistant-context:'+id]),['notes.md']);
+  assert.equal(JSON.parse(values[draftKey]),posts[0].text);
+  resolve(false);await first;
+  // A read exception on an already saved binding must also block Send.
+  Object.defineProperty(global,'localStorage',{configurable:true,get(){throw Error('Storage disabled');}});
+  sendInput();assert.equal(posts.length,1);assert.equal(picker.selected().id,choice.id);
+  Object.defineProperty(global,'localStorage',{value:storage});
+  const retry=sendInput();
+  assert.deepEqual(posts[1],posts[0]);
+  picker.bind({...choice,id:'new-choice'});input.value='Later draft';c.draftRevision++;
+  writePreference(draftKey,input.value);writePreference('assistant-displaced:'+id,true);
+  resolve(true);await retry;
+  assert.equal(picker.selected().id,'new-choice');
+  assert.equal(readPreference(draftKey,''),'Later draft');
+  assert.equal(readPreference('assistant-displaced:'+id,false),true);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+'''], check=True)

@@ -1142,20 +1142,6 @@ async def api_board_chat(body: dict, request: Request = None):
         except (OSError, UnicodeError, ValueError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         item = {**item, "context_documents": documents}
-    if "uploads" in body:
-        try:
-            files = await asyncio.to_thread(attachments.describe, UPLOADS_DIR, item_id, body["uploads"])
-        except FileNotFoundError:
-            return JSONResponse({"error": "Attachment not found. Add it again."}, status_code=400)
-        except (OSError, ValueError) as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
-        if files:
-            workspace = paths.WORKSPACE.resolve()
-            item = {**item, "uploaded_files": [
-                {**{key: file[key] for key in ("id", "name", "size", "image")},
-                 "path": Path(file["path"]).relative_to(workspace).as_posix()
-                         if Path(file["path"]).is_relative_to(workspace) else file["path"]}
-                for file in files]}
     if "invocation" in body:
         local_ai_settings(request)
         item_id = item["id"]  # Document path aliases share the router's canonical turn.
@@ -1181,15 +1167,37 @@ async def api_board_chat(body: dict, request: Request = None):
                     return JSONResponse({"error": "Could not read the conversation. Retry when history is available."}, status_code=503)
                 for entry in history:
                     recorded = entry.get("invocation_receipt", "")
-                    if recorded == receipt:
-                        return Response(status_code=204)
                     if recorded.startswith(token + ":"):
+                        if failure := entry.get("invocation_failure"):
+                            return JSONResponse(failure, status_code=503)
+                        if recorded == receipt:
+                            return Response(status_code=204)
                         return JSONResponse({"error": "The original draft already ran. Select the skill again to send a new task."}, status_code=409)
+                if fresh_only and history:
+                    failure = history[-1].get("invocation_failure", {})
+                    if (failure.get("retry_token") == token and failure.get("project")
+                            and failure["project"] == body["invocation"]["project"]):
+                        return
             if fresh_only and (not is_general_chat_id(item_id) or chat_router.known_item(item_id)):
                 return JSONResponse({"error": "Start a fresh chat for project refresh. No invocation was queued."}, status_code=409)
 
         if response := invocation_guard():
             return response
+    if "uploads" in body:
+        try:
+            files = await asyncio.to_thread(attachments.describe, UPLOADS_DIR, str(body["item_id"]), body["uploads"])
+        except FileNotFoundError:
+            return JSONResponse({"error": "Attachment not found. Add it again."}, status_code=400)
+        except (OSError, ValueError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        if files:
+            workspace = paths.WORKSPACE.resolve()
+            item = {**item, "uploaded_files": [
+                {**{key: file[key] for key in ("id", "name", "size", "image")},
+                 "path": Path(file["path"]).relative_to(workspace).as_posix()
+                         if Path(file["path"]).is_relative_to(workspace) else file["path"]}
+                for file in files]}
+    if "invocation" in body:
         message = body.get("message")
         if not isinstance(message, str) or not message.strip() or len(message) > 16000:
             return JSONResponse({"error": "Provide a task or context (up to 16000 characters)."}, status_code=400)
@@ -1203,6 +1211,8 @@ async def api_board_chat(body: dict, request: Request = None):
             return response
         if receipt:
             selected["invocation_receipt"] = receipt
+            if fresh_only:
+                selected["invocation_project"] = body["invocation"]["project"]
         if item.get("voice"):
             selected["voice"] = item["voice"] + "\n\n" + selected["voice"]
         item = {**item, **selected}
@@ -1222,7 +1232,7 @@ async def api_board_chat(body: dict, request: Request = None):
                 break
             if event["kind"] != "progress":
                 reason = event.get("payload", {}).get("reason") or "Invocation could not start."
-                return JSONResponse({"error": reason}, status_code=503)
+                return JSONResponse({"error": reason, **event.get("invocation_failure", {})}, status_code=503)
 
     async def gen():
         while True:

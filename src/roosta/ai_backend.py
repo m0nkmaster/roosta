@@ -74,6 +74,7 @@ class ConnectionRun:
     model: str = ""
     probe: bool = False
     cursor_config: tempfile.TemporaryDirectory | None = field(default=None, repr=False)
+    prompt_dispatched: bool = False
 
     def text(self, output: str) -> str:
         return {CLAUDE: claude_code.claude_result_text, CURSOR: cursor_agent.cursor_result_text}.get(
@@ -474,6 +475,7 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
         proc = await spawn_group(*args, cwd=run.workspace, env=run.env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             limit=16 * 1024 * 1024)
+        run.prompt_dispatched = run.backend == CURSOR
         LIVE_PROCESSES.add(proc)
         async def drain():
             while chunk := await proc.stderr.read(65536):
@@ -486,6 +488,7 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
         if prompt_sent:
             if run.backend != CURSOR:
                 proc.stdin.write(prompt.encode())
+                run.prompt_dispatched = True
                 await proc.stdin.drain()
             proc.stdin.close()
         deadline, last_output = time.monotonic() + maximum, time.monotonic()
@@ -519,6 +522,7 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                         if "--thinking" in run.args and (event.get("data") or {}).get("thinkingLevel") != run.args[run.args.index("--thinking") + 1]:
                             raise ValueError("Pi selected a different effort; choose a supported effort in Settings")
                         proc.stdin.write((json.dumps({"id": "roosta-prompt", "type": "prompt", "message": prompt}) + "\n").encode())
+                        run.prompt_dispatched = True
                         await proc.stdin.drain()
                         prompt_sent = True
                     if event.get("type") == "response" and event.get("success") is False:

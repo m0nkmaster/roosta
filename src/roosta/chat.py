@@ -464,6 +464,8 @@ class ConversationHistoryStore:
                     item["at"] = entry["at"]
                 if entry["role"] == "user" and isinstance(entry.get("invocation_receipt"), str):
                     item["invocation_receipt"] = entry["invocation_receipt"]
+                    if isinstance(entry.get("invocation_failure"), dict):
+                        item["invocation_failure"] = entry["invocation_failure"]
                 history.append(item)
         return history
 
@@ -527,6 +529,12 @@ class ConversationHistoryStore:
             entry["invocation_receipt"] = invocation_receipt
         history.append(entry)
         histories[item_id] = history
+        paths.write_json(self._path, histories)
+
+    def record_invocation_failure(self, item_id: str, receipt: str, failure: dict) -> None:
+        histories = self._read_all(strict=True)
+        entry = next(row for row in reversed(histories[item_id]) if row.get("invocation_receipt") == receipt)
+        entry["invocation_failure"] = failure
         paths.write_json(self._path, histories)
 
     def clear(self, item_id: str) -> None:
@@ -1002,6 +1010,19 @@ class ChatRouter:
             summary = record.get("summary") or "No earlier summary."
             if record.get("summary") and not record.get("summary_current"):
                 summary = "Possibly outdated or incomplete: " + summary
+            receipt = item.get("invocation_receipt")
+            awaiting_dispatch = False
+
+            def start_error(exc):
+                event = {"kind": "error", "payload": {"reason": str(exc)}, "run_id": run_id}
+                if awaiting_dispatch:
+                    failure = {"error": str(exc), "retry_token": uuid.uuid4().hex}
+                    if project := item.get("invocation_project"):
+                        failure["project"] = project
+                    self._persistent_history.record_invocation_failure(item_id, receipt, failure)
+                    event["invocation_failure"] = failure
+                return event
+
             try:
                 connection_id = self._sessions.connection(item_id, allow_bind=not self.approval_in_progress(item_id))
                 if not self._sessions.get(item_id) and not record.get("summary_current") and not record.get("needs_session"):
@@ -1012,43 +1033,45 @@ class ChatRouter:
                 if (message or uploads) and self._persistent_history:
                     self._persistent_history.append(item_id, "user", message, [
                         {key: upload.get(key) for key in ("id", "name", "size", "image")}
-                        for upload in uploads], item.get("invocation_receipt"))
-                if item.get("invoked_skill"):
+                        for upload in uploads], receipt)
+                    awaiting_dispatch = bool(receipt)
+                if item.get("invoked_skill") and not awaiting_dispatch:
                     yield {"kind": "invocation_accepted", "run_id": run_id}
                 sid = await self._ensure_session(item_id, item, record, connection_id)
-            except ValueError as exc:  # e.g. Cursor could not create a chat for this account
-                yield {"kind": "error", "payload": {"reason": str(exc)}, "run_id": run_id}
-                return
-            now = datetime.now(timezone.utc)
-            me = profile.load()
-            routing = skills.instructions("actor", self._workspace, Path(self._workspace))
-            selected = item.get("invoked_skill")
-            if selected:
-                # Explicit custom choices must be listed, not rediscovered by normal precedence.
-                routing += ("\nExplicit one-off skill route for this turn only (installed actor/sender "
-                            "protocols still apply):\n"
-                            f"{selected['name']}: {selected['path']}\n")
-            prompt = routing + CHAT_PROMPT.format(
-                user=me.user,
-                style=me.style(),
-                item=json.dumps(item),
-                message=message or "",
-                now=now.isoformat(),
-                summary=summary,
-            )
-            general = is_general_chat_id(item_id)
-            try:
+                now = datetime.now(timezone.utc)
+                me = profile.load()
+                routing = skills.instructions("actor", self._workspace, Path(self._workspace))
+                selected = item.get("invoked_skill")
+                if selected:
+                    # Explicit custom choices must be listed, not rediscovered by normal precedence.
+                    routing += ("\nExplicit one-off skill route for this turn only (installed actor/sender "
+                                "protocols still apply):\n"
+                                f"{selected['name']}: {selected['path']}\n")
+                prompt = routing + CHAT_PROMPT.format(
+                    user=me.user,
+                    style=me.style(),
+                    item=json.dumps(item),
+                    message=message or "",
+                    now=now.isoformat(),
+                    summary=summary,
+                )
+                general = is_general_chat_id(item_id)
                 provider = ai_connections.get(connection_id, connected=False)["provider"]
                 connection_run = ai_backend.prepare(
                     connection_id, self._workspace, session_id=sid,
                     model=ai_connections.selected_model(provider) or self._sessions.model(item_id) or ai_connections.default_model(provider, general=general))
-            except ValueError as exc:
-                yield {"kind": "error", "payload": {"reason": str(exc)}, "run_id": run_id}
+            except (ValueError, OSError) as exc:
+                yield start_error(exc)
                 return
             assembled, visible_text = "", ""
             visible, hold = VisibleReplyFilter(), ToolRoundHold()
             try:
                 async for line in ai_backend.stream(connection_run, prompt):
+                    if awaiting_dispatch:
+                        if connection_run.backend == "pi" and not connection_run.prompt_dispatched:
+                            continue
+                        yield {"kind": "invocation_accepted", "run_id": run_id}
+                        awaiting_dispatch = False
                     ev = connection_run.parse(line)
                     if ev is None:
                         continue
@@ -1067,8 +1090,15 @@ class ChatRouter:
                         visible_text += text
                         yield {"kind": "text", "text": text, "run_id": run_id}
             except (ValueError, OSError) as exc:
+                if awaiting_dispatch and not connection_run.prompt_dispatched:
+                    yield start_error(exc)
+                    return
+                if awaiting_dispatch:
+                    yield {"kind": "invocation_accepted", "run_id": run_id}
                 yield {"kind": "error", "payload": {"reason": str(exc)}, "run_id": run_id}
                 return
+            if awaiting_dispatch:
+                yield {"kind": "invocation_accepted", "run_id": run_id}
             tail = visible.feed(hold.finish()) + visible.finish()
             if tail:
                 visible_text += tail

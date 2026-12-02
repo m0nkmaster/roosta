@@ -412,12 +412,31 @@ function raisedLabel(iso){
 }
 const icon=n=>`<svg class="icon" aria-hidden="true"><use href="/static/ui-icons.svg#${n}"/></svg>`;
 const ORDER_KEY='assistant-order-v1', PINS_KEY='assistant-pins-v1';
-function readPreference(key,fallback){
-  try{ const value=JSON.parse(localStorage.getItem(key)); return value==null?fallback:value; }
-  catch(error){ return fallback; }
+const pendingPreferences=new Map();
+function readPreference(key,fallback,strict=false){
+  if(pendingPreferences.has(key)) return pendingPreferences.get(key)??fallback;
+  try{ return JSON.parse(localStorage.getItem(key))??fallback; }
+  catch(error){ if(strict) throw error; return fallback; }
+}
+function flushPreferences(){
+  for(const [key,value] of pendingPreferences){
+    if(value===null) localStorage.removeItem(key);
+    else localStorage.setItem(key,JSON.stringify(value));
+    pendingPreferences.delete(key);
+  }
 }
 function writePreference(key,value){
-  try{ localStorage.setItem(key,JSON.stringify(value)); }catch(error){}
+  pendingPreferences.delete(key);
+  pendingPreferences.set(key,value);
+  try{ flushPreferences(); }catch{} // Keep the binding ahead of its task if storage is full.
+}
+function storageNotice(){
+  showClosedNotice('Browser storage is unavailable. Keep this page open and retry Send.',{heading:'Draft could not be verified',error:true});
+}
+function draftKeys(){
+  let stored=[];
+  try{ stored=Object.keys(localStorage); }catch{}
+  return new Set([...stored,...pendingPreferences.keys()]);
 }
 (() => {
   const el = (tag, text, cls) => {
@@ -440,9 +459,11 @@ function writePreference(key,value){
     if (controllers.has(input)) return controllers.get(input);
     const storageKey = 'assistant-skill:' + draft;
     const durable = draft !== 'new-chat-box';
-    function restore() {
+    function restore(strict=false) {
       if (!durable) return;
-      const saved = readPreference(storageKey, null);
+      let saved;
+      try { saved = readPreference(storageKey, null, true); }
+      catch (error) { if (strict) throw error; return; }
       if (JSON.stringify(saved) === JSON.stringify(bindings.get(draft) || null)) return;
       bindings.delete(draft);
       if (saved && (typeof saved.project === 'string' || ['id', 'name', 'source', 'path'].every(key => typeof saved[key] === 'string'))) bindings.set(draft, saved);
@@ -450,7 +471,7 @@ function writePreference(key,value){
     restore();
     function clearBinding() {
       bindings.delete(draft);
-      if (durable) localStorage.removeItem(storageKey);
+      if (durable) writePreference(storageKey, null);
     }
     const panel = el('div', '', 'skill-composer'); panel.hidden = true;
     const visibility = new MutationObserver(() => { if (input.hidden) close(); syncPanel(); });
@@ -544,9 +565,9 @@ function writePreference(key,value){
         else { cursor = (cursor + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % (choices.length || 1); highlight(); }
       }
     }, true);
-    const controller = {bind, refresh: () => {
+    const controller = {bind, refresh: (strict=false) => {
       const previous = bindings.get(draft);
-      restore();
+      restore(strict);
       if (previous === bindings.get(draft)) return false;
       showBound(); return true;
     }, selected: () => bindings.get(draft), clear: choice => {
@@ -828,8 +849,8 @@ const requestedAsk=new URLSearchParams(location.search).get('ask');
 const requestedFiles=[...new Set(new URLSearchParams(location.search).getAll('file').map(workspaceMarkdownPath).filter(Boolean))].slice(0,8);
 const requestedContext=new URLSearchParams(location.search).get('from')==='workspace';
 let requestedFilesUsed=false;
-function contextFor(id){
-  const paths=readPreference('assistant-context:'+id,[]);
+function contextFor(id,strict=false){
+  const paths=readPreference('assistant-context:'+id,[],strict);
   return Array.isArray(paths)?paths.map(workspaceMarkdownPath).filter(Boolean).slice(0,8):[];
 }
 function contextLabel(path){
@@ -872,13 +893,13 @@ function attachmentsHtml(id,attachments){
       :`<a class="chat-attachment-file tag" href="${url}" download="${name}">${esc(a.name)} <span class="text-secondary">${esc(fileSize(a.size))}</span></a>`;
   }).join('')}</div>`;
 }
-function pendingUploads(id){
-  const list=readPreference('assistant-uploads:'+id,[]);
+function pendingUploads(id,strict=false){
+  const list=readPreference('assistant-uploads:'+id,[],strict);
   return Array.isArray(list)?list.filter(u=>u&&UPLOAD_ID.test(String(u.id))&&typeof u.name==='string').slice(0,MAX_UPLOADS)
     .map(u=>({id:u.id,name:u.name,size:Number(u.size)||0,image:u.image===true})):[];
 }
 function setPendingUploads(id,list){
-  if(list.length) writePreference('assistant-uploads:'+id,list); else localStorage.removeItem('assistant-uploads:'+id);
+  writePreference('assistant-uploads:'+id,list.length?list:null);
 }
 function uploadingState(id){ return uploadState[id]||(uploadState[id]={busy:[],errors:[]}); }
 function renderUploads(id){
@@ -1052,9 +1073,10 @@ function renderMessages(log,id,messages){
       ?md(visibleReply(message.text))
       :esc(message.text).replace(/\n/g,'<br>');
     const files=role==='you'?attachmentsHtml(id,message.attachments):'';
+    const failure=message.invocation_failure?.error;
     if(!text&&!files) return;
     log.insertAdjacentHTML('beforeend',
-      `<div class="msg ${role}"><div class="who">${who}${stamp(log,message.at)}</div><div class="bubble">${text}${files}</div></div>`);
+      `<div class="msg ${role}"><div class="who">${who}${stamp(log,message.at)}</div><div class="bubble">${text}${files}${failure?'<div class="err-line">'+esc(failure)+'</div>':''}</div></div>`);
   });
 }
 async function contextRequest(id,mode,extra={}){
@@ -1272,9 +1294,9 @@ function renderChats(){
   // The open chat shows even before its first message reaches the server.
   const rows=isChatId(activeId)&&!isUnsentChat(activeId)&&!chats.some(r=>r.id===activeId)?[{id:activeId},...chats]:chats;
   const shown=rows.filter(r=>!query||[chatItem(r.id)?.title,r.preview,r.id].join(' ').toLowerCase().includes(query));
-  const drafts=Object.keys(localStorage).filter(key=>key.startsWith('assistant-displaced:')).map(key=>{
+  const drafts=[...draftKeys()].filter(key=>key.startsWith('assistant-displaced:')&&readPreference(key,false)).map(key=>{
     const id=key.slice('assistant-displaced:'.length), text=readPreference('assistant-draft:'+id,'');
-    if(!isGeneralChatId(id)||activeId===id||chats.some(row=>row.id===id)||typeof text!=='string'||!text||!text.toLowerCase().includes(query)) return '';
+    if(!isChatId(id)||activeId===id||chats.some(row=>row.id===id)||typeof text!=='string'||!text||!text.toLowerCase().includes(query)) return '';
     return `<div class="rail-item general-item thread-item" data-id="${escAttr(id)}"><div class="t">${esc(text.slice(0,80))}</div><div class="w">Unsent draft</div></div>`;
   }).join('');
   return (query?'':newChatRow())+drafts+(shown.length?shown.map(chatRailItem).join('')
@@ -1532,7 +1554,7 @@ function openItem(id){
   input.addEventListener('input',()=>{
     c.draftRevision++;
     if(input.value) writePreference(draftKey,input.value);
-    else { localStorage.removeItem(draftKey); localStorage.removeItem('assistant-displaced:'+id); }
+    else { writePreference(draftKey,null); writePreference('assistant-displaced:'+id,null); }
   });
   if(requestedAsk&&!requestedAskUsed&&id===requestedItem){
     requestedAskUsed=true;
@@ -1547,8 +1569,15 @@ function openItem(id){
     if(sendButton.disabled) return;
     const submitted=input.value, value=submitted.trim(), revision=c.draftRevision;
     const picker=window.roostaSkillComposers.for(input);
-    if(picker.refresh()){
-      input.value=readPreference(draftKey,''); autosizeComposer(input); return;
+    if(value && picker.selected() && isChatId(id)) writePreference('assistant-displaced:'+id,true);
+    try{
+      flushPreferences();
+      if(picker.refresh(true)){
+        input.value=readPreference(draftKey,'',true); autosizeComposer(input); return;
+      }
+    }catch{
+      storageNotice();
+      return;
     }
     let binding=picker.selected();
     if(binding && !binding.draftToken){ picker.bind(binding); binding=picker.selected(); }
@@ -1559,11 +1588,13 @@ function openItem(id){
     const clearSubmitted=()=>{
       const current=(activeId===id && document.getElementById('input')) || input;
       const controller=window.roostaSkillComposers.for(current);
-      controller.refresh();
-      if(controller.selected() && controller.selected()!==binding) return;
+      try{ controller.refresh(true); }catch{ return; }
+      if(controller.selected()!==binding) return;
       if(c.draftRevision===revision && current.value===submitted) current.value='';
+      if(c.draftRevision===revision && readPreference(draftKey,'')===submitted){
+        writePreference(draftKey,null); writePreference('assistant-displaced:'+id,null);
+      }
       controller.clear(binding);
-      if(c.draftRevision===revision && readPreference(draftKey,'')===submitted) localStorage.removeItem(draftKey);
       autosizeComposer(current);
     };
     if(binding) request.then(accepted=>{ if(accepted) clearSubmitted(); });
@@ -1644,9 +1675,18 @@ function send(id,message,extra={}){
   const c=convo(id);
   // Ordinary messages may queue; an explicit skill must never be double-dispatched.
   if(c.invocationPending || (extra.invocation&&(c.busy||activeChats.has(id)))) return false;
-  const uploads=pendingUploads(id), sent=Boolean(message||uploads.length);
+  let uploads, context;
+  try{
+    if(extra.invocation) flushPreferences();
+    uploads=pendingUploads(id,Boolean(extra.invocation));
+    context=contextFor(id,Boolean(extra.invocation));
+  }catch{
+    storageNotice();
+    return false;
+  }
+  const sent=Boolean(message||uploads.length);
   if(uploads.length&&!extra.invocation){ setPendingUploads(id,[]); renderUploads(id); }
-  const payload=JSON.stringify({...extra,item_id:id,message,context_paths:contextFor(id),
+  const payload=JSON.stringify({...extra,item_id:id,message,context_paths:context,
     ...(uploads.length?{uploads:uploads.map(u=>u.id)}:{})});
   const files=attachmentsHtml(id,uploads), label=message||(uploads[0]&&uploads[0].name)||'';
   if(sent) c.log.querySelectorAll('.examples').forEach(el=>el.remove());  // ideas only help an empty chat
@@ -1688,9 +1728,10 @@ function send(id,message,extra={}){
   const request=fetch('/api/board/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:payload});
   request.then(async res=>{
       if(res.ok && extra.invocation && uploads.length){
-        setPendingUploads(id,pendingUploads(id).filter(current=>!uploads.some(sent=>sent.id===current.id)));
+        try{
+          setPendingUploads(id,pendingUploads(id,true).filter(current=>!uploads.some(sent=>sent.id===current.id)));
+        }catch{ storageNotice(); }
       }
-      if(res.ok) localStorage.removeItem('assistant-displaced:'+id);
       if(res.status===204 && extra.invocation){
         userRow?.remove(); ai?.remove();
         c.stream=null; c.busy=false; load(); return;
@@ -1706,6 +1747,13 @@ function send(id,message,extra={}){
       }
       if(!res.ok){
         const detail=await res.json().catch(()=>({}));
+        if(detail.retry_token && extra.draft_token){
+          const key='assistant-skill:'+id, binding=readPreference(key,null);
+          if(binding?.draftToken===extra.draft_token){
+            writePreference(key,{...binding,draftToken:detail.retry_token});
+            if(activeId===id) window.roostaSkillComposers.for(document.getElementById('input'))?.refresh();
+          }
+        }
         throw new Error(detail.error||'Could not start ('+res.status+').');
       }
       if(sequence<c.sequence){ res.body.cancel(); return; }
@@ -1962,11 +2010,11 @@ window.roostaCommandChat=({message='',invocation=null,skill=null,contextPath='',
 function consumeCommandHandoff(){
   const key=new URLSearchParams(location.search).get('command');
   if(!key||!/^roosta-command-[a-f0-9]{32}$/.test(key)) return;
-  const value=sessionStorage.getItem(key);
-  sessionStorage.removeItem(key); // consume before dispatch; reload must never invoke twice
   const url=new URL(location.href); url.searchParams.delete('command'); history.replaceState(null,'',url);
-  if(!value) return;
   try{
+    const value=sessionStorage.getItem(key);
+    sessionStorage.removeItem(key); // consume before dispatch
+    if(!value) throw Error();
     if(window.roostaCommandChat(JSON.parse(value))===false) throw Error();
   }catch{
     showClosedNotice('Open Commands again. No automatic retry was made.',{heading:'Could not start command',error:true});
