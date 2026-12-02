@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
 import signal
@@ -74,7 +75,18 @@ class ConnectionRun:
     model: str = ""
     probe: bool = False
     cursor_config: tempfile.TemporaryDirectory | None = field(default=None, repr=False)
-    prompt_dispatched: bool = False
+    on_dispatch: Callable[[], None] | None = None
+    _prompt_dispatched: bool = False
+
+    @property
+    def prompt_dispatched(self) -> bool:
+        return self._prompt_dispatched
+
+    @prompt_dispatched.setter
+    def prompt_dispatched(self, dispatched: bool) -> None:
+        self._prompt_dispatched = dispatched
+        if dispatched and self.on_dispatch:
+            self.on_dispatch()
 
     def text(self, output: str) -> str:
         return {CLAUDE: claude_code.claude_result_text, CURSOR: cursor_agent.cursor_result_text}.get(
@@ -379,7 +391,7 @@ async def kill_group(proc) -> None:
     await _drain_pipes(proc)
 
 
-async def spawn_group(*args, probe=False, **kwargs):
+async def spawn_group(*args, probe=False, cursor_run=None, **kwargs):
     # Keep ownership if cancellation arrives between fork and transport creation.
     owner = worker_processes.current.get()
     if owner:
@@ -389,6 +401,9 @@ async def spawn_group(*args, probe=False, **kwargs):
 
     async def spawn():
         proc = await asyncio.create_subprocess_exec(*args, start_new_session=True, **kwargs)
+        if cursor_run:
+            # Cursor receives the prompt in argv, even if cancellation wins the shielded wait.
+            cursor_run.prompt_dispatched = True
         if probe:
             proc._roosta_probe = True
         if owner:
@@ -503,9 +518,9 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                 run.args = [*run.args, "--resume", run.session_id]
             args = [*run.args, prompt]  # Cursor takes the prompt as its last argument
         proc = await spawn_group(*args, probe=run.probe, cwd=run.workspace, env=run.env,
+            cursor_run=run if run.backend == CURSOR else None,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             limit=16 * 1024 * 1024)
-        run.prompt_dispatched = run.backend == CURSOR
         LIVE_PROCESSES.add(proc)
         async def drain():
             while chunk := await proc.stderr.read(65536):

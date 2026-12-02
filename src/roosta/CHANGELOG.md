@@ -6,7 +6,7 @@ Record each release newest first. Bump minor for features and visible behaviour,
 
 - Open Commands from the header or press / outside editable text to start a chat, run a worker, refresh the board or a project, and open pages and documents.
 - Type / at the start of a chat message to choose an installed, workspace or user skill by source. Send runs it for one turn with the task, files and document context. External actions still require approval.
-- Chats restores unsent drafts across navigation and preserves competing edits across tabs. Retrying an identical skill or project submission recovers its recorded result, including failures, without running it twice.
+- Chats restores unsent drafts across navigation and preserves competing edits across tabs. Retrying an identical skill or project submission recovers its recorded result, including failures, without running it twice. You can cancel while waiting for the first reply and resend the same draft if cancellation stopped it before dispatch.
 
 ## 0.26.0 - 2026-12-02
 

@@ -358,7 +358,10 @@ def test_recorded_draft_retry(catalogue, monkeypatch, fake_chat_connection, proj
     asyncio.run(scenario())
 
 
-def test_worker_receipt_survives_removal(catalogue, monkeypatch, fake_chat_connection):
+@pytest.mark.parametrize("cancel_silent_run", [False, True])
+def test_worker_receipt_survives_removal(catalogue, monkeypatch, fake_chat_connection, cancel_silent_run):
+    from starlette.requests import Request
+    from roosta import ai_backend
     from test_chat_context import capture_turns, router_at
     workspace, _, core = catalogue
     skill(core, 'research')
@@ -376,14 +379,45 @@ def test_worker_receipt_survives_removal(catalogue, monkeypatch, fake_chat_conne
     async def scenario():
         async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url='http://localhost') as client:
             url = '/api/board/chat'
-            assert (await client.post(url, json=body)).status_code == 200
+            if cancel_silent_run:
+                async def silent(run, prompt):
+                    run.prompt_dispatched = True
+                    calls.append(prompt)
+                    await asyncio.Event().wait()
+                    yield
+
+                monkeypatch.setattr(ai_backend, 'stream', silent)
+                request = Request({'type': 'http', 'scheme': 'http', 'server': ('localhost', 80),
+                                   'client': ('127.0.0.1', 1234), 'path': url, 'headers': [], 'query_string': b''})
+                response = await asyncio.wait_for(appmod.api_board_chat(body, request), 2)
+                assert response.status_code == 200
+                progress = json.loads((await asyncio.wait_for(anext(response.body_iterator), 2)).removeprefix('data: '))
+                assert progress['kind'] == 'progress'
+                assert progress['run_id'] == appmod.chat_router.active_progress[item]['run_id']
+            else:
+                assert (await client.post(url, json=body)).status_code == 200
             assert (await client.delete('/api/tasks/scout')).status_code == 200
+            assert not appmod.chat_router.conversation_history(item)
+            if cancel_silent_run:
+                cancel = await client.post(f"/api/board/chat/{progress['run_id']}/cancel", json={'item_id': item})
+                assert cancel.json() == {'cancelled': True}
+                terminal = json.loads((await asyncio.wait_for(anext(response.body_iterator), 2)).removeprefix('data: '))
+                assert terminal['payload']['interrupted']
+                assert terminal['invocation_failure'] == {'error': terminal['payload']['reason']}
             router = router_at(workspace)
             monkeypatch.setattr(appmod, 'chat_router', router)
-            assert item not in router.conversation_histories()
+            assert all(row['role'] != 'user' for row in router.conversation_history(item))
             assert body['message'] not in (workspace / 'history.json').read_text()
             assert (await client.post(url, json=body, headers={'Origin': 'https://other.invalid'})).status_code == 403
-            assert (await client.post(url, json=body)).status_code == 204
+            replay = await client.post(url, json=body)
+            if cancel_silent_run:
+                assert replay.status_code == 503 and replay.json() == terminal['invocation_failure']
+                assert replay.headers['Roosta-Invocation-Receipt'] == body['draft_token']
+                receipt = router.conversation_history(item, include_receipts=True)[0]
+                assert 'invocation_pending' not in receipt
+            else:
+                assert replay.status_code == 204
+                assert item not in router.conversation_histories()
             for change in ({'message': 'changed'}, {'invocation': {}}, {'uploads': []}, {'context_paths': []}):
                 assert (await client.post(url, json={**body, **change})).status_code == 409
             assert (await client.post(url, json={**body, 'draft_token': 'new'})).status_code == 404
@@ -440,7 +474,7 @@ def test_document_receipt_survives_link_retarget(catalogue, monkeypatch, fake_ch
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize('failure_point', ['session', 'session_runtime', 'history_failure', 'spawn', 'pi_handshake', 'after_dispatch', 'mid_stream', 'actor_marker'])
+@pytest.mark.parametrize('failure_point', ['session', 'session_runtime', 'cancel_skill', 'cancel_project', 'history_failure', 'spawn', 'pi_handshake', 'after_dispatch', 'mid_stream', 'actor_marker'])
 def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, failure_point):
     from roosta import ai_backend
     from test_chat_context import router_at
@@ -453,6 +487,10 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
     readme.write_text('# Pilot')
     item = 'chat:0123456789ab'
     body = {'item_id': item, 'message': 'Refresh notes', 'invocation': {'project': project}, 'draft_token': 'draft'}
+    if failure_point == 'cancel_skill':
+        body['invocation'] = {'skill_id': skills.invocation_catalogue(workspace, core)[0]['id']}
+    cancelled_during_setup = failure_point in ('cancel_skill', 'cancel_project')
+    setting_up = asyncio.Event()
     monkeypatch.setattr(appmod, 'chat_router', router_at(workspace))
     monkeypatch.setattr(appmod, 'setup_item', lambda board: None)
     dispatched = []
@@ -474,6 +512,9 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
             raise RuntimeError('Provider stopped')
 
     async def new_session(*args):
+        if cancelled_during_setup and run_first:
+            setting_up.set()
+            await asyncio.Event().wait()
         if failure_point == 'session_runtime' and run_first:
             raise RuntimeError('Could not launch')
         if failure_point in ('session', 'history_failure') and run_first:
@@ -496,6 +537,13 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
                 with monkeypatch.context() as patch:
                     patch.setattr(type(appmod.chat_router._persistent_history), 'finish_invocation', disk_full)
                     first = await post()
+            elif cancelled_during_setup:
+                submitting = asyncio.create_task(post())
+                await asyncio.wait_for(setting_up.wait(), 2)
+                run_id = appmod.chat_router.active_progress[item]['run_id']
+                cancelled = await client.post(f'/api/board/chat/{run_id}/cancel', json={'item_id': item})
+                assert cancelled.json() == {'cancelled': True}
+                first = await submitting
             else:
                 first = await post()
             run_first = False
@@ -530,13 +578,24 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
             assert first.status_code == replay.status_code == 503
             assert first.headers[header] == body['draft_token']
             failure = replay.json()
-            assert failure == first.json() and failure['error'] == 'Could not launch'
+            assert failure == first.json()
+            if cancelled_during_setup:
+                assert 'interrupted' in failure['error']
+                assert restored.conversation_history(item)[-1]['text'] == failure['error']
+                assert failure.get('project') == body['invocation'].get('project')
+            else:
+                assert failure['error'] == 'Could not launch'
             assert restored.conversation_history(item)[0]['invocation_failure'] == failure
             assert not dispatched
-            assert (await post(draft_token='unrelated')).status_code == 409
-            retry = {'draft_token': failure['retry_token'], 'message': 'Revised task'}
+            if failure_point != 'cancel_skill':
+                assert (await post(draft_token='unrelated')).status_code == 409
+            message = body['message'] if cancelled_during_setup else 'Revised task'
+            retry = {'draft_token': failure['retry_token'], 'message': message}
             assert (await post(**retry)).status_code == 200
             assert (await post(**retry)).status_code == 204
-            assert len(dispatched) == 1 and 'Revised task' in dispatched[0] and project in dispatched[0]
+            assert (await post()).json() == failure
+            assert len(dispatched) == 1 and message in dispatched[0]
+            if 'project' in body['invocation']:
+                assert project in dispatched[0]
 
     asyncio.run(scenario())

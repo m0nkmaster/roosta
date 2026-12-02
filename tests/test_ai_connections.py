@@ -1778,7 +1778,8 @@ def test_cancel_while_subprocess_transport_is_starting(monkeypatch):
         return children[0]
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', slow_spawn)
     async def exercise():
-        task = asyncio.create_task(ai_backend.spawn_group(sys.executable, '-c', 'import time; time.sleep(30)'))
+        run = ai_backend.ConnectionRun({}, ai_backend.CURSOR, [], {})
+        task = asyncio.create_task(ai_backend.spawn_group(sys.executable, '-c', 'import time; time.sleep(30)', cursor_run=run))
         try:
             await asyncio.wait_for(created.wait(), 3)
             task.cancel()
@@ -1787,6 +1788,7 @@ def test_cancel_while_subprocess_transport_is_starting(monkeypatch):
             deliver.set()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, 3)
+            assert run.prompt_dispatched
             assert children[0].returncode is not None
             with pytest.raises(ProcessLookupError):
                 os.kill(children[0].pid, 0)

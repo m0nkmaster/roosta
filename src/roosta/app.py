@@ -31,7 +31,7 @@ from roosta import connectors as connectors_mod
 from roosta import cli, paths, profile, skills
 from roosta import __version__
 from roosta.chat import (ChatRouter, ChatShuttingDown, clip_body, ConversationHistoryStore, SessionMap, TopicStore,
-                  is_general_chat_id, normalise_defer_until)
+                  INTERRUPTED_REPLY, is_general_chat_id, normalise_defer_until)
 from roosta import ai_backend
 from roosta import ai_connections, ai_runtime, ai_settings, office, pages, teletext
 from roosta.activity_log import ActivityLog
@@ -1241,7 +1241,11 @@ async def api_board_chat(body: dict, request: Request = None):
                             return JSONResponse({"error": "The invocation outcome could not be verified. Check the conversation before starting another turn."}, status_code=503)
                         return Response(status_code=204)
                 if fresh_only and history:
-                    failure = history[-1].get("invocation_failure", {})
+                    entry = history[-1]
+                    if (len(history) >= 2 and entry.get("role") == "assistant" and entry["text"] == INTERRUPTED_REPLY
+                            and history[-2].get("invocation_failure", {}).get("error") == INTERRUPTED_REPLY):
+                        entry = history[-2]
+                    failure = entry.get("invocation_failure", {})
                     if (failure.get("retry_token") == token and failure.get("project")
                             and failure["project"] == body["invocation"]["project"]):
                         return

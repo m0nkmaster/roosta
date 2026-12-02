@@ -844,6 +844,18 @@ class TurnHandle:
     position: int = 0
 
 
+INTERRUPTED_REPLY = "Reply interrupted. Completed actions still apply."
+
+
+def invocation_failure(reason, item, *, dispatched):
+    failure = {"error": reason}
+    if not dispatched:
+        failure["retry_token"] = uuid.uuid4().hex
+        if project := item.get("invocation_project"):
+            failure["project"] = project
+    return failure
+
+
 class ChatShuttingDown(RuntimeError):
     pass
 
@@ -1048,33 +1060,45 @@ class ChatRouter:
             owner = worker_processes.WorkerProcesses()
             owner.activate()  # Includes provider session creation.
             partial = []
+            dispatched = False
+
+            def accepted():
+                nonlocal dispatched
+                if not dispatched:
+                    dispatched = True
+                    publish({"kind": "invocation_accepted"})
+
             try:
                 if self.shutdown_requested:
                     return
                 progress("Reply running")
-                async for event in self.run_turn(item_id, item, message, run_id):
+                options = {"on_dispatch": accepted} if item.get("invoked_skill") else {}
+                async for event in self.run_turn(item_id, item, message, run_id, **options):
+                    if event["kind"] == "invocation_accepted":
+                        accepted()
+                        continue
                     if event["kind"] == "progress":
                         progress(event["label"])
                     else:
                         if event["kind"] == "text":
                             partial.append(event["text"])
                             self.active_progress[item_id] = {"run_id": run_id, "label": "Writing reply"}
-                        elif event["kind"] != "invocation_accepted":
+                        else:
                             self.active_progress.pop(item_id, None)
                         publish(event)
             except asyncio.CancelledError:
                 await owner.stop()
                 if run_id not in self._stopping_turns:
                     raise
-                reason = "Reply interrupted. Completed actions still apply."
+                reason = INTERRUPTED_REPLY
                 event = {"kind": "error", "payload": {"reason": reason, "interrupted": True}}
                 if self._persistent_history:
                     prose = re.split(r"<<<(?:STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>", "".join(partial), 1)[0]
                     self._persistent_history.append(item_id, "assistant", (prose.rstrip() + "\n\n" + reason).strip())
                     receipt = item.get("invocation_receipt")
                     if receipt and any(row.get("invocation_receipt") == receipt and row.get("invocation_pending")
-                                       for row in self.conversation_history(item_id)):
-                        failure = {"error": reason}
+                                       for row in self.conversation_history(item_id, strict=True, include_receipts=True)):
+                        failure = invocation_failure(reason, item, dispatched=dispatched)
                         self._persistent_history.finish_invocation(item_id, receipt, failure)
                         event["invocation_failure"] = failure
                 publish(event)
@@ -1130,7 +1154,7 @@ class ChatRouter:
             self._topics.begin(item_id, item, sid)
         return sid
 
-    async def run_turn(self, item_id: str, item: dict, message: str, run_id: str | None = None):
+    async def run_turn(self, item_id: str, item: dict, message: str, run_id: str | None = None, *, on_dispatch=None):
         """Async generator of events: text deltas, then a terminal event."""
         lock = self._topic_locks.setdefault(item_id, asyncio.Lock())
         async with lock:
@@ -1146,11 +1170,7 @@ class ChatRouter:
                 reason = str(exc) or "The Assistant could not finish this reply."
                 event = {"kind": "error", "payload": {"reason": reason}, "run_id": run_id}
                 if receipt_recorded:
-                    failure = {"error": reason}
-                    if not dispatched:
-                        failure["retry_token"] = uuid.uuid4().hex
-                        if project := item.get("invocation_project"):
-                            failure["project"] = project
+                    failure = invocation_failure(reason, item, dispatched=dispatched)
                     try:
                         self._persistent_history.finish_invocation(item_id, receipt, failure)
                     except (ValueError, OSError) as store_error:
@@ -1205,6 +1225,7 @@ class ChatRouter:
             except Exception as exc:
                 yield turn_error(exc)
                 return
+            connection_run.on_dispatch = on_dispatch
             assembled, visible_text = "", ""
             visible, hold = VisibleReplyFilter(), ToolRoundHold()
             try:
