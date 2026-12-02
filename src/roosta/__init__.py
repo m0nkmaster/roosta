@@ -1,3 +1,3 @@
 """Roosta: your agentic office, with a team of AI workers that learns your work."""
 
-__version__ = "0.26.11"
+__version__ = "0.26.12"

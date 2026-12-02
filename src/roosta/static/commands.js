@@ -59,7 +59,7 @@
     back.onclick = () => { if (!busy) showCommands(); };
     const hint = el('p', '↑/↓ choose · Enter select · Escape cancel. In chat, Escape then Send keeps slash-prefixed text literal.', 'text-secondary small mt-2');
     body.append(label, search, list, status, detail, back, hint); dialog.append(header, body); document.body.append(dialog);
-    search.addEventListener('input', render);
+    search.addEventListener('input', () => render());
     search.addEventListener('keydown', event => {
       if (event.isComposing) return;
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -80,10 +80,10 @@
     if (current) { search.setAttribute('aria-activedescendant', current.id); current.scrollIntoView({block: 'nearest'}); }
     else search.removeAttribute('aria-activedescendant');
   }
-  function render() {
+  function render(selected) {
     const query = search.value.toLowerCase().trim().replace(/^\//, '');
     visible = rows.filter(row => (row.name + ' ' + row.description).toLowerCase().replace(/^\//, '').includes(query));
-    index = 0; list.replaceChildren();
+    index = Math.max(0, visible.indexOf(selected)); list.replaceChildren();
     visible.forEach((row, i) => {
       const option = el('button', '', 'list-group-item list-group-item-action text-start'); option.type = 'button';
       option.id = 'command-option-' + i; option.setAttribute('role', 'option'); option.tabIndex = -1;
@@ -212,14 +212,21 @@
       if (!worker) { status.textContent = 'Assistant worker is not configured. Configure it in Workers first.'; search.disabled = false; return; }
       workerPreview(worker, true); return;
     }
-    const choices = id === 'run' ? data.workers : id === 'skill' ? data.skills : id === 'project' ? data.projects : [...PAGES, ...data.projects, ...data.documents.filter(d => !data.projects.some(p => p.path === d.path))];
+    if (id === 'open') {
+      const targets = [...data.projects, ...data.documents.filter(d => !data.projects.some(p => p.path === d.path))];
+      rows = rows.concat(targets.map(target => ({
+        name: target.name || target.id, description: target.kind + ' · ' + target.path, select: () => go(pageURL(target)),
+      })));
+      render(visible[index]);
+      return;
+    }
+    const choices = id === 'run' ? data.workers : id === 'skill' ? data.skills : data.projects;
     setRows(choices.map(target => ({
       name: target.name || target.id,
       description: id === 'run' ? `Skill: ${target.skill} · ${target.queued ? 'queued' : target.status} · ${target.id}` :
         id === 'skill' ? `${target.source} · ${target.path}${target.preferred ? ' · normal precedence' : ' · explicit choice'} — ${target.description}` : `${target.kind} · ${target.path}`,
       select: () => {
         if (id === 'run') workerPreview(target);
-        else if (id === 'open') go(pageURL(target));
         else if (id === 'skill') confirmView('Invoke ' + target.name,
           `${target.source} · ${target.path}. Runs once in a new chat with normal actor permissions and approval; no schedule is created.`,
           text => startChat(text, {skill: target}), {task: true});

@@ -214,7 +214,7 @@ assistant task, sensor, pushed-notification and reminder sources.
 
 Commands confirm the selected source/file and a task/context before dispatching a new `chat:<12 hex>`
 conversation. The Assistant adapter preserves the previous chat draft; a cross-page handoff uses a
-per-tab, once-consumed random `sessionStorage` key, never an auto-send `ask` link. Confirmation reserves the destination chat ID and submission token for skill and project invocations, so duplicated tabs submit the same turn. `/chat` alone only
+per-tab, once-consumed random `sessionStorage` key, never an auto-send `ask` link. Confirmation reserves the destination chat ID and submission token for skill and project invocations, so duplicated tabs submit the same turn. If the reserved draft has edited text, a changed binding, uploads or document context, a delayed tab displays that draft and waits for Send. `/chat` alone only
 prefills a draft. The new-chat rail keeps its own selected skill and task across navigation until removal or transfer to a conversation. Assistant consumes the handoff on the first successful board load. The Chats rail
 can reopen a local unsent chat by its original item id, including after a cross-page handoff when only uploads, document context or a skill binding remain. Draft content marks a fresh chat for local discovery. Its first recorded turn retires that marker while preserving document context for restore. For an explicit invocation the route starts the HTTP 200 stream after dispatch, including when the request omits a draft token. Earlier errors return an unsuccessful status so the composer retains its binding and uploads. The desktop uses this same page/adapter; it has no second dispatcher.
 

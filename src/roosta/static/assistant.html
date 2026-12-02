@@ -420,8 +420,12 @@ function readPreference(key,fallback,strict=false){
 }
 function flushPreferences(){
   for(const [key,value] of pendingPreferences){
-    if(value===null) localStorage.removeItem(key);
-    else localStorage.setItem(key,JSON.stringify(value));
+    if(value!==null) continue;
+    localStorage.removeItem(key);
+    pendingPreferences.delete(key);
+  }
+  for(const [key,value] of pendingPreferences){
+    localStorage.setItem(key,JSON.stringify(value));
     pendingPreferences.delete(key);
   }
 }
@@ -1650,7 +1654,7 @@ function openItem(id){
       const recorded=(chatHistories[id]||[]).find(entry=>entry.invocation_failure &&
         entry.invocation_receipt?.split(':',1)[0]===binding.draftToken);
       const failure=readPreference('assistant-failure:'+id,null);
-      const failedTask=recorded?.text ?? (failure?.token===binding.draftToken ? failure.message : null);
+      const failedTask=recorded?.text ?? (failure && failure.token===binding.draftToken ? failure.message : null);
       if(recorded?.invocation_failure.retry_token){
         writePreference('assistant-skill:'+id,{...binding,draftToken:recorded.invocation_failure.retry_token});
         picker.refresh();
@@ -1757,7 +1761,7 @@ function dropItem(id){
 function send(id,message,extra={}){
   const c=convo(id);
   // Ordinary messages may queue; an explicit skill must never be double-dispatched.
-  if(c.invocationPending || (extra.invocation&&(c.busy||activeChats.has(id)))) return false;
+  if(c.invocationPending || (extra.invocation && c.busy)) return false;
   let uploads, context;
   try{
     if(extra.invocation) flushPreferences();
@@ -1767,12 +1771,13 @@ function send(id,message,extra={}){
     storageNotice();
     return false;
   }
+  const payload=JSON.stringify({...extra,item_id:id,message,context_paths:context,
+    ...(uploads.length?{uploads:uploads.map(u=>u.id)}:{})});
+  if(extra.invocation && activeChats.has(id) && c.lostInvocation!==payload) return false;
   const failureKey='assistant-failure:'+id;
   const previousFailure=extra.invocation && readPreference(failureKey,null);
   const sent=Boolean(message||uploads.length);
   if(uploads.length&&!extra.invocation){ setPendingUploads(id,[]); renderUploads(id); }
-  const payload=JSON.stringify({...extra,item_id:id,message,context_paths:context,
-    ...(uploads.length?{uploads:uploads.map(u=>u.id)}:{})});
   const files=attachmentsHtml(id,uploads), label=message||(uploads[0]&&uploads[0].name)||'';
   if(sent) c.log.querySelectorAll('.examples').forEach(el=>el.remove());  // ideas only help an empty chat
   if(isChatId(id)&&sent&&!chats.some(r=>r.id===id)){
@@ -1787,9 +1792,10 @@ function send(id,message,extra={}){
     scope:isGeneralChatId(id)?'general':isDocId(id)?'document':isWorkerId(id)?'worker':isHireId(id)?'hire':'item',
     mode:sent?'message':'recommendation'
   });
-  const queued=c.busy||activeChats.has(id), sequence=++sendSequence;
+  const boardActive=activeChats.has(id);
+  const queued=!extra.invocation && (c.busy||boardActive), sequence=++sendSequence;
   let note, ai, userRow;
-  const optimisticChats=activeChats; // Each successful board poll replaces this set with confirmed runs.
+  const optimisticChats=boardActive ? null : activeChats; // Only remove a run this request added.
   if(sent){
     c.log.insertAdjacentHTML('beforeend',
       `<div class="msg you${queued?' queued':''}" ${queued?'data-queued="1"':''}><div class="who">You${stamp(c.log,new Date())}</div><div class="bubble">${esc(message)}${files}${queued?'<div class="queued-note">Queued…</div>':''}</div></div>`);
@@ -1811,7 +1817,7 @@ function send(id,message,extra={}){
   }
   function reconcileReceipt(){
     userRow?.remove(); ai?.remove();
-    c.stream=null; c.busy=false; optimisticChats.delete(id); load();
+    c.stream=null; c.busy=false; optimisticChats?.delete(id); load();
   }
   if(!queued) startReply();
   if(extra.invocation){ c.invocationPending=true; renderUploads(id); }
@@ -1866,13 +1872,19 @@ function send(id,message,extra={}){
       if(extra.invocation) userRow?.remove();
       if(note) note.textContent=error.message;
       if(ai&&c.stream===ai){
-        if(extra.invocation) optimisticChats.delete(id);
+        if(extra.invocation) optimisticChats?.delete(id);
         ai.querySelector('.reply-progress')?.remove();
         ai.querySelector('.bubble').textContent=error.message;
         c.busy=false; c.stream=null; load(); renderRail();
       }
     });
-  return request.then(res=>res.ok,()=>false).finally(()=>{
+  return request.then(res=>{
+    if(extra.invocation && res.ok) c.lostInvocation=null;
+    return res.ok;
+  },()=>{
+    if(extra.invocation && extra.draft_token) c.lostInvocation=payload;
+    return false;
+  }).finally(()=>{
     if(extra.invocation){ c.invocationPending=false; renderUploads(id); }
   });
 }
@@ -2135,13 +2147,25 @@ window.roostaCommandChat=({message='',invocation=null,skill=null,contextPath='',
   if(destination!==NEW_CHAT && !isGeneralChatId(destination)) return false;
   if(openItem(destination)===false) return false;
   const id=activeId;
+  const binding=(skill || invocation?.project) && {...(skill || invocation),draftToken};
+  if(destination!==NEW_CHAT && binding && draftToken){
+    try{
+      const saved=readPreference('assistant-draft:'+id,null,true);
+      const bound=readPreference('assistant-skill:'+id,null,true);
+      // openItem restored the destination. A delayed handoff must leave newer edits there.
+      if(pendingUploads(id,true).length || contextFor(id,true).length) return true;
+      const hasDraft=saved!==null || bound!==null || readPreference('assistant-displaced:'+id,false,true)
+        || readPreference('assistant-failure:'+id,null,true);
+      if(hasDraft && (saved!==message || JSON.stringify(bound)!==JSON.stringify(binding))) return true;
+    }catch{ storageNotice(); return true; }
+  }
   if(contextPath){ writeDraftPart('context',id,[contextPath]); renderContextFiles(id); }
   const input=document.getElementById('input');
   if(shouldSend){
     const selected=invocation?.project?'Project refresh: '+invocation.project:'Explicit skill invocation';
     const banner=document.createElement('div'); banner.className='alert alert-info m-2';
     banner.textContent=selected; convo(id).log.prepend(banner);
-    if(skill || invocation?.project) submitBoundDraft(message,{...(skill || invocation),draftToken},Boolean(draftToken));
+    if(binding) submitBoundDraft(message,binding,Boolean(draftToken));
     else send(id,message,invocation?{invocation}:{});
   }else if(input){
     input.value=message; writeDraftPart('draft',id,message||null); autosizeComposer(input); input.focus();

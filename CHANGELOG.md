@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.12 - 2026-12-02
+
+- A delayed command tab preserves edits to a rejected draft. After a lost response, Send can retry the identical submission even if the board still shows it running.
+- Clearing a draft frees browser storage before pending writes retry. The Open command keeps its search and selected page when workspace destinations arrive.
+
 ## 0.26.11 - 2026-12-02
 
 - Duplicating a command’s destination tab keeps one chat and one submission. If the POST response is lost, Retry can resend that submission while the board is offline.

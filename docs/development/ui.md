@@ -119,7 +119,8 @@ persists with the conversation draft across tabs and Workspace visits. Assistant
 invokes it once for that turn. A rejected invocation keeps its task, skill and pending uploads for retry.
 The rail checks its saved task text and skill before transfer. A stale tab restores the current draft and waits for Send. The destination keeps a recorded failure with the draft when board history is unavailable. Retry there
 with the same attachments and document context. A lost POST response releases the local busy state
-so Send can replay the original submission token even while board polling is unavailable.
+so Send can retry the identical payload even if the last board poll still shows an active turn.
+Pending browser-storage deletions run before writes so clearing a draft can free quota for another.
 Project refresh also keeps its project bound to
 the editable destination draft until accepted or removed.
 Acceptance clears the submitted values and preserves edits and uploads added while waiting. Escape keeps the draft literal until cleared; paths/embedded slashes do
@@ -129,7 +130,7 @@ or a composer is replaced. Bindings never fall back to another source or create 
 Core commands are `/chat`, `/run`, `/refresh board`, `/refresh project`, `/open`, `/help`, plus
 `/skill` for explicit one-off invocation. Other proposed commands are follow-ups. `/chat` always
 mints a distinct conversation, with optional document/project context and an unsent topic draft.
-`/open` uses built-in page destinations even if catalogue loading fails; local navigation needs no AI.
+`/open` offers built-in pages without AI, even if catalogue loading fails. When workspace destinations arrive, the search text and selected page are preserved.
 `/run` and board refresh use the existing Run now endpoints and show queued/running/result/error
 state. Repeated confirmation is disabled; the shared runner coalesces queued/running triggers.
 

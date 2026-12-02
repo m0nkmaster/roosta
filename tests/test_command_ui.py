@@ -68,8 +68,9 @@ const choose=async name=>{
 };
 const clickPrimary=()=>q('.command-dialog .btn-primary').click();
 function open(){q('[data-command-button]').click();}
-window.addEventListener('load',async()=>{
- if(window !== top) return;
+// Start while the page is loading so dump-dom also waits for the workspace-return iframe.
+document.addEventListener('load',async event=>{
+ if(window !== top || !event.target.src?.endsWith('/commands.js')) return;
  let error=null;
  try{
   await settle();
@@ -308,7 +309,7 @@ window.addEventListener('load',async()=>{
   check(document.documentElement.scrollWidth<=document.documentElement.clientWidth,'No horizontal overflow');
  }catch(e){error=e.stack||e.message;}
  const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error,requests:requests.length});document.body.append(out);
-});
+},true);
 """
     if handoff:
         setup += "const projectRefresh=" + json.dumps(project) + ";\n"
@@ -325,6 +326,7 @@ window.addEventListener('load',async()=>{
  try {
   for(let i=0;i<80;i++)await Promise.resolve();
   if(!sessionStorage.getItem(handoffKey)||requests.some(r=>r.url==='/api/board/chat'))throw Error('Failed board load consumed the command');
+  const duplicate=sessionStorage.getItem(handoffKey);
   boardUnavailable=false;await Promise.all([load(),load()]);
   for(let i=0;i<80;i++)await Promise.resolve();
   const sent=requests.filter(r=>r.url==='/api/board/chat');
@@ -340,6 +342,9 @@ window.addEventListener('load',async()=>{
     const input=document.querySelector('#input');
     if(input.value!=='One-off task')throw Error('Rejected refresh lost its draft');
     input.value='Revised instructions';input.dispatchEvent(new Event('input'));
+    sessionStorage.setItem(handoffKey,duplicate);history.replaceState(null,'','?command='+handoffKey);
+    consumeCommandHandoff();
+    if(document.querySelector('#input').value!=='Revised instructions'||requests.filter(r=>r.url==='/api/board/chat').length!==1)throw Error('Delayed handoff replaced or sent the edited draft');
     chatStatus=200;document.querySelector('#send-message').click();
     const retry=requests.filter(r=>r.url==='/api/board/chat').at(-1).body;
     if(retry.item_id!==id||retry.message!=='Revised instructions'||retry.invocation?.project!==sample.projects[0].path)throw Error('Refresh retry lost its target or instructions');
@@ -509,10 +514,12 @@ window.addEventListener('load',async()=>{
   await load();
   const field=document.querySelector('#input');
   if(field.value!=='Use the attachment')throw Error('Missing restored draft');
-  boardUnavailable=true;chatStatus=0;
+  holdChat=true;chatStatus=0;
   document.querySelector('#send-message').click();
   const posts=requests.filter(r=>r.url==='/api/board/chat');
-  if(posts.length!==1||posts[0].body.invocation?.skill_id!=='user'||posts[0].body.context_paths[0]!=='notes/plan.md')throw Error('Wrong restored invocation');
+  if(posts.length!==1||posts[0].body.invocation?.skill_id!=='user'||posts[0].body.context_paths[0]!=='notes/plan.md')throw Error('Wrong restored invocation: '+JSON.stringify(posts));
+  state.active_chat_ids=[restored];await load();boardUnavailable=true;
+  holdChat=false;finishChat();
   for(let i=0;i<80;i++)await Promise.resolve();
   openItem(restored);
   const retryField=document.querySelector('#input');
@@ -588,6 +595,8 @@ const sessionStorage=new Map();sessionStorage.setItem=sessionStorage.set.bind(se
 let activeId, handoff;
 const go=url=>{handoff=sessionStorage.get(new URL(url,'http://localhost').searchParams.get('command'));};
 const isGeneralChatId=id=>/^chat:[0-9a-f]{12}$/.test(id),openItem=id=>{activeId=id;};
+const saved=new Map(),readPreference=(key,fallback)=>saved.get(key)??fallback;
+const uploads=[],context=[],pendingUploads=()=>uploads,contextFor=()=>context;
 const document={getElementById:()=>({}),createElement:()=>({})},convo=()=>({log:{prepend(){}}});
 const sends=[],submitBoundDraft=(message,binding,transfer)=>sends.push({id:activeId,message,binding,transfer});
 (async()=>{
@@ -597,10 +606,23 @@ const sends=[],submitBoundDraft=(message,binding,transfer)=>sends.push({id:activ
     const reserved=JSON.parse(handoff);
     assert.ok(isGeneralChatId(reserved.destination));assert.ok(reserved.draftToken);
 """ + receiver + """
-    for(let tab=0;tab<2;tab++)window.roostaCommandChat(JSON.parse(handoff));
+    saved.clear();window.roostaCommandChat(reserved);
     const expected={id:reserved.destination,message:'One-off task',transfer:true,
       binding:{...(options.skill||options.invocation),draftToken:reserved.draftToken}};
+    const draftKey='assistant-draft:'+reserved.destination, bindingKey='assistant-skill:'+reserved.destination;
+    saved.set(draftKey,expected.message);saved.set(bindingKey,expected.binding);
+    window.roostaCommandChat(reserved);
     assert.deepEqual(sends.splice(0),[expected,expected]);
+    for(const added of [uploads,context]){
+      added.push('evidence');window.roostaCommandChat(reserved);added.pop();
+      assert.equal(sends.length,0);
+    }
+    for(const [text,binding] of [['Revised task',expected.binding],['',expected.binding],
+      [expected.message,{...expected.binding,draftToken:'retry'}],[expected.message,null]]){
+      saved.set(draftKey,text);saved.set(bindingKey,binding);
+      assert.equal(window.roostaCommandChat(reserved),true);
+      assert.equal(sends.length,0);assert.equal(saved.get(draftKey),text);assert.equal(saved.get(bindingKey),binding);
+    }
   }
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """], check=True)
@@ -895,13 +917,22 @@ const fetch=async(_,options)=>{
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(rows[0].bubble.textContent,'Attachment not found');
   assert.equal(activeChats.has(activeId),false);
-  offline=true;
+  confirmed=true;offline=true;
   assert.equal(await send(activeId,'Run task',{invocation:{skill_id:'skill'},draft_token:'draft'}),false);
-  assert.equal(activeChats.has(activeId),false);
+  assert.equal(activeChats.has(activeId),true);
   assert.equal(c.busy,false);assert.equal(c.stream,null);
   assert.equal(readPreference('assistant-skill:chat').draftToken,'draft');
   const lost=attempts.length;
-  offline=false;replay=true;
+  offline=false;confirmed=false;
+  const original={invocation:{skill_id:'skill'},draft_token:'draft'};
+  for(const [message,extra] of [['Edited',original],['Run task',{...original,draft_token:'new'}],
+    ['Run task',{...original,invocation:{skill_id:'another'}}]]){
+    assert.equal(send(activeId,message,extra),false);
+  }
+  uploads.push({id:'extra'});assert.equal(send(activeId,'Run task',original),false);uploads.pop();
+  context.push('other.md');assert.equal(send(activeId,'Run task',original),false);context.pop();
+  assert.equal(attempts.length,lost);
+  replay=true;
   assert.equal(await send(activeId,'Run task',{invocation:{skill_id:'skill'},draft_token:'draft'}),true);
   assert.equal(attempts.length,lost+1);assert.equal(attempts[lost],attempts[lost-1]);
   assert.equal(c.busy,false);assert.equal(c.stream,null);
@@ -978,5 +1009,52 @@ const fetch=async(url,options)=>{
   assert.deepEqual(pendingUploads(fresh).map(u=>u.id),['987654321abc']);
   assert.equal(pendingUploads(id).length,2);
   assert.deepEqual(state.busy,[]);assert.match(state.errors.join(),/missing.txt/);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""], check=True)
+
+
+def test_deletion_frees_quota_before_retrying_binding_and_text():
+    html = (STATIC / 'assistant.html').read_text()
+    prefs = html[html.index('const pendingPreferences='):html.index('function writeDraftPart')]
+    subprocess.run(['node', '-e', prefs + """
+const assert=require('node:assert/strict');
+const disk=new Map(), writes=[];
+const localStorage={
+  removeItem(key){disk.delete(key);},
+  setItem(key,value){
+    if([...disk.values()].join('').length+value.length>20) throw Error('Quota exceeded');
+    disk.set(key,value);writes.push(key);
+  }
+};
+writePreference('old','x'.repeat(18));
+writePreference('binding','skill');writePreference('task','edited');
+assert.deepEqual([...disk.keys()],['old']);
+writePreference('old',null);
+assert.deepEqual(writes,['old','binding','task']);
+assert.deepEqual([...disk.values()].map(s=>JSON.parse(s)),['skill','edited']);
+assert.equal(pendingPreferences.size,0);
+"""], check=True)
+
+
+def test_late_open_targets_preserve_query_and_selected_page():
+    js = (STATIC / 'commands.js').read_text()
+    render = js[js.index('  function render('):js.index('  function showCommands')]
+    choose = js[js.index('  async function chooseCommand'):js.index('  function chatPreview')]
+    subprocess.run(['node', '-e', render + choose + """
+const assert=require('node:assert/strict');
+const PAGES=[{name:'Workers',path:'/runner'},{name:'Workspace',path:'/workspace'}];
+const node=()=>({setAttribute(){},append(){},focus(){},replaceChildren(){}});
+const el=node,search=node(),list=node(),detail=node(),status={},back={},dialog={open:true};
+let rows=[],visible=[],index=0,chosen,stage,busy=false,activated=false,generation=0,catalogue;
+let release,destination;
+const json=()=>new Promise(resolve=>{release=resolve;}),highlight=()=>{},go=url=>{destination=url;};
+(async()=>{
+  const ready=chooseCommand('open');
+  search.value='Work';render();index=1;
+  release({projects:[],documents:[{name:'Work notes',kind:'Document',path:'notes.md'}]});
+  await ready;
+  assert.equal(search.value,'Work');
+  assert.deepEqual(visible.map(row=>row.name),['Workers','Workspace','Work notes']);
+  visible[index].select();assert.equal(destination,'/workspace');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """], check=True)
