@@ -582,11 +582,13 @@ def test_bound_draft_storage_failures_and_rail():
     rail = html[html.index('function draftLabel('):html.index('function renderRail()')]
     submit = html[html.index('  const sendInput='):html.index('  sendButton.onclick=sendInput;')]
     rail_box = html[html.index("const askBox="):html.index("document.getElementById('send-new-chat').onclick")]
+    transfer = re.search(r'function submitBoundDraft\(.*?\n\}', html, re.S)[0]
     opening = html[html.index('function openItem(id)'):html.index('async function closeItem(id)')]
     subprocess.run(['node', '-e', 'global.window=globalThis;\n' + composer + rail + opening + '''
 const assert=require('node:assert/strict');
 const id='chat:0123456789ab', draftKey='assistant-draft:'+id, c={draftRevision:1};
-const element=()=>({append(){},before(){},addEventListener(){},setAttribute(){},removeAttribute(){},replaceChildren(){}});
+const element=()=>({children:[],append(...nodes){this.children.push(...nodes);},before(){},focus(){},
+  dispatchEvent(){},addEventListener(){},setAttribute(){},removeAttribute(){},replaceChildren(){this.children=[];}});
 global.document={createElement:element,getElementById:()=>input};
 global.MutationObserver=class {observe(){}};
 const input=element(), sendButton={}, posts=[], notices=[], chats=[];
@@ -674,13 +676,25 @@ writePreference('assistant-context:'+id,['notes.md']);
     writePreference(key+id,null);picker.refresh();
   }
   const task='Use the rail skill', transfers=[];
+  let overlap, nextId=0;
   function railPage(allowTransfer){
     const field=element(), events={};
     field.addEventListener=(name,callback)=>events[name]=callback;
-    const window={}, document={getElementById:()=>field,createElement:element};
+    let destination;
+    const chatField=element();
+    const window={}, document={getElementById:key=>key==='input'?chatField:key==='send-message'?{onclick(){
+      transfers.push([chatField.value,window.roostaSkillComposers.for(chatField).selected(),destination]);
+      return Promise.resolve(false);
+    }}:field,createElement:element};
 ''' + composer + '''
-    const trackUsage=()=>{},openItem=()=>allowTransfer;
-    const submitBoundDraft=(value,skill)=>{transfers.push([value,skill]);return Promise.resolve(false);};
+    const mintChatId=()=>'chat:'+(++nextId).toString(16).padStart(12,'0');
+    const isGeneralChatId=id=>/^chat:[0-9a-f]{12}$/.test(id);
+    const trackUsage=()=>{},openItem=id=>{
+      if(!allowTransfer)return false;
+      destination=id;window.roostaSkillComposers.attach(chatField,id);
+      if(overlap){const run=overlap;overlap=null;run();}
+    };
+''' + transfer + '''
     const send=()=>assert.fail('Explicit rail skill became ordinary chat');
 ''' + rail_box + '''
     return {field,events,railPicker,sendNewChat};
@@ -698,13 +712,27 @@ writePreference('assistant-context:'+id,['notes.md']);
   secondPage.field.value='Obsolete edit';secondPage.events.input({});
   assert.equal(secondPage.field.value,'Revised rail task');
   const thirdPage=railPage(true);
+  const peer=railPage(true), reserved=peer.railPicker.selected();
+  overlap=peer.sendNewChat;
   thirdPage.sendNewChat();
-  assert.equal(transfers.length,1);assert.equal(transfers[0][0],'Revised rail task');
+  assert.equal(transfers.length,2);
+  assert.deepEqual(transfers[0],transfers[1]);
+  assert.equal(transfers[0][2],reserved.destination);
+  assert.equal(transfers[0][1].draftToken,reserved.draftToken);
+  assert.equal(transfers[0][0],'Revised rail task');
   assert.equal(transfers[0][1].id,choice.id);
   assert.equal(values['assistant-draft:new-chat-box'],undefined);
   assert.equal(values['assistant-skill:new-chat-box'],undefined);
-  stale.sendNewChat();assert.equal(transfers.length,1);assert.equal(stale.field.value,'');
+  stale.sendNewChat();assert.equal(transfers.length,2);assert.equal(stale.field.value,'');
+  const buttons=[];
+  document.createElement=tag=>{const node=element();if(tag==='button')buttons.push(node);return node;};
   picker.bind(choice);
+  const staleRemove=buttons.at(-1), replacement={...picker.selected(),draftToken:'replacement'};
+  writePreference('assistant-skill:'+id,replacement);
+  staleRemove.onclick();
+  assert.deepEqual(picker.selected(),replacement);
+  assert.deepEqual(readPreference('assistant-skill:'+id,null),replacement);
+  assert.notEqual(buttons.at(-1),staleRemove);
   const failed=picker.selected();
   writePreference('assistant-failure:'+id,{token:failed.draftToken,message:'Original task'});
   picker.refresh();input.value='Edited retry';writePreference(draftKey,input.value);
@@ -769,9 +797,10 @@ def test_failed_replay_recovers_without_board_history():
     html = (STATIC / 'assistant.html').read_text()
     send = html[html.index('function send(id,message,extra='):html.index('function clearQueuedNotes(')]
     sync = re.search(r'function syncConversation\(.*?\n\}', html, re.S)[0]
-    subprocess.run(['node', '-e', send + sync + """
+    handle = re.search(r'function handle\(.*?\n\}', html, re.S)[0]
+    subprocess.run(['node', '-e', send + sync + handle + """
 const assert=require('node:assert/strict');
-const activeChats=new Set(), activeId='chat', convo=()=>c;
+let activeChats=new Set(); const activeId='chat', convo=()=>c;
 const uploads=[{id:'proof'}],context=['notes.md'];
 const pendingUploads=()=>uploads,contextFor=()=>context,attachmentsHtml=()=>'',stamp=()=>'',esc=s=>s;
 const trackUsage=()=>{},flushPreferences=()=>{},renderRail=()=>{},renderUploads=()=>{},scrollLog=()=>{};
@@ -782,7 +811,7 @@ const readPreference=key=>values.get(key),writePreference=(key,v)=>values.set(ke
 const window={roostaSkillComposers:{for:()=>null}};
 const chatHistories={},chatContexts={},pendingApprovals={},escAttr=esc,CSS={escape:esc};
 const rows=[],createRow=()=>({
-  bubble:{},querySelector(sel){return sel==='.bubble'?this.bubble:null;},
+  bubble:{dataset:{},insertAdjacentHTML(){}},querySelector(sel){return sel==='.bubble'?this.bubble:null;},
   remove(){rows.splice(rows.indexOf(this),1);}
 });
 const document={createElement:createRow,getElementById:()=>null};
@@ -795,17 +824,25 @@ const c={historyCount:0,seeded:true,log:{
   insertAdjacentHTML(_,html){
     this.lastElementChild=createRow();rows.push(this.lastElementChild);
     if(html.includes('receipt-failure')){
-      assert.match(html,/Provider stopped/);this.lastElementChild.dataset={token:'draft'};
+      const failure=readPreference('assistant-failure:chat');
+      assert.ok(html.includes(failure.error));this.lastElementChild.dataset={token:failure.token};
     }
   },
   appendChild(row){rows.push(row);}
 }};
 const convos={chat:c},load=()=>{}; // The board is unavailable.
+let confirmed=false, stream=false, calls=0;
+const retireDraft=()=>{},setPendingUploads=()=>{};
+const streamBody=(id,res,ai)=>handle(id,{kind:'error',item_id:id,run_id:'r',
+  invocation_failure:{error:'Stream failed'},payload:{reason:'Stream failed'}},ai);
 const fetch=async(_,options)=>{
+  calls++;
+  if(confirmed)activeChats=new Set(['chat']); // A newer board response identified another live turn.
+  if(stream)return {ok:true,status:200};
   const body=JSON.parse(options.body);
   assert.deepEqual(body.uploads,['proof']);assert.deepEqual(body.context_paths,context);
-  return {ok:false,status:503,headers:new Headers(token?{'Roosta-Invocation-Receipt':token}:{}),
-    json:async()=>({error:'Provider stopped'})};
+  return {ok:false,status:token?503:400,headers:new Headers(token?{'Roosta-Invocation-Receipt':token}:{}),
+    json:async()=>({error:token?'Provider stopped':'Attachment not found'})};
 };
 (async()=>{
   for(let attempt=0;attempt<2;attempt++){
@@ -822,7 +859,76 @@ const fetch=async(_,options)=>{
   token=null;
   await send(activeId,'Run task',{invocation:{skill_id:'skill'},draft_token:'draft'});
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(rows[0].bubble.textContent,'Provider stopped');
+  assert.equal(rows[0].bubble.textContent,'Attachment not found');
+  assert.equal(activeChats.has(activeId),false);
+  confirmed=true;
+  const before=calls;
+  await send(activeId,'Run task',{invocation:{skill_id:'skill'},draft_token:'draft'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls,before+1);
+  assert.equal(activeChats.has(activeId),true);
+  assert.equal(send(activeId,'Run task',{invocation:{skill_id:'skill'}}),false);
 
+  confirmed=false;stream=true;activeChats.clear();savedLine=null;
+  await send(activeId,'Stream task',{invocation:{skill_id:'skill'},draft_token:'stream-token'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(readPreference('assistant-failure:chat'),{token:'stream-token',message:'Stream task',error:'Stream failed'});
+  rows.length=0;delete chatHistories.chat;c.busy=false;c.historyCount=0;activeChats.clear();
+  syncConversation('chat');syncConversation('chat');
+  assert.equal(rows.length,1);assert.equal(rows[0].dataset.token,'stream-token');
+
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""], check=True)
+
+
+def test_edited_project_prepares_fresh_draft_and_copies_chat_owned_uploads():
+    html = (STATIC / 'assistant.html').read_text()
+    functions = [re.search(rf'(?:async )?function {name}\(.*?\n\}}', html, re.S)[0]
+                 for name in ('freshProjectDraft', 'pendingUploads', 'uploadUrl', 'uploadOne')]
+    submit = html[html.index('  const sendInput='):html.index('  sendButton.onclick=sendInput;')]
+    subprocess.run(['node', '-e', '\n'.join(functions) + submit + """
+const assert=require('node:assert/strict');
+const id='chat:000000000001', fresh='chat:000000000002', NEW_CHAT='new';
+const binding={project:'projects/pilot/README.md',draftToken:'original'};
+const input={value:'Edited project task'}, draftKey='assistant-draft:'+id, c={draftRevision:1};
+const picker={selected:()=>binding,refresh:()=>false};
+const target={dispatchEvent(){values['assistant-draft:'+fresh]=target.value;}};
+const window={roostaSkillComposers:{for:field=>field===input?picker:{bind(choice){target.binding=choice;}}}};
+const document={getElementById:()=>target}, sendButton={};
+let activeId=id;
+const openItem=key=>{assert.equal(key,NEW_CHAT);activeId=fresh;};
+const UPLOAD_ID=/^[0-9a-f]{12}$/, MAX_UPLOADS=8, ctx=['notes.md'];
+const values={
+  [draftKey]:input.value,
+  ['assistant-context:'+id]:ctx,
+  ['assistant-failure:'+id]:{message:'Original project task',error:'Failed',token:'original'},
+  ['assistant-uploads:'+id]:[
+    {id:'123456789abc',name:'proof.txt'}, {id:'123456789abd',name:'missing.txt'},
+    {id:'../elsewhere',name:'untrusted.txt'}]
+};
+const chatHistories={},readPreference=(key,fallback)=>values[key]??fallback;
+const writeDraftPart=(kind,id,value)=>{values['assistant-'+kind+':'+id]=value;};
+const setPendingUploads=(id,list)=>writeDraftPart('uploads',id,list);
+const contextFor=id=>readPreference('assistant-context:'+id,[]);
+const flushPreferences=()=>{},renderContextFiles=()=>{},showClosedNotice=()=>{},renderUploads=()=>{};
+const state={busy:[],errors:[]},uploadingState=()=>state;
+const calls=[];
+const fetch=async(url,options)=>{
+  calls.push([url,options]);
+  if(!options)return {ok:url.includes('123456789abc'),blob:async()=>new Blob(['proof'])};
+  assert.equal(await options.body.text(),'proof');
+  return {ok:true,json:async()=>({id:'987654321abc',name:'proof.txt',size:5})};
+};
+(async()=>{
+  await sendInput(); // A recorded post-dispatch replay has no server retry token.
+  assert.equal(activeId,fresh);assert.deepEqual(target.binding,{project:binding.project});
+  assert.equal(values['assistant-draft:'+fresh],input.value);
+  assert.deepEqual(contextFor(fresh),ctx);
+  assert.deepEqual(calls.map(([url])=>url),[
+    uploadUrl(id,'123456789abc'),uploadUrl(id,'123456789abd'),
+    '/api/board/chat/upload?item_id=chat%3A000000000002&name=proof.txt']);
+  assert.deepEqual(pendingUploads(fresh).map(u=>u.id),['987654321abc']);
+  assert.equal(pendingUploads(id).length,2);
+  assert.deepEqual(state.busy,[]);assert.match(state.errors.join(),/missing.txt/);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """], check=True)

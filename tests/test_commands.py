@@ -425,10 +425,10 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
             raise OSError('Could not launch')
         run.prompt_dispatched = True
         dispatched.append(prompt)
-        if failure_point == 'after_dispatch':
+        if run_first and failure_point == 'after_dispatch':
             raise ValueError('Provider stopped')
         yield '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}'
-        if failure_point == 'mid_stream':
+        if run_first and failure_point == 'mid_stream':
             raise RuntimeError('Provider stopped')
 
     async def new_session(*args):
@@ -474,7 +474,13 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
                 assert first.status_code == 200 and 'Provider stopped' in first.text
                 assert replay.status_code == 503 and replay.json() == {'error': 'Provider stopped'}
                 assert restored.conversation_history(item)[0]['invocation_failure'] == replay.json()
+                retry = {'draft_token': 'fresh-token', 'message': 'Edited refresh'}
+                assert (await post(**retry)).status_code == 409
                 assert len(dispatched) == 1
+                retry['item_id'] = 'chat:0123456789ac'
+                assert (await post(**retry)).status_code == 200
+                assert (await post(**retry)).status_code == 204
+                assert len(dispatched) == 2 and 'Edited refresh' in dispatched[-1] and project in dispatched[-1]
                 return
             assert first.status_code == replay.status_code == 503
             assert first.headers[header] == body['draft_token']

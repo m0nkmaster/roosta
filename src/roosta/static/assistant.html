@@ -511,7 +511,11 @@ function draftKeys(){
       bound.append(el('span', selected.project ? `Project refresh: ${selected.project} ` : `Skill: ${selected.name} — ${selected.source} · ${selected.path} `));
       const remove = el('button', selected.project ? 'Remove refresh' : 'Remove skill', 'btn btn-sm btn-ghost-secondary'); remove.type = 'button';
       remove.onclick = () => {
-        if (draft === 'new-chat-box' && refreshRailDraft()) return;
+        try {
+          if (draft === 'new-chat-box' && refreshRailDraft()) return;
+          restore(true);
+          if (bindings.get(draft) !== selected) { showBound(); return; }
+        } catch { storageNotice(); return; }
         clearBinding(); showBound(); input.focus();
       };
       bound.append(remove);
@@ -524,8 +528,9 @@ function draftKeys(){
       if (current) { input.setAttribute('aria-activedescendant', current.id); current.scrollIntoView({block: 'nearest'}); }
       else input.removeAttribute('aria-activedescendant');
     }
-    function bind(choice) {
-      choice = {...choice, draftToken: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')};
+    function bind(choice, transfer=false) {
+      if (!transfer) choice = {...choice, draftToken: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')};
+      if (draft === 'new-chat-box') choice.destination = mintChatId();
       writeDraftPart('skill',draft,choice);
       bindings.set(draft, choice);
       showBound();
@@ -936,8 +941,13 @@ function renderUploads(id){
     renderUploads(id);
   };
 }
-async function uploadOne(id,file,name,state){
+async function uploadOne(id,file,name,state,sourceId){
   try{
+    if(sourceId){
+      const source=await fetch(uploadUrl(sourceId,file.id));
+      if(!source.ok) throw new Error(`Could not copy ${name}. Add it again.`);
+      file=await source.blob();
+    }
     const res=await fetch('/api/board/chat/upload?'+new URLSearchParams({item_id:id,name}),
       {method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
     const out=await res.json().catch(()=>({}));
@@ -1478,7 +1488,7 @@ function openItem(id){
     if(!chatHistories[id]&&chats.some(r=>r.id===id)&&!historyFetched.has(id)){
       historyFetched.add(id); activeId=id; renderRail();
       load().then(()=>{ if(activeId===id) openItem(id); });
-      return;
+      return false;
     }
   }else railTab='inbox';
   activeId=id; syncItemUrl(id); renderRail();
@@ -1644,6 +1654,8 @@ function openItem(id){
       if(recorded?.invocation_failure.retry_token){
         writePreference('assistant-skill:'+id,{...binding,draftToken:recorded.invocation_failure.retry_token});
         picker.refresh();
+      }else if(binding.project && failedTask!=null && value!==failedTask){
+        return freshProjectDraft(id,submitted,binding);
       }else if(!binding.draftToken || (failedTask!=null && value!==failedTask)){
         picker.bind(binding);
       }
@@ -1777,6 +1789,7 @@ function send(id,message,extra={}){
   });
   const queued=c.busy||activeChats.has(id), sequence=++sendSequence;
   let note, ai, userRow;
+  const optimisticChats=activeChats; // Each successful board poll replaces this set with confirmed runs.
   if(sent){
     c.log.insertAdjacentHTML('beforeend',
       `<div class="msg you${queued?' queued':''}" ${queued?'data-queued="1"':''}><div class="who">You${stamp(c.log,new Date())}</div><div class="bubble">${esc(message)}${files}${queued?'<div class="queued-note">Queued…</div>':''}</div></div>`);
@@ -1798,7 +1811,7 @@ function send(id,message,extra={}){
   }
   function reconcileReceipt(){
     userRow?.remove(); ai?.remove();
-    c.stream=null; c.busy=false; activeChats.delete(id); load();
+    c.stream=null; c.busy=false; optimisticChats.delete(id); load();
   }
   if(!queued) startReply();
   if(extra.invocation){ c.invocationPending=true; renderUploads(id); }
@@ -1838,12 +1851,16 @@ function send(id,message,extra={}){
           if(isGeneralChatId(id) && readPreference('assistant-skill:'+id,null)) writePreference('assistant-displaced:'+id,true);
           reconcileReceipt(); syncConversation(id); return;
         }
+        if(extra.invocation && c.stream===ai) optimisticChats.delete(id);
         throw new Error(detail.error||'Could not start ('+res.status+').');
       }
       if(sequence<c.sequence){ res.body.cancel(); return; }
       note?.remove();
       if(!ai) startReply();
-      if(extra.draft_token) ai.querySelector('.bubble').dataset.draftToken=extra.draft_token;
+      if(extra.draft_token){
+        ai.querySelector('.bubble').dataset.draftToken=extra.draft_token;
+        ai._submittedMessage=message;
+      }
       if(sent) c.historyCount+=1;
       return streamBody(id,res,ai);
     }).catch(error=>{
@@ -1950,7 +1967,12 @@ function handle(id,ev,ai){
     }
     // else: it just answered - keep the item, conversation continues.
   }
-  else if(ev.kind==='error'){ if(!ai._got) b.innerHTML=''; b.insertAdjacentHTML('beforeend',`<div class="err-line">${esc((ev.payload||{}).reason||'Failed')}</div>`); }
+  else if(ev.kind==='error'){
+    const token=b.dataset?.draftToken, failure=ev.invocation_failure;
+    if(token && failure?.error) writePreference('assistant-failure:'+id,{token,message:ai._submittedMessage,error:failure.error});
+    if(!ai._got) b.innerHTML='';
+    b.insertAdjacentHTML('beforeend',`<div class="err-line">${esc((ev.payload||{}).reason||'Failed')}</div>`);
+  }
   else if(ev.kind==='reply_end'||ev.kind==='_close'){
     if(ev.payload&&ev.payload.learned) showLearned(ai,ev.payload.learned,id);
     if(!ai._got&&!b.hasChildNodes()) b.innerHTML='<span class="err-line">No reply.</span>';
@@ -2053,10 +2075,13 @@ function sendNewChat(){
     }
   }catch{ storageNotice(); return; }
   const skill=railPicker.selected();
-  if(openItem(NEW_CHAT)===false) return;
+  if(skill && !isGeneralChatId(skill.destination)){
+    showClosedNotice('Remove and reselect the skill to reserve a chat for this draft.',{heading:'New chat',error:true}); return;
+  }
+  if(openItem(skill?.destination || NEW_CHAT)===false) return;
   trackUsage('chat_started',{});
   if(skill){
-    const request=submitBoundDraft(askBox.value,skill);
+    const request=submitBoundDraft(askBox.value,skill,true);
     if(request){
       newChatPending=true;
       request.finally(()=>{ newChatPending=false; });
@@ -2084,13 +2109,28 @@ document.getElementById('pane').addEventListener('click',e=>{
 loadChatIdeas();
 setInterval(loadChatIdeas,10*60*1000);
 trackUsage('assistant_opened',{});
-// Commands only auto-start after their own explicit preview/confirmation. Ordinary links stay drafts.
-function submitBoundDraft(message,binding){
+function freshProjectDraft(sourceId,message,binding){
+  let context, uploads;
+  try{
+    context=contextFor(sourceId,true); uploads=pendingUploads(sourceId,true);
+  }catch{ storageNotice(); return; }
+  if(openItem(NEW_CHAT)===false) return;
+  const id=activeId, input=document.getElementById('input');
+  window.roostaSkillComposers.for(input).bind({project:binding.project});
+  input.value=message; input.dispatchEvent(new Event('input'));
+  writeDraftPart('context',id,context); renderContextFiles(id);
+  const state=uploadingState(id);
+  state.busy.push(...uploads.map(file=>file.name)); renderUploads(id);
+  showClosedNotice('Review the edited project task and press Send in this new chat.',{heading:'Project retry draft'});
+  return Promise.all(uploads.map(file=>uploadOne(id,file,file.name,state,sourceId)));
+}
+function submitBoundDraft(message,binding,transfer=false){
   const input=document.getElementById('input');
-  window.roostaSkillComposers.for(input).bind(binding);
+  window.roostaSkillComposers.for(input).bind(binding,transfer);
   input.value=message; input.dispatchEvent(new Event('input'));
   return document.getElementById('send-message').onclick();
 }
+// Commands only auto-start after their own explicit preview/confirmation. Ordinary links stay drafts.
 window.roostaCommandChat=({message='',invocation=null,skill=null,contextPath='',send:shouldSend=true})=>{
   if(openItem(NEW_CHAT)===false) return false;
   const id=activeId;

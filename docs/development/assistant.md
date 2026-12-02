@@ -227,6 +227,7 @@ ordinary turns retain normal discovery. Dispatch, connection identity, progress,
 approvals are unchanged. Skill invocations can use an existing conversation; the explicit route applies
 to this turn only and preserves its history, account and selected context. Project refresh still requires
 a fresh general chat. An account binding alone leaves it fresh if the first transcript write failed.
+A rail skill selection reserves the destination chat and binding token before either tab transfers the task. An edited project task following a recorded post-dispatch failure opens a fresh draft and copies its context and chat-owned uploads. Sending that draft requires a second Send.
 The browser sends its durable binding token as `draft_token`. The user transcript entry stores the
 receipt atomically with the message. A document invocation records the submitted link alongside the receipt so a replay still finds its outcome after the link changes or disappears. Replaying the same successful submission returns 204.
 A pre-dispatch failure supplies a retry token when its outcome can be saved. A post-dispatch

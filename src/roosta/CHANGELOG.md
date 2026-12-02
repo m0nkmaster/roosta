@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.10 - 2026-12-02
+
+- Two tabs sending the same rail skill share a conversation. A stale Remove button shows the current selection.
+- Rejected skill sends can retry while the board is offline. Recorded errors survive reload, and edited project retries open a fresh draft with its context and files.
+
 ## 0.26.9 - 2026-12-02
 
 - Retrying a skill through a changed document link recovers the original result. Edited failed tasks keep their files and can start a fresh invocation.
