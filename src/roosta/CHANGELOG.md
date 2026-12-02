@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.13 - 2026-12-02
+
+- After browser storage fills up, Send keeps both conflicting rail drafts for review before opening a chat.
+- A task restored after the new-chat rail opens waits for its saved skill to be recovered or explicitly removed.
+
 ## 0.26.12 - 2026-12-02
 
 - Assistant preserves a newer draft saved in another tab and shows the unsaved local edit. A restored task waits for its saved skill to be recovered or explicitly removed.

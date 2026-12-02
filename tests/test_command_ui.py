@@ -727,29 +727,30 @@ writePreference('assistant-context:'+id,['notes.md']);
     assert.deepEqual(readPreference(key+id,null),value);
     writePreference(key+id,null);picker.refresh();
   }
-  const task='Use the rail skill', transfers=[];
+  const task='Use the rail skill', transfers=[], railMessages=[], destinations=[];
   let overlap, nextId=0;
   function railPage(allowTransfer){
-    const field=element(), events={};
+    const field=element(), events={}, buttons=[], notices=[];
+    const showClosedNotice=(message,options)=>notices.push({message,...options});
     field.addEventListener=(name,callback)=>events[name]=callback;
     let destination;
     const chatField=element();
     const window={}, document={getElementById:key=>key==='input'?chatField:key==='send-message'?{onclick(){
       transfers.push([chatField.value,window.roostaSkillComposers.for(chatField).selected(),destination]);
       return Promise.resolve(false);
-    }}:field,createElement:element};
+    }}:field,createElement(tag){const node=element();if(tag==='button')buttons.push(node);return node;}};
 ''' + composer + '''
     const mintChatId=()=>'chat:'+(++nextId).toString(16).padStart(12,'0');
     const isGeneralChatId=id=>/^chat:[0-9a-f]{12}$/.test(id);
     const trackUsage=()=>{},openItem=id=>{
       if(!allowTransfer)return false;
-      destination=id;window.roostaSkillComposers.attach(chatField,id);
+      destinations.push(id);destination=id;window.roostaSkillComposers.attach(chatField,id);
       if(overlap){const run=overlap;overlap=null;run();}
     };
 ''' + transfer + '''
-    const send=()=>assert.fail('Explicit rail skill became ordinary chat');
+    const send=(id,message)=>railMessages.push(message);
 ''' + rail_box + '''
-    return {field,events,railPicker,sendNewChat};
+    return {field,events,railPicker,sendNewChat,buttons,notices};
   }
   const firstPage=railPage(true);
   firstPage.railPicker.bind(choice);firstPage.field.value=task;firstPage.events.input({});
@@ -758,9 +759,13 @@ writePreference('assistant-context:'+id,['notes.md']);
   assert.equal(secondPage.railPicker.selected().path,choice.path);
   secondPage.sendNewChat();assert.equal(transfers.length,0);
   const stale=railPage(true);
+  blocked=true;stale.field.value='Local edit';stale.events.input({});blocked=false;
   firstPage.field.value='Revised rail task';firstPage.events.input({});
   stale.sendNewChat();
-  assert.equal(transfers.length,0);assert.equal(stale.field.value,'Revised rail task');
+  assert.deepEqual(destinations,[]);assert.deepEqual(transfers,[]);assert.deepEqual(railMessages,[]);
+  assert.equal(stale.field.value,'Revised rail task');
+  assert.equal(JSON.parse(values['assistant-draft:new-chat-box']),stale.field.value);
+  assert.equal(stale.notices.find(n=>n.persistent).message,'Local edit');
   secondPage.field.value='Obsolete edit';secondPage.events.input({});
   assert.equal(secondPage.field.value,'Revised rail task');
   const thirdPage=railPage(true);
@@ -776,6 +781,30 @@ writePreference('assistant-context:'+id,['notes.md']);
   assert.equal(values['assistant-draft:new-chat-box'],undefined);
   assert.equal(values['assistant-skill:new-chat-box'],undefined);
   stale.sendNewChat();assert.equal(transfers.length,2);assert.equal(stale.field.value,'');
+  assert.deepEqual(railMessages,[]);
+  const railKey='assistant-skill:new-chat-box', taskKey='assistant-draft:new-chat-box';
+  for(const action of ['recover','remove']){
+    values[taskKey]=JSON.stringify(task);values[railKey]='{';
+    Object.defineProperty(global,'localStorage',{configurable:true,get(){throw Error('Storage disabled');}});
+    const late=railPage(true);
+    Object.defineProperty(global,'localStorage',{value:storage,configurable:true});
+    late.field.value='x';late.events.input({});
+    assert.equal(late.field.value,task);
+    const opened=destinations.length;
+    late.sendNewChat();late.sendNewChat();
+    assert.equal(destinations.length,opened);
+    const remove=late.buttons.at(-1);assert.equal(remove.textContent,'Remove skill');
+    if(action==='recover'){
+      values[railKey]=JSON.stringify(reserved);
+      late.sendNewChat();assert.equal(destinations.length,opened);
+      late.sendNewChat();assert.deepEqual(transfers.at(-1),[task,reserved,reserved.destination]);
+      assert.deepEqual(railMessages,[]);
+    }else{
+      remove.onclick();assert.equal(values[railKey],undefined);
+      late.sendNewChat();assert.deepEqual(railMessages,[task]);assert.equal(destinations.at(-1),NEW_CHAT);
+    }
+    assert.equal(destinations.length,opened+1);
+  }
   const buttons=[];
   document.createElement=tag=>{const node=element();if(tag==='button')buttons.push(node);return node;};
   picker.bind(choice);

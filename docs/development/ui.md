@@ -117,11 +117,11 @@ exact path distinguish independent copies. Arrows navigate; Enter/Tab bind a cho
 and remove only the query prefix, preserving task text, uploads and context. A visible removable binding
 persists with the conversation draft across tabs and Workspace visits. Assistant owns the inline picker and confirmed handoff receiver so both work even if the global Commands script fails to load. Removing the binding or an accepted send clears it. Only normal Send (or the normal Enter send shortcut after selection)
 invokes it once for that turn. A rejected invocation keeps its task, skill and pending uploads for retry.
-The rail checks its saved task text and skill before transfer. A stale tab restores the current draft and waits for Send. The destination keeps a recorded failure with the draft when board history is unavailable. Retry there
+Before opening the destination, rail Send reconciles pending bound writes and checks the saved task and skill. A conflict shows the peer draft in the rail, keeps the local edit in a persistent notice and waits for another Send. The destination keeps a recorded failure with the draft when board history is unavailable. Retry there
 with the same attachments and document context. A lost POST response releases the local busy state
 so Send can retry the identical payload even if the last board poll still shows an active turn.
 Deferred writes remember the stored value they started from. If a peer changes it, the tab keeps the saved draft and displays its own unsaved edits until dismissed. Pending deletions run before writes so clearing a draft can free quota for another.
-A restored task whose skill binding cannot be read stays in the composer. Send retries the read. Remove skill explicitly clears the binding and keeps the text.
+A restored task whose skill binding cannot be read stays in the composer, including when the rail first recovers its saved text after startup. Send retries the read. Remove skill explicitly clears the binding and keeps the text.
 Project refresh also keeps its project bound to
 the editable destination draft until accepted or removed.
 Acceptance clears the submitted values and preserves edits and uploads added while waiting. Escape keeps the draft literal until cleared; paths/embedded slashes do

@@ -440,6 +440,7 @@ function flushPreferences(){
       pendingPreferences.delete(key);
     }
   }
+  return conflicts;
 }
 function writePreference(key,value){
   let pending=pendingPreferences.get(key);
@@ -630,7 +631,10 @@ function draftKeys(){
     }, true);
     const controller = {bind, refresh: (strict=false) => {
       const previous = bindings.get(draft), wasUnreadable = unreadable;
-      try { restore(); } catch (error) { if (strict || unreadable) throw error; }
+      try { restore(); } catch (error) {
+        if (strict && draft === 'new-chat-box' && !unreadable) { unreadable = true; showBound(); }
+        if (strict || unreadable) throw error;
+      }
       if (previous === bindings.get(draft) && wasUnreadable === unreadable) return false;
       showBound(); return true;
     }, selected: () => bindings.get(draft), clear: choice => {
@@ -2104,11 +2108,13 @@ let railText=readPreference(railDraftKey,'');
 if(railText) askBox.value=railText;
 const railPicker=window.roostaSkillComposers.attach(askBox,'new-chat-box');
 function refreshRailDraft(){
-  const changed=railPicker.refresh(Boolean(railPicker.selected()));
-  const saved=readPreference(railDraftKey,'',Boolean(railPicker.selected()));
-  if(!changed && saved===railText) return false;
-  askBox.value=railText=saved;
-  return true;
+  const saved=readPreference(railDraftKey,'',Boolean(railText || railPicker.selected()));
+  const textChanged=saved!==railText;
+  if(textChanged) askBox.value=railText=saved;
+  if(railPicker.refresh(Boolean(saved || railPicker.selected()))){
+    askBox.value=railText; return true;
+  }
+  return textChanged;
 }
 askBox.addEventListener('input',()=>{
   try{
@@ -2120,7 +2126,8 @@ function sendNewChat(){
   if(newChatPending) return;
   const message=askBox.value.trim(); if(!message) return;
   try{
-    if(refreshRailDraft() || (railPicker.selected() && askBox.value!==railText)){
+    const conflict=railPicker.selected() && flushPreferences().has('new-chat-box');
+    if(refreshRailDraft() || conflict || (railPicker.selected() && askBox.value!==railText)){
       askBox.value=railText; return;
     }
   }catch{ storageNotice(); return; }
