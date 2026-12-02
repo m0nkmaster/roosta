@@ -1087,6 +1087,34 @@ def test_telegram_actor_error_delivers_only_card_outcomes(reason):
         "Open /assistant?item=chat:123456789abc on your Roosta server."])
 
 
+@pytest.mark.parametrize("actor_error", ["first", "last", None])
+def test_telegram_draft_conflict_with_actor_error(server, tmp_path, monkeypatch, fake_chat_connection, actor_error):
+    from roosta.board_state import BoardState
+    router, history = server
+    router.board = BoardState(tmp_path)
+    error = '<<<ERROR>>>{"reason":"private diagnostic"}'
+    controls = ['<<<PAUSE>>>{"draft":"incomplete"}']
+    if actor_error == "first":
+        controls.insert(0, error)
+    elif actor_error == "last":
+        controls.append(error)
+    text = "\n".join(["Partial response.", '<<<REMIND>>>{"title":"Saved"}', *controls])
+
+    async def stream(run, prompt):
+        yield json.dumps({"type": "assistant", "timestamp_ms": 1, "message": {"content": [{"type":"text", "text":text}]}})
+    monkeypatch.setattr(chat.ai_backend, "stream", stream)
+    state = tg.State(42, 1, item="chat:123456789abc", pending={"text":"hello", "message_id":101})
+    reply = asyncio.run(tg.reply(router, state, "hello", history))
+    receipt = "Added to your board: Saved"
+    if actor_error:
+        assert reply == (receipt + "\n\nRoosta could not finish the reply. Check the chat and your AI connection. "
+                         "Open /assistant?item=chat:123456789abc on your Roosta server.")
+    else:
+        assert reply == "Partial response.\n\n" + receipt + "\n\nNo approval card was created. The draft is incomplete."
+    assert not router.pending_approvals()
+    assert [r["title"] for r in router.board.reminders()] == ["Saved"]
+
+
 @pytest.mark.parametrize("already_saved", [False, True])
 def test_error_hides_partial_text_and_diagnostics(tmp_path, already_saved):
     async def run():

@@ -226,11 +226,13 @@ def extract_markers(text: str) -> tuple[str, list[dict]]:
         if kind not in {"remind", "pause"} and not _CONTROL_END.fullmatch(text, end):
             if len(lines) == 1:
                 continue  # An example with a postscript cannot act on the current item.
-            kind, payload = "invalid", {"reason": "Non-final chat control. No item action was applied."}
+            kind = "error" if kind == "error" else "invalid"
+            payload = {"reason": "Non-final chat control. No item action was applied."}
         if not isinstance(payload, dict):
             payload = {}
             if kind not in {"pause", "remind"}:
-                kind, payload = "invalid", {"reason": "Invalid chat control."}
+                kind = "error" if kind == "error" else "invalid"
+                payload = {"reason": "Invalid chat control."}
         markers.append({**payload, "control": kind})
         boundary = min(boundary, start)
     return text[:boundary], markers
@@ -1278,7 +1280,8 @@ class ChatRouter:
                 yield turn_error(exc)
                 return
             connection_run.on_dispatch = on_dispatch
-            assembled, visible_text = "", ""
+            assembled = round_text = visible_text = completed_text = ""
+            discarded_control = False
             visible, hold = VisibleReplyFilter(), ToolRoundHold()
             try:
                 if self.shutdown_requested:
@@ -1295,6 +1298,14 @@ class ChatRouter:
                     if (label := progress_label(ev)) is not None:
                         if ev["kind"] == "tool":
                             hold.feed(ev)
+                            # A held short message never reached the display filter.
+                            if tag := _MARKER.search(round_text):
+                                discarded_control = True
+                                visible_text += visible.finish()
+                                control_length = len(round_text[tag.start():].rstrip())
+                                visible_text = visible_text.rstrip()[:-control_length].rstrip()
+                            completed_text += visible_text
+                            visible_text = round_text = ""
                             assembled = ""  # Only the final answer can request card or item actions.
                         yield {"kind": "progress", "label": label, "run_id": run_id}
                         continue
@@ -1303,7 +1314,9 @@ class ChatRouter:
                     if ev["kind"] == "separator" and assembled.endswith(("\n", " ")):
                         continue
                     assembled += ev["text"]
-                    text = visible.feed(hold.feed(ev))
+                    chunk = hold.feed(ev)
+                    round_text += chunk
+                    text = visible.feed(chunk)
                     if text:
                         visible_text += text
                         yield {"kind": "text", "text": text, "run_id": run_id}
@@ -1325,7 +1338,7 @@ class ChatRouter:
                 # Display filters can drop leading narration and trailing blank separators.
                 control_length = len(assembled[len(prefix):].strip())
                 prose = visible_text.rstrip()[:-control_length]
-            prose = prose.strip()
+            prose = (completed_text + prose).strip()
             if self._topics:
                 self._topics.finish(item_id, markers[-1].get("thread_summary") if markers else None)
             controls = [m for m in markers if m["control"] != "remind"]
@@ -1343,8 +1356,21 @@ class ChatRouter:
                 term = {"kind": "error", "payload": {"reason": " ".join(errors)}}
             else:
                 notes.extend(errors)
-            actor_error = len(controls) == 1 and controls[0]["control"] == "error"
-            if card_turn and term["kind"] == "error" and not actor_error:
+            if self._persistent_history and not card_turn:
+                self._persistent_history.append(item_id, "assistant", prose)
+            try:
+                if term["kind"] == "defer":
+                    self.board.snooze(item_id, term["payload"]["until"])
+                elif (term["kind"] == "done" and term["payload"].get("acted")
+                      and not item.get("persistent")):
+                    # Resolve only when the actor actually DID something (acted:true), not
+                    # on a plain answer. Persistent surfaces such as chats remain
+                    # available after acting.
+                    self.board.mark_handled(item_id, term["payload"].get("result", "Done"), item)
+            except (OSError, ValueError):
+                reason = "Could not snooze this item." if term["kind"] == "defer" else "Could not finish closing this item."
+                term = {"kind": "error", "payload": {"reason": reason}}
+            if card_turn and term["kind"] == "error" and not any(m["control"] == "error" for m in controls):
                 term["card_error"] = True
             term["run_id"] = run_id
             if term["kind"] == "pause":
@@ -1354,25 +1380,15 @@ class ChatRouter:
                     "item_id": item_id,
                     "persistent": bool(item.get("persistent")),
                 }
-            transcript = [prose, *notes]
-            if card_turn and term["kind"] == "error":
-                transcript.append(term["payload"]["reason"])
-            if self._persistent_history:
+            if self._persistent_history and card_turn:
+                transcript = [prose, *notes]
+                if term["kind"] == "error":
+                    transcript.append(term["payload"]["reason"])
                 try:
                     self._persistent_history.append(item_id, "assistant", "\n\n".join(transcript).strip())
                 except (OSError, ValueError):
-                    if not card_turn:
-                        raise
                     term["history_saved"] = False
                     notes.append("Could not save the conversation history.")
-            if term["kind"] == "defer":
-                self.board.snooze(item_id, term["payload"]["until"])
-            elif (term["kind"] == "done" and term["payload"].get("acted")
-                  and not item.get("persistent")):
-                # Resolve only when the actor actually DID something (acted:true), not
-                # on a plain answer. Persistent surfaces such as chats remain
-                # available after acting.
-                self.board.mark_handled(item_id, term["payload"].get("result", "Done"), item)
             if receipt_recorded:
                 failure = {"error": term["payload"]["reason"]} if term["kind"] == "error" else None
                 try:
@@ -1387,7 +1403,7 @@ class ChatRouter:
             if notes or (card_turn and term["kind"] == "error"):
                 # Keep display receipts out of the action retained for approval.
                 term["payload"] = {**term.get("payload", {}), "card_notes": notes}
-            if "<<<" in visible_text:
+            if discarded_control or "<<<" in completed_text or "<<<" in visible_text:
                 term["prose"] = prose
             yield term
 

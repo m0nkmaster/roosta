@@ -660,6 +660,49 @@ def test_invocation_history_failure_keeps_known_outcomes(monkeypatch, tmp_path, 
     assert [card["title"] for card in router.board.reminders()] == ["Saved"]
 
 
+@pytest.mark.parametrize(("action", "failed_file", "fail_history"), [
+    ("close", "handled.json", False),
+    ("snooze", "snoozed.json", False),
+    ("close", "snoozed.json", False),
+    ("close", "snoozed.json", True),
+])
+def test_item_write_failure_keeps_receipt(monkeypatch, tmp_path, fake_chat_connection, action, failed_file, fail_history):
+    until = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    partial_close = action == "close" and failed_file == "snoozed.json"
+    if partial_close:
+        BoardState(tmp_path).snooze("item-1", until)
+    write = cmod.paths.write_json
+
+    def fail_write(path, data):
+        if path.name == failed_file or (fail_history and path.name == "history.json"
+                and (len(data["item-1"]) > 1 or not data["item-1"][0].get("invocation_pending"))):
+            raise OSError("disk full")
+        write(path, data)
+
+    monkeypatch.setattr(cmod.paths, "write_json", fail_write)
+    marker = '<<<DONE>>>{"acted":true}' if action == "close" else '<<<DEFER>>>' + json.dumps({"until": until})
+    router, events = card_turn(monkeypatch, tmp_path, '<<<REMIND>>>{"title":"Saved"}\n' + marker,
+        item={"id": "item-1", "invocation_receipt": "token:digest"})
+    term = events[-1]
+    assert term["kind"] == "error" and term["card_error"]
+    reason = term["payload"]["reason"]
+    assert reason == ("Could not finish closing this item." if action == "close" else "Could not snooze this item.")
+    receipt = "Added to your board: Saved"
+    assert [r["title"] for r in BoardState(tmp_path).reminders()] == ["Saved"]
+    assert ("item-1" in router.board.handled()) == partial_close
+    assert ("item-1" in router.board.snoozed()) == partial_close
+    rows = router.conversation_history("item-1", include_receipts=True)
+    if fail_history:
+        assert term["history_saved"] is False
+        assert term["payload"]["card_notes"] == [receipt, "Could not save the conversation history.",
+                                               "Could not save the invocation outcome."]
+        assert rows[0]["invocation_pending"]
+    else:
+        assert term["payload"]["card_notes"] == [receipt]
+        assert rows[-1]["text"] == receipt + "\n\n" + reason
+        assert rows[0]["invocation_failure"] == term["invocation_failure"] == {"error": reason}
+
+
 def test_receipt_with_standalone_literal_is_display_text(tmp_path):
     history = cmod.ConversationHistoryStore(tmp_path / "history.json")
     text = 'Added to your board: Document these controls\n<<<STATE>>>{}'
@@ -668,9 +711,14 @@ def test_receipt_with_standalone_literal_is_display_text(tmp_path):
     assert history.read("chat")[0]["text"] == text
 
 
+@pytest.mark.parametrize("earlier", ["plain", "long draft", "short draft", "held draft"])
 @pytest.mark.parametrize("with_control", [True, False])
-def test_claude_tool_round_paragraphs_reach_stream_and_store(monkeypatch, tmp_path, fake_chat_connection, with_control):
+def test_claude_tool_round_paragraphs_reach_stream_and_store(
+        monkeypatch, tmp_path, fake_chat_connection, with_control, earlier):
     first = "A paragraph of visible commentary. " * 6 + "First paragraph ends."
+    if earlier == "short draft":
+        first = "Checking."
+    draft = '\n<<<PAUSE>>>{"kind":"message","draft":"Discarded","target":"Secret"}' if earlier != "plain" else ""
     second = "Second paragraph begins."
     control = '\n<<<STATE>>>{}' if with_control else ""
 
@@ -679,6 +727,8 @@ def test_claude_tool_round_paragraphs_reach_stream_and_store(monkeypatch, tmp_pa
         for event in [
             {"type": "message_start"},
             {"type": "content_block_delta", "delta": {"type": "text_delta", "text": first}},
+            *([{"type": "message_start"}] if earlier == "held draft" else []),
+            {"type": "content_block_delta", "delta": {"type": "text_delta", "text": draft}},
             {"type": "content_block_start", "content_block": {"type": "tool_use", "name": "Read"}},
             {"type": "message_start"},
             {"type": "content_block_delta", "delta": {"type": "text_delta", "text": second + control}},
@@ -688,8 +738,13 @@ def test_claude_tool_round_paragraphs_reach_stream_and_store(monkeypatch, tmp_pa
     monkeypatch.setattr(cmod.ai_backend, "stream", stream)
     router, events = card_turn(monkeypatch, tmp_path, "")
     expected = first + "\n\n" + second
-    assert "".join(e["text"] for e in events if e["kind"] == "text") == expected + control
-    if with_control:
+    if earlier == "short draft":
+        expected = second
+    streamed = "".join(e["text"] for e in events if e["kind"] == "text")
+    if earlier == "plain":
+        assert streamed == expected + control
+    assert events[-1]["kind"] == "reply_end" and not router.pending_approvals()
+    if with_control or "Discarded" in streamed:
         assert events[-1]["prose"] == expected
     assert router.conversation_history("item-1")[-1]["text"] == expected
 
