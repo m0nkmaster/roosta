@@ -1841,6 +1841,28 @@ def test_interrupted_worker_transcript_uses_allocated_provider_session(tmp_path,
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("runner_parent, ambiguous", [(1, False), (20, True), (99, True)])
+def test_linux_worker_cleanup_with_live_shell(tmp_path, monkeypatch, runner_parent, ambiguous):
+    from roosta import worker_processes as processes
+
+    runner = processes.Process(os.getpid(), 250, runner_parent, 10, 0)
+    shell = processes.Process(20, 200, 1, 20, 0)
+    job = processes.Process(30, 300, shell.pid, 30, 0)
+    table = [runner, shell]
+    monkeypatch.setattr(processes, "sys", types.SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(processes, "_snapshot", lambda *_: table)
+    monkeypatch.setattr(processes, "_signal", lambda *args: pytest.fail("Signalled unrelated job"))
+    monkeypatch.setattr(processes, "Path", lambda path: tmp_path / Path(path).name)
+    owner = processes.WorkerProcesses()
+    owner.before_spawn()
+    table[:] = [shell, job]
+    # An ancestor could be a subreaper. An incomplete ancestry snapshot cannot exclude it.
+    assert owner._sweep() is ambiguous
+    # Once reparented to init, this unmarked process really is ambiguous.
+    table[-1] = job._replace(parent=1)
+    assert owner._sweep()
+
+
 def test_linux_snapshot_skips_denied_outsider_but_checks_owned_pid(monkeypatch):
     from roosta import worker_processes as processes
 

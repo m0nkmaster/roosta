@@ -1980,10 +1980,64 @@ signal.pause()
     asyncio.run(scenario())
 
 
+def test_shutdown_of_approved_sender_reaps_term_ignoring_helper(accounts, tmp_path, monkeypatch):
+    import signal
+    from roosta import worker_processes
+
+    key = accounts[0]("anthropic", auth="system")["id"]
+    router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    router._paused["draft"] = {"item_id": "item", "connection": key, "action": {
+        "kind": "message", "target": "outbox", "draft": "Hello"}}
+    marker = tmp_path / "helper"
+    # Both processes retain stdout. Only the leader exits on TERM.
+    script = """
+import os, pathlib, signal, sys, time
+if os.fork() == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))
+time.sleep(20)
+"""
+    run = ai_backend.ConnectionRun({"id": key}, ai_backend.CLAUDE,
+        [sys.executable, "-c", script, str(marker)], {}, str(tmp_path))
+    monkeypatch.setattr(ai_backend, "prepare", lambda *args, **kwargs: run)
+    inspect = worker_processes._darwin_process if sys.platform == "darwin" else worker_processes._linux_process
+
+    async def scenario():
+        approval = asyncio.create_task(router.approve("draft", True, None))
+        helper = None
+        try:
+            async with asyncio.timeout(5):
+                while not marker.exists() or not marker.read_text():
+                    await asyncio.sleep(.01)
+                helper = inspect(int(marker.read_text()))
+                assert helper
+                proc, = ai_backend.LIVE_PROCESSES
+                os.killpg(proc.pid, signal.SIGTERM)
+                while proc.returncode is None:
+                    await asyncio.sleep(.01)
+                assert proc.returncode == -signal.SIGTERM
+                sender, = router.begin_shutdown()
+                sender.cancel()
+                assert await approval == {"ok": False, "delivery": "unknown"}
+                assert inspect(helper.pid) is None
+        finally:
+            if helper:
+                current = inspect(helper.pid)
+                if current and current.birth == helper.birth:
+                    worker_processes._signal(current, signal.SIGKILL)
+            if not approval.done():
+                for sender in router.begin_shutdown():
+                    sender.cancel()
+                await asyncio.gather(approval, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("during_grace", [False, True])
 def test_shutdown_of_approved_sender_bounds_exited_leaders_pipes(accounts, tmp_path, monkeypatch, during_grace):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
+    from roosta import worker_processes as processes
 
     key = accounts[0]("anthropic", auth="system")["id"]
     router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path))
@@ -2016,7 +2070,7 @@ def test_shutdown_of_approved_sender_bounds_exited_leaders_pipes(accounts, tmp_p
             stdin = SimpleNamespace(write=Mock(), drain=AsyncMock(), close=Mock())
             stdout = SimpleNamespace(readline=readline)
             stderr = asyncio.StreamReader()
-            _transport = SimpleNamespace(close=Mock())
+            _transport = SimpleNamespace(close=Mock(side_effect=pipe.set))
 
             async def communicate(self):
                 await pipe.wait()
@@ -2025,10 +2079,24 @@ def test_shutdown_of_approved_sender_bounds_exited_leaders_pipes(accounts, tmp_p
         proc.wait = wait
         signals = []
         monkeypatch.setattr(os, "killpg", lambda pid, sig: signals.append((sig, proc.returncode)))
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
+        runner = processes.Process(os.getpid(), 100, 1, 10, 1)
+        leader = processes.Process(proc.pid, 200, runner.birth, proc.pid, 1)
+        recycled = leader._replace(birth=201, version=2)
+        table = {runner.pid: runner}
+
+        async def spawn(*args, **kwargs):
+            table[proc.pid] = leader if during_grace else recycled
+            return proc
+
+        monkeypatch.setattr(processes, "sys", SimpleNamespace(platform="darwin"))
+        monkeypatch.setattr(processes, "_snapshot", lambda *_: list(table.values()))
+        monkeypatch.setattr(processes, "_darwin_process", table.get)
+        monkeypatch.setattr(processes, "_signal", lambda p, sig: signals.append((sig, proc.returncode)))
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
         approval = asyncio.create_task(router.approve("draft", True, None))
         try:
             await asyncio.wait_for(ready.wait(), 2)
+            table[proc.pid] = recycled
             proc.returncode = 0
             sender, = app.begin_shutdown()
             exit_leader.set()

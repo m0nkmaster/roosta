@@ -1221,10 +1221,17 @@ class ChatRouter:
         except (ValueError, OSError) as exc:
             self._paused[run_id] = paused
             return {"ok": False, "sent": False, "reason": str(exc)}
+        owner = worker_processes.WorkerProcesses()
+        owner.activate()
         try:
             output = "".join([line async for line in ai_backend.stream(run, prompt)])
+        except asyncio.CancelledError:
+            await owner.stop()
+            raise
         except (ValueError, OSError) as exc:
             return {"ok": False, "sent": False, "reason": str(exc)}
+        finally:
+            owner.close()
         outcome = sender_outcome(run.text(output))
         sent = outcome.get("status") == "success"
         summary = str(outcome.get("summary", ""))

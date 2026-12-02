@@ -119,6 +119,7 @@ class WorkerProcesses:
     def __init__(self):
         self.owned = set()
         self.before = None
+        self.linux_ancestors = None
         self.unidentified = []
         self.other_markers = frozenset()
         self.other_roots = frozenset()
@@ -141,7 +142,22 @@ class WorkerProcesses:
 
     def before_spawn(self):
         if self.before is None:
-            before = {(p.pid, p.birth) for p in _snapshot()}
+            processes = _snapshot()
+            before = {(p.pid, p.birth) for p in processes}
+            if sys.platform == "linux":
+                # Only an ancestor subreaper or init can adopt a worker orphan.
+                by_pid = {p.pid: p for p in processes}
+                ancestors = set()
+                p = by_pid.get(os.getpid())
+                while p and (p.pid, p.birth) not in ancestors:
+                    ancestors.add((p.pid, p.birth))
+                    if p.parent == 1 or p.pid == 1:
+                        self.linux_ancestors = ancestors
+                        break
+                    parent = by_pid.get(p.parent)
+                    if parent and parent.birth > p.birth:
+                        break
+                    p = parent
             # Root-owned launchd is outside the user PID list, but can fork new services.
             if sys.platform == "darwin" and (launchd := _darwin_process(1)):
                 before.add((launchd.pid, launchd.birth))
@@ -209,6 +225,10 @@ class WorkerProcesses:
                     if not darwin and chain:
                         # Linux reparents orphans to a subreaper (or PID 1). A new session
                         # can therefore appear to descend from an unrelated old process.
+                        if (p.pid != 1 and self.linux_ancestors is not None
+                                and (p.pid, p.birth) in self.before
+                                and (p.pid, p.birth) not in self.linux_ancestors):
+                            return False
                         if p.pid != os.getpid() or _runner_adopts_orphans():
                             return None
                     return False
