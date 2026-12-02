@@ -572,9 +572,12 @@ def test_parallel_runs_keep_credentials_and_session_directories(accounts, tmp_pa
 
 @pytest.mark.parametrize("prompt_size", [4, 2 * 1024 * 1024], ids=["reading-stdout", "writing-stdin"])
 def test_timeout_reaps_child_and_clears_active_account(accounts, tmp_path, prompt_size):
+    from unittest.mock import Mock
+
     create, _ = accounts
     c = create()
     run = ai_backend.prepare(c['id'],str(tmp_path))
+    run.on_dispatch = Mock()
     run.backend = 'claude'
     run.args = [sys.executable,'-c','import time; time.sleep(30)']
     async def consume():
@@ -582,6 +585,8 @@ def test_timeout_reaps_child_and_clears_active_account(accounts, tmp_path, promp
             return [line async for line in ai_backend.stream(run, "x" * prompt_size, idle=.1, maximum=2)]
     with pytest.raises(ai_backend.DispatchedTurnTimeout, match='stopped responding'):
         asyncio.run(consume())
+    run.on_dispatch.assert_called_once_with()
+    assert run.prompt_dispatched
     assert not ai_backend.ACTIVE_CONNECTIONS[c['id']]
 
 
@@ -1777,7 +1782,11 @@ def test_detecting_claude_during_explicit_default_choice(accounts, monkeypatch):
     asyncio.run(exercise())
 
 
-def test_cancel_while_subprocess_transport_is_starting(monkeypatch):
+@pytest.mark.parametrize("owned", [False, True])
+def test_cancel_while_subprocess_transport_is_starting(monkeypatch, owned):
+    from unittest.mock import Mock
+    from roosta import worker_processes
+
     created, deliver = asyncio.Event(), asyncio.Event()
     spawn = asyncio.create_subprocess_exec
     children = []
@@ -1788,7 +1797,12 @@ def test_cancel_while_subprocess_transport_is_starting(monkeypatch):
         return children[0]
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', slow_spawn)
     async def exercise():
-        task = asyncio.create_task(ai_backend.spawn_group(sys.executable, '-c', 'import time; time.sleep(30)'))
+        run = ai_backend.ConnectionRun({}, ai_backend.CURSOR, [], {})
+        run.on_dispatch = Mock()
+        owner = worker_processes.WorkerProcesses()
+        if owned:
+            owner.activate()
+        task = asyncio.create_task(ai_backend.spawn_group(sys.executable, '-c', 'import time; time.sleep(30)', cursor_run=run))
         try:
             await asyncio.wait_for(created.wait(), 3)
             task.cancel()
@@ -1797,6 +1811,10 @@ def test_cancel_while_subprocess_transport_is_starting(monkeypatch):
             deliver.set()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, 3)
+            run.on_dispatch.assert_called_once_with()
+            if owned:
+                assert children[0]._roosta_owner is owner
+            assert run.prompt_dispatched
             assert children[0].returncode is not None
             with pytest.raises(ProcessLookupError):
                 os.kill(children[0].pid, 0)
@@ -1805,6 +1823,8 @@ def test_cancel_while_subprocess_transport_is_starting(monkeypatch):
             for child in children:
                 if child.returncode is None:
                     await ai_backend.kill_group(child)
+            if owned:
+                owner.close()
     asyncio.run(exercise())
 
 

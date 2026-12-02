@@ -102,6 +102,53 @@ See [Assistant contracts](assistant.md) and [Office rendering](office.md) for pa
   changes without a runner restart or Electron rebuild. Electron's logs and recovery windows retain
   their separate styles.
 
+## Commands (browser and desktop)
+
+`nav-count.js` loads `commands.js` for every shared header, including custom pages. The visible
+**Commands /** button and `/` outside editable content open the native modal dialog with immediate
+options and progressive filtering (including `/` then `c`). Search filters command names, descriptions
+and readable targets; arrows select, Enter advances, and native dialog Tab containment keeps keyboard
+focus inside. Escape/Cancel restores focus and preserves drafts. Confirmation views focus the task field
+or action button. Editable content, pasted paths, URLs, code and IME composition retain their slashes.
+
+A typed initial `/` in either Assistant composer instead opens an inline skill list from the same
+canonical catalogue. The slash/query stays in the textarea with focus; name, description, source and
+exact path distinguish independent copies. Arrows navigate; Enter/Tab bind a choice without sending
+and remove only the query prefix, preserving task text, uploads and context. A visible removable binding
+persists with the conversation draft across tabs and Workspace visits. Assistant owns the inline picker and confirmed handoff receiver so both work even if the global Commands script fails to load. Removing the binding or an accepted send clears it. Only normal Send (or the normal Enter send shortcut after selection)
+invokes it once for that turn. A rejected invocation keeps its task, skill and pending uploads for retry.
+Before opening the destination, rail Send reconciles pending bound writes and checks the saved task and skill. A conflict shows the peer draft in the rail, keeps the local edit in a persistent notice and waits for another Send. The destination keeps a recorded failure with the draft when board history is unavailable. Retry there
+with the same attachments and document context. A lost POST response releases the local busy state
+so Send can retry the identical payload even if the last board poll still shows an active turn.
+Deferred writes remember the stored value they started from. If a peer changes it, the tab keeps the saved draft and displays its own unsaved edits until dismissed. Pending deletions run before writes so clearing a draft can free quota for another.
+A restored task whose skill binding cannot be read stays in the composer, including when the rail first recovers its saved text after startup. Send retries the read. Remove skill explicitly clears the binding and keeps the text.
+Project refresh also keeps its project bound to
+the editable destination draft until accepted or removed.
+Acceptance clears the submitted values and preserves edits and uploads added while waiting. Escape keeps the draft literal until cleared; paths/embedded slashes do
+not activate suggestions. Request generations discard stale catalogue replies, including after dismissal
+or a composer is replaced. Bindings never fall back to another source or create a schedule.
+
+Core commands are `/chat`, `/run`, `/refresh board`, `/refresh project`, `/open`, `/help`, plus
+`/skill` for explicit one-off invocation. Other proposed commands are follow-ups. `/chat` always
+mints a distinct conversation, with optional document/project context and an unsent topic draft.
+`/open` offers built-in pages without AI, even if catalogue loading fails. When workspace destinations arrive, the search text and selected page are preserved.
+`/run` and board refresh use the existing Run now endpoints and show queued/running/result/error
+state. Repeated confirmation is disabled; the shared runner coalesces queued/running triggers.
+
+`GET /api/commands/targets` is a local/same-origin, no-store catalogue of workers, validated visible
+Markdown, projects and source-labelled skills. `commands.py` re-resolves IDs before invocation;
+request-supplied paths cannot select arbitrary skill files. Project refresh names `project-refresh`
+as its owner, previews its README/linked-source scope and derived `projects/<slug>/refresh.md`
+output, and preserves authored notes and the README. It is not a page reload or a worker fan-out.
+Skill and project confirmation show task/context before starting a fresh actor chat, with existing
+account identity, safe permissions and Send/Cancel external-write approvals. No task/schedule is
+created. See [Assistant invocation contract](assistant.md#explicit-one-off-skill-invocations).
+
+Static regression fixtures in `tests/test_command_ui.py` use the actual shared header, commands,
+Assistant and local styles with mocked APIs at 1440 and 480 pixels; no live harness or connected
+service is exercised. Run Python tests from a worktree with `PYTHONPATH="$PWD/src"` when reusing
+another checkout's editable virtualenv, or Python will import that other checkout instead.
+
 ## Custom pages
 
 - **Custom pages** - static HTML/JS in the workspace's `.roosta/pages/<name>/`, served at
@@ -214,6 +261,9 @@ readable through a collapsed, dated **Previous conversation** disclosure. Automa
 24-turn rotation displays a small context refresh indicator in the conversation header.
 
 ## Release notices
+
+Dashboard version changes must keep `CHANGELOG.md` and `src/roosta/CHANGELOG.md` byte-identical,
+and align `src/roosta/__init__.py` with both desktop package manifests; release tests check all five.
 
 The shared header checks the cached release status on page load and once a minute.
 A newer release gets a dismissible notice once per release per tab session, with release

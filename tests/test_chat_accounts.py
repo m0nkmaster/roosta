@@ -161,3 +161,50 @@ def test_auth_failure_on_existing_pin_never_dispatches_to_default(tmp_path, chat
     prepare.assert_called_once_with(pin["id"], str(tmp_path), session_id=OLD_SESSION, model="pinned")
     new.assert_not_called()
     assert not prompts and path.read_bytes() == before
+
+
+def test_tokenless_invocation_http_acceptance_waits_for_dispatch(tmp_path, monkeypatch, chat_accounts):
+    from httpx import ASGITransport, AsyncClient
+    from test_chat_context import router_at
+
+    data, new, prepare, _ = chat_accounts
+    router = router_at(tmp_path)
+    monkeypatch.setattr(app, "chat_router", router)
+    monkeypatch.setattr(app, "setup_item", lambda board: None)
+    monkeypatch.setattr(app.commands, "invocation", lambda *args: {
+        "invoked_skill": {"name": "research", "path": "research/SKILL.md"}, "voice": "Research"})
+    item = "chat:123456789abc"
+    body = {"item_id": item, "message": "Read the notes", "invocation": {"skill_id": "research"}}
+
+    async def scenario():
+        async with AsyncClient(transport=ASGITransport(app=app.app), base_url="http://localhost") as client:
+            data["connections"][0]["connected"] = False
+            rejected = await client.post("/api/board/chat", json=body)
+            assert rejected.status_code == 503 and rejected.json()["error"]
+            assert not router.conversation_history(item)
+            new.assert_not_called()
+
+            data["connections"][0]["connected"] = True
+            new.side_effect = ValueError("Session unavailable")
+            rejected = await client.post("/api/board/chat", json=body)
+            assert rejected.status_code == 503 and rejected.json() == {"error": "Session unavailable"}
+            assert [entry["text"] for entry in router.conversation_history(item)] == ["Read the notes"]
+
+            new.side_effect = None
+
+            async def fail_before_dispatch(run, prompt):
+                run.backend = "pi"
+                run.prompt_dispatched = False
+                yield "handshake"
+                raise OSError("Handshake failed")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(ai_backend, "stream", fail_before_dispatch)
+                rejected = await client.post("/api/board/chat", json=body)
+                assert rejected.status_code == 503 and rejected.json() == {"error": "Handshake failed"}
+            prepare.return_value.backend = "cursor"
+            accepted = await client.post("/api/board/chat", json=body)
+            assert accepted.status_code == 200 and "All set." in accepted.text
+            assert all("invocation_receipt" not in entry for entry in router.conversation_history(item))
+
+    asyncio.run(scenario())

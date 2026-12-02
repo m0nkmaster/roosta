@@ -211,6 +211,45 @@ With a future timezone-aware `due`, `/api/notify` instead persists a **file-back
 Endpoints acting on visible cards must resolve them through `collect_board_items`, which includes
 assistant task, sensor, pushed-notification and reminder sources.
 
+## Explicit one-off skill invocations
+
+Commands confirm the selected source/file and a task/context before dispatching a new `chat:<12 hex>`
+conversation. The Assistant adapter preserves the previous chat draft; a cross-page handoff uses a
+per-tab, once-consumed random `sessionStorage` key, never an auto-send `ask` link. Confirmation reserves the destination chat ID and submission token for skill and project invocations, so duplicated tabs submit the same turn. If the reserved draft has edited text, a changed binding, uploads or document context, a delayed tab displays that draft and waits for Send. `/chat` alone only
+prefills a draft. The new-chat rail keeps its own selected skill and task across navigation until removal or transfer to a conversation. Assistant consumes the handoff on the first successful board load. The Chats rail
+can reopen a local unsent chat by its original item id, including after a cross-page handoff when only uploads, document context or a skill binding remain. Draft content marks a fresh chat for local discovery. Its first recorded turn retires that marker while preserving document context for restore. For an explicit invocation the route starts the HTTP 200 stream with the cancellable run ID as soon as the runtime receives the prompt, including when the request omits a draft token. Earlier errors return an unsuccessful status so the composer retains its binding and uploads. The desktop uses this same page/adapter; it has no second dispatcher.
+
+`POST /api/board/chat` optionally accepts `invocation: {skill_id}` or `{project: <README path>}`.
+Only this explicit path requires local/same-origin checks and a non-empty task (up to 16000
+characters). `commands.invocation` looks up the chosen skill again through the canonical catalogue,
+appends exact-file instructions to the conversation voice. The project README and selected documents share one context budget. Refresh validates the derived destination before dispatch. ChatRouter lists that explicit skill
+route in the invocation prompt so a lower-precedence custom choice is not rediscovered by name;
+ordinary turns retain normal discovery. Dispatch, connection identity, progress, history and
+approvals are unchanged. Skill invocations can use an existing conversation; the explicit route applies
+to this turn only and preserves its history, account and selected context. Project refresh still requires
+a fresh general chat. An account binding alone leaves it fresh if the first transcript write failed.
+A rail skill selection reserves the destination chat and binding token before either tab transfers the task. An edited project task following a recorded post-dispatch failure opens a fresh draft and copies its context and chat-owned uploads. Sending that draft requires a second Send.
+The browser sends its durable binding token as `draft_token`. The user transcript entry stores the
+receipt atomically with the message. A document invocation records the submitted link alongside the receipt so a replay still finds its outcome after the link changes or disappears. Removing a worker clears its visible 1:1 transcript and retains the receipt and outcome under the stable worker-chat ID. A local retry checks that receipt and its payload digest before looking up the current worker. Replaying the same successful submission returns 204.
+A pre-dispatch failure supplies a retry token when its outcome can be saved. A post-dispatch
+stream failure or actor error marker carries its recorded error in the terminal event so the browser
+can retain it while the board is offline. Replay returns that error without a retry token. A failed response with a saved receipt echoes the draft token in the `Roosta-Invocation-Receipt` header so the composer can keep the error with its bound draft until the transcript shows it. Open tabs reconcile the recorded error by draft token even when the transcript length stays the same. If the final outcome could
+not be saved, replay reports that uncertainty and leaves the draft in place.
+A changed submission using a recorded token returns 409. Editing a known failed task uses its pre-dispatch retry token when available or a fresh binding token when the text changes.
+Any explicit invocation during an active turn returns 409 instead of queuing,
+including concurrent double activation after catalogue IO. The inline composer binds an exact catalogue
+ID without sending, displays a removable source/file label, and dispatches only through normal Send.
+Ordinary chat messages, including leading slashes after dismissal, are never parsed as commands.
+Source/skill changes or unavailable targets return actionable errors without scheduling anything.
+The selected skill is subordinate to installed actor/output protocols and safe permissions; even
+skills designed as unrestricted workers cannot bypass PAUSE/sender approval in this actor turn.
+
+The `project-refresh` skill owns source refresh: read the selected README and explicitly linked
+sources, then write only a derived overview/status/evidence file at `projects/<slug>/refresh.md`.
+The README and authored notes stay unchanged. An existing authored file at the derived destination
+must be preserved and a new destination requested; unavailable sources are reported as limitations.
+This does not trigger other workers or implicitly create a schedule.
+
 ## Recently closed + revive
 
 `mark_handled` stores a compact `item` snapshot (title, why,
@@ -282,7 +321,7 @@ Held cards live in memory (`ChatRouter._paused`), so a runner restart drops them
 and `ticket` visual categories. Service-specific permalink and content repair stay URL/CLI matched.
 A chat with a missing account recovers on its next turn. Pending approvals and approved sends stay tied to the drafting account. See [AI harnesses](harnesses.md).
 
-**More → Cancel reply** interrupts the displayed actor run. The server checks its item and run IDs, waits for cleanup, saves visible partial text and records the interruption. Queued messages continue in order. Approval cards and approved sends have separate lifetimes.
+**More → Cancel reply** interrupts the displayed actor run. The server checks its item and run IDs, waits for cleanup, saves visible partial text and records the interruption. Cancelled skill and project turns record the interruption against their draft receipt, including receipts retained after worker removal. Cancellation before prompt dispatch issues a retry token. A project retry can use that token while the receipt and its interruption are still the latest turn. Queued messages continue in order. Approval cards and approved sends have separate lifetimes.
 
 ## Starting a new conversation segment
 

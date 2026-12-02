@@ -61,7 +61,7 @@ test('dismissing a release notice survives navigation in the session', async () 
   let latest = '1.2.0';
   const context = {
     document: {
-      readyState: 'complete', createElement: element,
+      readyState: 'complete', createElement: element, head: element(),
       querySelector: selector => selector === 'header.workspace-header' ? header : null,
       querySelectorAll: () => [],
     },

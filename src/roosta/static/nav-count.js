@@ -159,6 +159,10 @@
 
   function ready() {
     renderHeader(cachedPages());
+    // All shipped/custom pages and the desktop shell use the same command implementation.
+    const commands = document.createElement('script');
+    commands.src = '/static/commands.js';
+    document.head.appendChild(commands);
     setAssistantReturn();
     setNavCount(cachedCount()); // the last known count at once; the fetch corrects it
     showVersion();

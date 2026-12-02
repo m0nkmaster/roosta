@@ -368,7 +368,9 @@ class TaskRunner:
         ev = self._triggers.get(task_id)
         if ev is None:
             return False
-        ev.set()
+        state = self._states.get(task_id)
+        if state is None or state.status != "running":
+            ev.set()  # already queued requests coalesce; running work is not run twice
         return True
 
     async def cancel_run(self, task_id: str, run_id: str) -> str | None:

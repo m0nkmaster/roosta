@@ -2,13 +2,16 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
-## 0.26.2 - 2026-12-02
+## 0.27.1 - 2026-12-02
 
 - If an approved action cannot start, its original draft and approval buttons return. If the sender stops without confirming the outcome, check the destination before retrying.
-
-## 0.26.1 - 2026-12-02
-
 - Cancelling a later dashboard engineer pass keeps its earlier delivery card and original review context visible.
+
+## 0.27.0 - 2026-12-02
+
+- Open Commands from the header or press / outside editable text to start a chat, run a worker, refresh the board or a project, and open pages and documents.
+- Type / at the start of a chat message to choose an installed, workspace or user skill by source. Send runs it for one turn with the task, files and document context. External actions still require approval.
+- Chats restores unsent drafts across navigation and preserves competing edits across tabs. Retrying an identical skill or project submission recovers its recorded result, including failures, without running it twice. You can cancel while waiting for the first reply and resend the same draft if cancellation stopped it before dispatch.
 
 ## 0.26.0 - 2026-12-02
 

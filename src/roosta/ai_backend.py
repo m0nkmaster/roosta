@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
 import signal
@@ -74,7 +75,18 @@ class ConnectionRun:
     model: str = ""
     probe: bool = False
     cursor_config: tempfile.TemporaryDirectory | None = field(default=None, repr=False)
-    prompt_sent: bool = field(default=False, init=False)
+    on_dispatch: Callable[[], None] | None = None
+    _prompt_dispatched: bool = False
+
+    @property
+    def prompt_dispatched(self) -> bool:
+        return self._prompt_dispatched
+
+    @prompt_dispatched.setter
+    def prompt_dispatched(self, dispatched: bool) -> None:
+        self._prompt_dispatched = dispatched
+        if dispatched and self.on_dispatch:
+            self.on_dispatch()
 
     def text(self, output: str) -> str:
         return {CLAUDE: claude_code.claude_result_text, CURSOR: cursor_agent.cursor_result_text}.get(
@@ -379,7 +391,7 @@ async def kill_group(proc) -> None:
     await _drain_pipes(proc)
 
 
-async def spawn_group(*args, probe=False, **kwargs):
+async def spawn_group(*args, probe=False, cursor_run=None, **kwargs):
     # Keep ownership if cancellation arrives between fork and transport creation.
     owner = worker_processes.current.get()
     if owner:
@@ -389,6 +401,9 @@ async def spawn_group(*args, probe=False, **kwargs):
 
     async def spawn():
         proc = await asyncio.create_subprocess_exec(*args, start_new_session=True, **kwargs)
+        if cursor_run:
+            # Cursor receives the prompt in argv, even if cancellation wins the shielded wait.
+            cursor_run.prompt_dispatched = True
         if probe:
             proc._roosta_probe = True
         if owner:
@@ -509,9 +524,9 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                 run.args = [*run.args, "--resume", run.session_id]
             args = [*run.args, prompt]  # Cursor takes the prompt as its last argument
         proc = await spawn_group(*args, probe=run.probe, cwd=run.workspace, env=run.env,
+            cursor_run=run if run.backend == CURSOR else None,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             limit=16 * 1024 * 1024)
-        run.prompt_sent = run.backend == CURSOR
         LIVE_PROCESSES.add(proc)
         async def drain():
             while chunk := await proc.stderr.read(65536):
@@ -523,12 +538,12 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
         deadline, last_output = time.monotonic() + maximum, time.monotonic()
 
         def remaining():
-            return min(deadline, last_output + (idle if run.prompt_sent else 30)) - time.monotonic()
+            return min(deadline, last_output + (idle if run.prompt_dispatched else 30)) - time.monotonic()
 
         if not waiting_for_policy:
             if run.backend != CURSOR:
                 proc.stdin.write(prompt.encode())
-                run.prompt_sent = True
+                run.prompt_dispatched = True
                 await asyncio.wait_for(proc.stdin.drain(), remaining())
             proc.stdin.close()
         while True:
@@ -537,7 +552,7 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
             try:
                 raw = await asyncio.wait_for(proc.stdout.readline(), remaining())
             except asyncio.TimeoutError:
-                if run.prompt_sent and time.monotonic() - last_output < idle / 2 and time.monotonic() < deadline:
+                if run.prompt_dispatched and time.monotonic() - last_output < idle / 2 and time.monotonic() < deadline:
                     continue
                 raise
             if not raw:
@@ -552,7 +567,7 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                         proc.stdin.write(b'{"id":"roosta-state","type":"get_state"}\n')
                         await asyncio.wait_for(proc.stdin.drain(), remaining())
                     if event.get("type") == "response" and event.get("id") == "roosta-state" and (
-                            not waiting_for_policy and not run.prompt_sent and event.get("success") is True
+                            not waiting_for_policy and not run.prompt_dispatched and event.get("success") is True
                     ):
                         model = (event.get("data") or {}).get("model") or {}
                         if (model.get("provider"), model.get("id")) != (run.connection["provider"], run.model):
@@ -560,17 +575,17 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                         if "--thinking" in run.args and (event.get("data") or {}).get("thinkingLevel") != run.args[run.args.index("--thinking") + 1]:
                             raise ValueError("Pi selected a different effort; choose a supported effort in Settings")
                         proc.stdin.write((json.dumps({"id": "roosta-prompt", "type": "prompt", "message": prompt}) + "\n").encode())
-                        run.prompt_sent = True
+                        run.prompt_dispatched = True
                         await asyncio.wait_for(proc.stdin.drain(), remaining())
                     if event.get("type") == "response" and event.get("success") is False:
                         raise ValueError(repair_message(run.redact(str(event.get("error", "Pi command failed")))))
-                    if event.get("type") == "agent_settled" and run.prompt_sent:
+                    if event.get("type") == "agent_settled" and run.prompt_dispatched:
                         proc.stdin.close()
             yield line
         async with asyncio.timeout(remaining()):
             await proc.wait()
             await stderr_task
-        if not run.prompt_sent:
+        if not run.prompt_dispatched:
             raise ValueError("Pi permission policy did not load; no prompt was sent")
         stdout = "".join(chunks)
         failure = pi_agent.failure(stdout) if run.backend == "pi" else ""
@@ -591,7 +606,7 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
         if proc is None:  # Runtime preparation or session creation failed before dispatch.
             raise
         timed_out = True
-        if not run.prompt_sent:
+        if not run.prompt_dispatched:
             raise ValueError("Pi did not confirm its permission policy; repair the runtime in Settings") from None
         if time.monotonic() >= deadline:
             raise DispatchedTurnTimeout(f"AI turn exceeded {maximum:g}s") from None
