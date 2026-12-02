@@ -1719,6 +1719,53 @@ def test_interrupted_output_keeps_board_precedence(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("commit,identity", [("abc1234", "abc1234"), ("", "202401010000")])
+def test_engineer_delivery_survives_cancel_and_reload(tmp_path, commit, identity):
+    from roosta.board import roosta_engineer_item
+
+    task = task_config.TaskConfig(id="roosta-engineer", skill="roosta-engineer", interval=3600)
+
+    async def execute(_task):
+        await asyncio.Future()
+
+    runner = make_runner(tmp_path, [task], execute)
+    delivered = "2024-01-01T00:00:00+00:00"
+    summary = "Shipped attention history"
+    runner._cache_dir.mkdir()
+    (runner._cache_dir / f"{task.id}.json").write_text(json.dumps({
+        "status": "success", "last_run": delivered, "output_at": delivered,
+        "last_output": {"status": "success", "summary": summary,
+                        "details": {"built": [{"what": "attention history", "commit": commit}]}},
+    }))
+
+    async def scenario():
+        runner.start()
+        try:
+            card = roosta_engineer_item(runner.get_states())
+            assert card["id"] == f"dashboard-improvement-{identity}"
+            assert card["situation"] == summary
+            for _ in range(2):
+                runner.trigger(task.id)
+                await wait_until(lambda: runner.get_state(task.id)["run_id"])
+                assert await runner.cancel_run(task.id, runner.get_state(task.id)["run_id"]) is None
+                state = runner.get_state(task.id)
+                assert state["status"] == "interrupted"
+                assert state["last_output"]["summary"] == "Run interrupted. Completed actions still apply."
+                assert state["output_at"] == delivered < state["last_run"]
+                assert roosta_engineer_item([state]) == card
+        finally:
+            await runner.stop()
+
+        reloaded = make_runner(tmp_path, [task], execute)
+        reloaded.start()
+        try:
+            assert roosta_engineer_item(reloaded.get_states()) == card
+        finally:
+            await reloaded.stop()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("fallback_writable", [True, False])
 def test_cancel_reports_interrupted_cache_write_failure(tmp_path, monkeypatch, fallback_writable):
     from httpx import ASGITransport, AsyncClient
