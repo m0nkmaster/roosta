@@ -229,7 +229,7 @@ here.
 
 - **kind:** `skill`; `chat`, `action` and `send` are reserved for board spawns, which are not
   logged. **source:** `scheduled` or `manual` (Run now).
-- **Storage:** last 200 entries in memory; each start+finish also appends to `cache/activity.jsonl`
+- **Storage:** all running entries and the latest 200 completed entries by start time in memory; each start+finish also appends to `cache/activity.jsonl`
   (gitignored, trimmed at server start - see retention below).
 - **The feed survives a restart.** `ActivityLog.hydrate()` rebuilds history from the tail of
   `activity.jsonl`, collapsing each id to its last write. An entry still marked `running` belonged

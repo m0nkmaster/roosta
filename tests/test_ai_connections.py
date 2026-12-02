@@ -1943,3 +1943,38 @@ def test_board_recognises_saved_account_and_pending_browser_signin(accounts, mon
     auth.parent.mkdir(parents=True)
     auth.write_text(json.dumps({'openai': {'refresh': 'fixture-only'}}))
     assert board.setup_item()['id'] == board.SETUP_ITEM_ID
+
+
+def test_owned_timeout_reaps_helper_spawned_by_term_handler(accounts, tmp_path):
+    from roosta import worker_processes
+
+    run = ai_backend.prepare(accounts[0]()["id"], str(tmp_path))
+    marker = tmp_path / "helper"
+    leader = """
+import os, pathlib, signal, subprocess, sys
+def stop(*args):
+    helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+    pathlib.Path(sys.argv[1]).write_text(str(helper.pid))
+    os._exit(0)
+signal.signal(signal.SIGTERM, stop)
+print("ready", flush=True)
+signal.pause()
+"""
+    run.backend = ai_backend.CLAUDE
+    run.args = [sys.executable, "-c", leader, str(marker)]
+
+    async def scenario():
+        owner = worker_processes.WorkerProcesses()
+        owner.activate()
+        try:
+            stream = ai_backend.stream(run, "test", idle=.5)
+            assert await anext(stream) == "ready\n"
+            with pytest.raises(ValueError, match="stopped responding"):
+                await anext(stream)
+            inspect = (worker_processes._darwin_process if sys.platform == "darwin"
+                       else worker_processes._linux_process)
+            assert inspect(int(marker.read_text())) is None
+        finally:
+            owner.close()
+
+    asyncio.run(scenario())

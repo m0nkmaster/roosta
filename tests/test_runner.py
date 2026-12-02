@@ -1948,3 +1948,70 @@ def test_sensor_error_survives_cancelled_retry_and_reload(tmp_path):
             await runner.stop()
 
     asyncio.run(scenario())
+
+
+def test_worker_cleanup_excludes_exited_overlapping_chat_root(monkeypatch):
+    from roosta import worker_processes as processes
+
+    runner = processes.Process(os.getpid(), 100, 1, 10, 1)
+    leader = processes.Process(20, 200, runner.birth, 20, 1)
+    helper = processes.Process(30, 300, leader.birth, 30, 1)
+    unknown = processes.Process(40, 400, 201, 40, 1)
+    table = {runner.pid: runner}
+    monkeypatch.setattr(processes, "sys", types.SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(processes, "_snapshot", lambda *_: list(table.values()))
+    monkeypatch.setattr(processes, "_darwin_process", table.get)
+    monkeypatch.setattr(processes, "_signal", lambda p, sig: pytest.fail(f"Signalled unrelated {p}"))
+
+    writer, chat = processes.WorkerProcesses(), processes.WorkerProcesses()
+    writer.activate()
+    try:
+        writer.before_spawn()
+        chat.activate()
+        try:
+            table[leader.pid] = leader
+            chat.spawned(types.SimpleNamespace(pid=leader.pid, returncode=None))
+            table[helper.pid] = helper
+            del table[leader.pid]
+        finally:
+            chat.close()
+        table[unknown.pid] = unknown
+        assert writer._sweep()
+        del table[unknown.pid]
+        assert not writer._sweep()
+    finally:
+        writer.close()
+
+    later = processes.WorkerProcesses()
+    later.activate()
+    try:
+        assert not later.other_roots
+    finally:
+        later.close()
+
+
+def test_cancel_acknowledged_after_activity_window_fills(tmp_path, monkeypatch, isolated_activity_log):
+    async def execute(task):
+        await asyncio.Future()
+
+    runner = make_runner(tmp_path, [task_config.TaskConfig(id="w", skill="w", interval=3600)], execute)
+    feed = runner._activity_log = ActivityLog()
+    monkeypatch.setattr(appmod, "runner", runner)
+
+    async def scenario():
+        runner.start()
+        try:
+            await wait_until(lambda: runner.get_state("w")["run_id"])
+            run_id = runner.get_state("w")["run_id"]
+            for _ in range(feed.MAX + 1):
+                assert feed.finish(feed.start("chat", "reply", "you"))
+            assert [entry["id"] for entry in feed.running()] == [run_id]
+            assert len(feed.recent(1000)) == feed.MAX + 1
+            assert await appmod.api_cancel_worker_run("w", run_id) == {"cancelled": True}
+            terminal = json.loads(isolated_activity_log.read_text().splitlines()[-1])
+            assert (terminal["id"], terminal["status"]) == (run_id, "interrupted")
+            assert len(feed.recent(1000)) == feed.MAX and feed.get(run_id) is None
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())

@@ -1000,7 +1000,7 @@ class ChatRouter:
 
         async def produce() -> bool | None:
             owner = worker_processes.WorkerProcesses()
-            worker_processes.current.set(owner)  # Scoped to this producer task, including session creation.
+            owner.activate()  # Includes provider session creation.
             partial = []
             try:
                 if self.shutdown_requested:
@@ -1028,6 +1028,8 @@ class ChatRouter:
                 return True
             except Exception:
                 publish({"kind": "error", "payload": {"reason": "The Assistant could not finish this reply."}})
+            finally:
+                owner.close()
 
         def finished(task: asyncio.Task) -> None:
             self._stopping_turns.discard(run_id)

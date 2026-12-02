@@ -111,13 +111,28 @@ def _signal(p, sig):
             pass
 
 
+# Registration and verified root publication run on the event loop.
+_active_roots = {}
+
+
 class WorkerProcesses:
     def __init__(self):
         self.owned = set()
         self.before = None
         self.unidentified = []
+        self.other_roots = frozenset()
         self.started = False
         self.marker = uuid4().hex
+
+    def activate(self):
+        self.other_roots = frozenset().union(*_active_roots.values())
+        _active_roots[self] = set()
+        self._token = current.set(self)
+
+    def close(self):
+        del _active_roots[self]
+        self.other_roots = frozenset()
+        current.reset(self._token)
 
     def before_spawn(self):
         if self.before is None:
@@ -144,7 +159,13 @@ class WorkerProcesses:
         if proc.returncode is None:
             if not p or p.session != pid or p.parent != parent:
                 raise OSError("Could not verify the spawned process identity")
-            self.owned.add((p.pid, p.birth))
+            identity = (p.pid, p.birth)
+            self.owned.add(identity)
+            if self in _active_roots:
+                _active_roots[self].add(identity)
+                for peer in _active_roots:
+                    if peer is not self:
+                        peer.other_roots |= {identity}
 
     def _owned_sessions(self, processes):
         # The table is read one PID at a time. Recheck anchors after collecting all members.
@@ -166,7 +187,8 @@ class WorkerProcesses:
         darwin = sys.platform == "darwin"
         parents = {(p.birth if darwin else p.pid): p for p in processes}
         owned_births = {birth for _, birth in self.owned}
-        before_births = {birth for _, birth in self.before} if darwin else set()
+        other_roots = self.other_roots
+        outside_births = {birth for _, birth in self.before | other_roots} if darwin else set()
         # A session number alone can be reused. Anchor it to a living, identified member.
         own_sessions = self._owned_sessions(processes)
         outside_sessions = {p.session for p in processes if (p.pid, p.birth) in self.before}
@@ -176,7 +198,7 @@ class WorkerProcesses:
             while p and p not in chain:
                 if (p.pid, p.birth) in self.owned or p.session in own_sessions or (darwin and p.parent in owned_births):
                     return True
-                if darwin and p.parent in before_births:
+                if (p.pid, p.birth) in other_roots or (darwin and p.parent in outside_births):
                     return False
                 if p.session in outside_sessions:
                     if not darwin and chain:

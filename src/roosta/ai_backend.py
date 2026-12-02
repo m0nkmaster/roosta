@@ -402,7 +402,13 @@ async def kill(proc) -> None:
         await proc.wait()
 
 
-async def terminate(proc) -> None:
+async def _stop_stderr(task):
+    if task is not None and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def terminate(proc, *, stderr_task=None) -> None:
     if proc is None or proc.returncode is not None:
         return
 
@@ -416,6 +422,11 @@ async def terminate(proc) -> None:
         signal_session(signal.SIGTERM)
         await asyncio.wait_for(proc.wait(), 3)
     except (ProcessLookupError, asyncio.TimeoutError):
+        if getattr(proc, "_roosta_owner", None):
+            # communicate() takes over the pipes after the grace period.
+            await _stop_stderr(stderr_task)
+            await kill_group(proc)
+            return
         try:
             signal_session(signal.SIGKILL)
         except ProcessLookupError:
@@ -554,15 +565,11 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
 
         async def cleanup():
             if force_kill and proc is not None:
-                if stderr_task is not None:
-                    stderr_task.cancel()
-                    await asyncio.gather(stderr_task, return_exceptions=True)
+                await _stop_stderr(stderr_task)
                 await kill_group(proc)
             else:
-                await terminate(proc)
-                if stderr_task is not None and not stderr_task.done():
-                    stderr_task.cancel()
-                    await asyncio.gather(stderr_task, return_exceptions=True)
+                await terminate(proc, stderr_task=stderr_task)
+                await _stop_stderr(stderr_task)
         cleanup_task = asyncio.create_task(cleanup())
         try:
             await asyncio.shield(cleanup_task)

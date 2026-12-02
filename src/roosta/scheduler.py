@@ -323,7 +323,7 @@ class TaskRunner:
     async def _run_task(self, task: TaskConfig) -> tuple[str, dict, str, str]:
         executor = self._task_executor or run_task
         owner = worker_processes.WorkerProcesses()
-        token = worker_processes.current.set(owner)
+        owner.activate()
         try:
             return await executor(task)
         finally:
@@ -331,7 +331,7 @@ class TaskRunner:
                 if asyncio.current_task().cancelling():
                     await owner.stop()
             finally:
-                worker_processes.current.reset(token)
+                owner.close()
 
     def _activity(self):
         return self._activity_log
