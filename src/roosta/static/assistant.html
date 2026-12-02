@@ -1677,7 +1677,7 @@ function approvalVerbs(kind,verb){
   return kind==='message' ? ['Send','Sending…','Sent ✓','Send failed']
                            : ['Approve','Working…','Done ✓','Failed'];
 }
-function renderApproval(id,ai,runId,p){
+function renderApproval(id,ai,runId,p,reason){
   const isMessage=p.kind==='message';
   const [verb]=approvalVerbs(p.kind,p.verb);
   const div=document.createElement('div'); div.className='approval'; div.dataset.run=runId||'';
@@ -1693,6 +1693,7 @@ function renderApproval(id,ai,runId,p){
   }
   div.innerHTML=`<div class="approval-summary">${esc(p.summary||'Approve this?')}</div>
     ${body}
+    ${reason ? `<div class="approval-result" role="status">${esc(reason)}</div>` : ''}
     <div class="approval-buttons"><button class="btn btn-danger aps">${verb}</button>
       <button class="btn apc">Cancel</button></div>`;
   (ai.querySelector('.bubble')||ai).appendChild(div);
@@ -1709,6 +1710,11 @@ async function resolve(id,runId,approved,edit,div,kind,verb){
   const bb=div.querySelector('.approval-buttons');
   if(approved && out.delivery==='unknown'){
     if(bb) bb.textContent='Delivery unconfirmed. Check the destination before retrying.';
+    return;
+  }
+  if(approved && out.pending){
+    renderApproval(id,div.parentNode,runId,out.pending,out.reason);
+    div.remove();
     return;
   }
   if(bb) bb.textContent = out.sent?done:(approved?failed:'Cancelled');

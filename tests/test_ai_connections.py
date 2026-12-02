@@ -2005,7 +2005,7 @@ def test_approved_sender_prepare_failure_restores_draft(accounts, tmp_path, monk
 
     monkeypatch.setattr(ai_backend, "prepare", prepare)
     result = asyncio.run(router.approve("draft", True, None))
-    assert result == {"ok": False, "sent": False, "reason": "preparation timed out"}
+    assert result == {"ok": False, "sent": False, "pending": draft["action"], "reason": "preparation timed out"}
     assert router._paused["draft"] == draft
 
 
@@ -2024,9 +2024,58 @@ def test_approved_sender_snapshot_failure_restores_original_draft(accounts, tmp_
     monkeypatch.setattr(worker_processes, "_snapshot", denied)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", lambda *a, **kw: pytest.fail("unexpected spawn"))
     result = asyncio.run(router.approve("draft", True, "Edited"))
-    assert result == {"ok": False, "sent": False, "reason": "snapshot denied"}
+    assert result == {"ok": False, "sent": False, "pending": draft["action"], "reason": "snapshot denied"}
     assert router._paused["draft"] is draft
     assert draft["action"]["draft"] == "Original"
+
+
+@pytest.mark.parametrize("backend,reason", [
+    ("cursor", "could not create a chat"), ("pi", "policy did not load"),
+])
+def test_sender_setup_process_exit_restores_original_draft(accounts, tmp_path, monkeypatch, backend, reason):
+    key = accounts[0]()["id"]
+    router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    draft = {"item_id": "item", "connection": key, "action": {
+        "kind": "message", "target": "outbox", "draft": "Original"}}
+    router._paused["draft"] = draft
+    run = ai_backend.ConnectionRun({"id": key}, backend, ["/usr/bin/false"], {}, workspace=str(tmp_path))
+    monkeypatch.setattr(ai_backend, "prepare", lambda *args, **kwargs: run)
+
+    result = asyncio.run(router.approve("draft", True, "Edited"))
+    assert reason in result["reason"]
+    assert result["sent"] is False and result["pending"]["draft"] == "Original"
+    assert router._paused["draft"] is draft
+
+
+@pytest.mark.parametrize("backend,exit_code", [("claude", 1), ("cursor", 1), ("pi", 1), ("claude", 0)])
+def test_sender_without_verdict_after_receipt_is_terminal(accounts, tmp_path, monkeypatch, backend, exit_code):
+    key = accounts[0]()["id"]
+    router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    router._paused["draft"] = {"item_id": "item", "connection": key, "action": {
+        "kind": "message", "target": "outbox", "draft": "Original"}}
+    receipt = tmp_path / "receipt"
+    script = """
+import json, pathlib, sys
+if sys.argv[3] == "pi":
+    print(json.dumps({"type":"extension_ui_request","method":"notify","message":"roosta-policy-ready"}), flush=True)
+    assert json.loads(sys.stdin.readline())["type"] == "get_state"
+    print(json.dumps({"type":"response","id":"roosta-state","success":True,
+                      "data":{"model":{"provider":"openai","id":"fixture"}}}), flush=True)
+    prompt = json.loads(sys.stdin.readline())["message"]
+else:
+    prompt = sys.argv[4] if sys.argv[3] == "cursor" else sys.stdin.read()
+pathlib.Path(sys.argv[1]).write_text(prompt)
+sys.exit(int(sys.argv[2]))
+"""
+    run = ai_backend.ConnectionRun({"id": key, "provider": "openai"}, backend,
+        [sys.executable, "-c", script, str(receipt), str(exit_code), backend], {}, str(tmp_path),
+        session_id="test", model="fixture")
+    monkeypatch.setattr(ai_backend, "prepare", lambda *args, **kwargs: run)
+
+    result = asyncio.run(router.approve("draft", True, "Edited"))
+    assert '"text": "Edited"' in receipt.read_text()
+    assert result == {"ok": False, "delivery": "unknown"}
+    assert not router.pending_approvals()
 
 
 @pytest.mark.parametrize("shutdown, stderr_only, idle, maximum", [

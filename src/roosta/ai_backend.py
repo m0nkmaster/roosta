@@ -74,6 +74,7 @@ class ConnectionRun:
     model: str = ""
     probe: bool = False
     cursor_config: tempfile.TemporaryDirectory | None = field(default=None, repr=False)
+    prompt_sent: bool = field(default=False, init=False)
 
     def text(self, output: str) -> str:
         return {CLAUDE: claude_code.claude_result_text, CURSOR: cursor_agent.cursor_result_text}.get(
@@ -510,6 +511,7 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
         proc = await spawn_group(*args, probe=run.probe, cwd=run.workspace, env=run.env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             limit=16 * 1024 * 1024)
+        run.prompt_sent = run.backend == CURSOR
         LIVE_PROCESSES.add(proc)
         async def drain():
             while chunk := await proc.stderr.read(65536):
@@ -518,15 +520,15 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                     del errors[0]
         stderr_task = asyncio.create_task(drain())
         waiting_for_policy = run.backend == "pi"
-        prompt_sent = not waiting_for_policy
         deadline, last_output = time.monotonic() + maximum, time.monotonic()
 
         def remaining():
-            return min(deadline, last_output + (idle if prompt_sent else 30)) - time.monotonic()
+            return min(deadline, last_output + (idle if run.prompt_sent else 30)) - time.monotonic()
 
-        if prompt_sent:
+        if not waiting_for_policy:
             if run.backend != CURSOR:
                 proc.stdin.write(prompt.encode())
+                run.prompt_sent = True
                 await asyncio.wait_for(proc.stdin.drain(), remaining())
             proc.stdin.close()
         while True:
@@ -535,7 +537,7 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
             try:
                 raw = await asyncio.wait_for(proc.stdout.readline(), remaining())
             except asyncio.TimeoutError:
-                if prompt_sent and time.monotonic() - last_output < idle / 2 and time.monotonic() < deadline:
+                if run.prompt_sent and time.monotonic() - last_output < idle / 2 and time.monotonic() < deadline:
                     continue
                 raise
             if not raw:
@@ -549,24 +551,26 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                         waiting_for_policy = False
                         proc.stdin.write(b'{"id":"roosta-state","type":"get_state"}\n')
                         await asyncio.wait_for(proc.stdin.drain(), remaining())
-                    if event.get("type") == "response" and event.get("id") == "roosta-state" and not prompt_sent:
+                    if event.get("type") == "response" and event.get("id") == "roosta-state" and (
+                            not waiting_for_policy and not run.prompt_sent and event.get("success") is True
+                    ):
                         model = (event.get("data") or {}).get("model") or {}
                         if (model.get("provider"), model.get("id")) != (run.connection["provider"], run.model):
                             raise ValueError("Pi selected a different model; choose an exact compatible model in Settings")
                         if "--thinking" in run.args and (event.get("data") or {}).get("thinkingLevel") != run.args[run.args.index("--thinking") + 1]:
                             raise ValueError("Pi selected a different effort; choose a supported effort in Settings")
                         proc.stdin.write((json.dumps({"id": "roosta-prompt", "type": "prompt", "message": prompt}) + "\n").encode())
-                        prompt_sent = True
+                        run.prompt_sent = True
                         await asyncio.wait_for(proc.stdin.drain(), remaining())
                     if event.get("type") == "response" and event.get("success") is False:
                         raise ValueError(repair_message(run.redact(str(event.get("error", "Pi command failed")))))
-                    if event.get("type") == "agent_settled" and prompt_sent:
+                    if event.get("type") == "agent_settled" and run.prompt_sent:
                         proc.stdin.close()
             yield line
         async with asyncio.timeout(remaining()):
             await proc.wait()
             await stderr_task
-        if not prompt_sent:
+        if not run.prompt_sent:
             raise ValueError("Pi permission policy did not load; no prompt was sent")
         stdout = "".join(chunks)
         failure = pi_agent.failure(stdout) if run.backend == "pi" else ""
@@ -587,7 +591,7 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
         if proc is None:  # Runtime preparation or session creation failed before dispatch.
             raise
         timed_out = True
-        if not prompt_sent:
+        if not run.prompt_sent:
             raise ValueError("Pi did not confirm its permission policy; repair the runtime in Settings") from None
         if time.monotonic() >= deadline:
             raise DispatchedTurnTimeout(f"AI turn exceeded {maximum:g}s") from None

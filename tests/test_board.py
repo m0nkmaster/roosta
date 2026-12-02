@@ -3955,6 +3955,50 @@ const assert = require('node:assert/strict');
 """], check=True)
 
 
+def test_restored_approval_buttons_use_original_draft_without_reload():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    html = (STATIC / "assistant.html").read_text()
+    functions = html[html.index("function approvalVerbs"):html.index("document.getElementById('rail').addEventListener",
+                                                                     html.index("async function resolve("))]
+    subprocess.run([node, "-e", functions + r"""
+const assert = require('node:assert/strict');
+const esc = s => s;
+const document = {createElement(){
+  const controls = {'.approval-buttons':{}, '.aps':{}, '.apc':{}, '.approval-draft':{}};
+  return {dataset:{}, querySelector:s=>controls[s], remove(){this.removed=true;},
+          set innerHTML(html){
+            assert.match(html, />Send<.*$/m);
+            assert.match(html, />Cancel</);
+            controls['.approval-draft'].value=html.match(/<textarea[^>]*>(.*?)<\/textarea>/)[1];
+          }};
+}};
+(async () => {
+  for(const retry of [true,false]){
+    let card;
+    const bubble = {querySelector:()=>null, appendChild(el){card=el; el.parentNode=this;}};
+    const draft = {kind:'message',draft:'Original'};
+    const requests = [];
+    global.fetch = async (url, opts) => {
+      assert.equal(url, '/api/board/chat/run/approve');
+      requests.push(JSON.parse(opts.body));
+      return {json:async()=>requests.length===1 ? {pending:draft,reason:'Setup failed'} : {sent:false}};
+    };
+    renderApproval('item',bubble,'run',draft);
+    const originalCard=card;
+    card.querySelector('.approval-draft').value='Edited';
+    await card.querySelector('.aps').onclick();
+    assert.ok(originalCard.removed);
+    assert.equal(requests.length,1);
+    assert.equal(card.querySelector('.approval-draft').value,'Original');
+    await card.querySelector(retry ? '.aps' : '.apc').onclick();
+    assert.deepEqual(requests,[{approved:true,edit:'Edited'}, {approved:retry,edit:retry?'Original':null}]);
+  }
+})();
+"""], check=True)
+
+
 def test_chat_admission_during_restart(tmp_path, monkeypatch):
     router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions"), str(tmp_path))
     monkeypatch.setattr(appmod, "chat_router", router)

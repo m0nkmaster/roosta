@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.2 - 2026-12-02
+
+- If an approved action cannot start, its original draft and approval buttons return. If the sender stops without confirming the outcome, check the destination before retrying.
+
 ## 0.26.1 - 2026-12-02
 
 - Cancelling a later dashboard engineer pass keeps its earlier delivery card and original review context visible.
