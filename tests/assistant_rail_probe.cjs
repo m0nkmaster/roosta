@@ -51,6 +51,7 @@ async function test() {
   await evaluate(`
     const inputNode = document.querySelector('#input'), button = document.querySelector('#toggle-rail');
     const rail = document.getElementById(button.getAttribute('aria-controls'));
+    const divider = document.querySelector('#inbox-divider');
     const rect = el => el.getBoundingClientRect();
     const span = el => innerWidth > 650 ? rect(el).width : rect(el).height;
     function typeDraft(text) {
@@ -78,7 +79,8 @@ async function test() {
       expanded:button.getAttribute('aria-expanded'), focused:document.activeElement === button,
       label:button.textContent, fits:rect(button).left >= 0 && rect(button).right <= innerWidth &&
         rect(button).top >= 0 && rect(button).bottom <= innerHeight,
-      rail:rail.getClientRects().length > 0, divider:document.querySelector('#inbox-divider').getClientRects().length > 0,
+      rail:rail.getClientRects().length > 0, divider:divider.getClientRects().length > 0,
+      railWidth:Math.round(rect(rail).width), reportedWidth:Number(divider.getAttribute('aria-valuenow')),
       pane:span(pane), original, available:span(document.querySelector('.main')),
       selection:rail.querySelector('.active')?.dataset.id, item:new URLSearchParams(location.search).get('item'),
       draft:inputNode.value, mounted:inputNode.isConnected && reply.isConnected, text:reply.textContent,
@@ -89,6 +91,9 @@ async function test() {
     assert(state.focused && state.fits && state.mounted);
     assert.equal(state.rail, expanded);
     assert.equal(state.divider, expanded && Number(width) > 650);
+    if (expanded && state.divider) {
+      assert.equal(state.reportedWidth, state.railWidth, 'visible separator must report its actual size');
+    }
     assert.equal(state.selection, 'chat:0123456789ab');
     assert.equal(state.item, state.selection);
     assert.deepEqual(state.sent, [state.selection]);
@@ -99,6 +104,10 @@ async function test() {
     if (next) {
       const {data} = await call('Page.captureScreenshot');
       writeFileSync(join(directory, expanded ? 'expanded.png' : 'collapsed.png'), Buffer.from(data, 'base64'));
+      if (!expanded && Number(width) > 650) {
+        await call('Emulation.setDeviceMetricsOverride', {width:Number(width), height:840, deviceScaleFactor:1, mobile:false});
+        await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      }
       await key(...next);
       await evaluate(`chunk(${JSON.stringify(chunk)})`);
     }

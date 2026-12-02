@@ -2287,15 +2287,17 @@ setInterval(()=>{ if(activeChats.size) load(); },2000);
 (()=>{
   const main=document.querySelector('.main'),inbox=document.querySelector('.attention-queue'),docpane=document.getElementById('docpane');
   const toggle=document.getElementById('toggle-rail');
+  const conversation=360;
+  const inboxColumn=roostaColumns.attach(document.getElementById('inbox-divider'),{id:'assistant.inbox',label:'Resize inbox',target:inbox,container:main,
+    variable:'--inbox-width',min:220,max:width=>Math.min(640,width-conversation-(docpane.hidden?0:docpane.getBoundingClientRect().width))});
+  const documentColumn=roostaColumns.attach(document.getElementById('docpane-divider'),{id:'assistant.document',label:'Resize document',target:docpane,container:main,
+    variable:'--docpane-width',grow:'left',min:280,max:width=>width-conversation-inbox.getBoundingClientRect().width});
   toggle.onclick=()=>{
     inbox.hidden=!inbox.hidden;
     toggle.setAttribute('aria-expanded',String(!inbox.hidden));
     toggle.textContent=inbox.hidden?'Show inbox and chats':'Hide inbox and chats';
+    inboxColumn.describe();
+    documentColumn.describe();
   };
-  const conversation=360;
-  roostaColumns.attach(document.getElementById('inbox-divider'),{id:'assistant.inbox',label:'Resize inbox',target:inbox,container:main,
-    variable:'--inbox-width',min:220,max:width=>Math.min(640,width-conversation-(docpane.hidden?0:docpane.getBoundingClientRect().width))});
-  roostaColumns.attach(document.getElementById('docpane-divider'),{id:'assistant.document',label:'Resize document',target:docpane,container:main,
-    variable:'--docpane-width',grow:'left',min:280,max:width=>width-conversation-inbox.getBoundingClientRect().width});
 })();
 </script></body></html>

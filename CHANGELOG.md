@@ -4,7 +4,7 @@ Record each release newest first. Bump minor for features and visible behaviour,
 
 ## 0.28.0 - 2026-12-02
 
-- Hide the Assistant’s inbox and chats to give the current conversation more room. Showing the list again keeps your place, draft and streaming reply.
+- Hide the Assistant’s inbox and chats to give the current conversation more room. Showing the list again keeps your place, draft and streaming reply. Screen readers get the current panel widths and resize limits when you toggle the list.
 
 ## 0.27.2 - 2026-12-02
 

@@ -109,6 +109,7 @@
 
     const entry = {
       id,
+      describe,
       // Re-fit the remembered width to the space available without forgetting it.
       refit: () => show(chosen),
       reload: () => { chosen = saved(id); show(chosen); },
