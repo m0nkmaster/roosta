@@ -416,7 +416,7 @@ def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch
         yield {"kind": "text", "text": "<b>draft</b>"}
         yield {"kind": "text", "text": '<<<PAUSE>>>{"summary":"internal action"}'}
         router._paused[run_id] = {"item_id": item_id, "action": {"summary": "approve in app"}}
-        yield {"kind": "pause", "payload": {"instruction": "internal action"}}
+        yield {"kind": "pause", "prose": "<b>draft</b>", "payload": {"instruction": "internal action"}}
     monkeypatch.setattr(router, "run_turn", turn)
     sent = []
     async def run():
@@ -1067,9 +1067,24 @@ def test_telegram_reply_includes_card_outcome(kind, notes, reason):
     events = asyncio.Queue()
     router.start_turn.return_value.events = events
     events.put_nowait({"kind": "text", "text": "Draft ready.\n```json\n<<<REMIND>>>{}"})
-    events.put_nowait({"kind": kind, "payload": {"reason": reason, "card_notes": notes}})
+    events.put_nowait({"kind": kind, "card_error": bool(reason), "payload": {"reason": reason, "card_notes": notes}})
     state = tg.State(42, 1, item="chat:123456789abc", pending={"text":"hello", "message_id":101})
     assert asyncio.run(tg.reply(router, state, "hello", None)) == "Draft ready.\n\n" + (reason or notes[0])
+
+
+@pytest.mark.parametrize("reason", [None, {"private": "details"}, "sensitive diagnostic"])
+def test_telegram_actor_error_delivers_only_card_outcomes(reason):
+    router = Mock()
+    router.active_items.return_value = []
+    router.approval_in_progress.return_value = False
+    events = router.start_turn.return_value.events = asyncio.Queue()
+    notes = ["Added to your board: One", "Could not save board card: Two."]
+    events.put_nowait({"kind": "text", "text": "Partial response."})
+    events.put_nowait({"kind": "error", "payload": {"reason": reason, "card_notes": notes}})
+    state = tg.State(42, 1, item="chat:123456789abc", pending={"text":"hello", "message_id":101})
+    assert asyncio.run(tg.reply(router, state, "hello", None)) == "\n\n".join([*notes,
+        "Roosta could not finish the reply. Check the chat and your AI connection. "
+        "Open /assistant?item=chat:123456789abc on your Roosta server."])
 
 
 @pytest.mark.parametrize("already_saved", [False, True])
@@ -1814,7 +1829,7 @@ def test_telegram_cancelled_reply_keeps_visible_partial_and_reason(server, monke
 
     async def turn(item_id, item, message, run_id):
         history.append(item_id, "user", message, telegram_message_key=item["telegram_message_key"])
-        yield {"kind": "text", "text": 'Partially done. <<<DONE>>>{"acted":'}
+        yield {"kind": "text", "text": 'Explained <<<STATE>>> syntax. <<<DONE>>>{"acted":'}
         writing.set()
         await asyncio.Future()
 
@@ -1824,6 +1839,6 @@ def test_telegram_cancelled_reply_keeps_visible_partial_and_reason(server, monke
         answer = asyncio.create_task(tg.reply(router, state, "hello", history))
         await asyncio.wait_for(writing.wait(), 1)
         assert await router.cancel_turn(item, router.active_progress[item]["run_id"]) is None
-        assert await answer == "Partially done.\n\nReply interrupted. Completed actions still apply."
+        assert await answer == "Explained <<<STATE>>> syntax.\n\nReply interrupted. Completed actions still apply."
 
     asyncio.run(scenario())

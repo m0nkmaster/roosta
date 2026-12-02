@@ -63,7 +63,7 @@ Write chat drafts as Markdown with links in `[text](url)` form, never bare. A ch
 
 `verb` is the approval button's one or two words (`Send`, `Reply`, `Create`, `Move to Done`). Then STOP; the board gets approval and runs the `sender` skill.
 
-Include the PAUSE marker whenever you direct the user to an approval button. Only the button approves. Don't phrase the pause as a question ("Approve to publish?"). Say "Press **<verb>** below to <do it>." If the user types an approval ("go", "yes, publish") while a card is waiting, reply in one line that pressing **<verb>** on the card does it, and don't redraft or ask again.
+Use PAUSE when offering a new draft for approval. Only the button approves. Don't phrase the pause as a question ("Approve to publish?"). Say "Press **<verb>** below to <do it>." If the user types an approval ("go", "yes, publish") while a card is waiting, reply in one line that pressing **<verb>** on the card does it, and end with STATE. The existing card already has its button.
 
 ## Closing an item
 

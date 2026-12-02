@@ -542,7 +542,7 @@ def test_board_state_mark_handled_clears_matching_reminder(tmp_path):
     assert state.reminders() == []
 
 
-def card_turn(monkeypatch, tmp_path, reply, *, store=True):
+def card_turn(monkeypatch, tmp_path, reply, *, store=True, item=None):
 
     class FakeProcess:
         returncode = 0
@@ -574,7 +574,7 @@ def card_turn(monkeypatch, tmp_path, reply, *, store=True):
 
     async def run():
         return [event async for event in router.run_turn(
-            "item-1", {"id": "item-1"}, "Remind me to chase sign-off")]
+            "item-1", item or {"id": "item-1"}, "Remind me to chase sign-off")]
 
     events = asyncio.run(run())
     return router, events
@@ -597,6 +597,101 @@ def test_chat_creates_promised_card(monkeypatch, tmp_path, fake_chat_connection,
 def test_card_postscript_tolerance_does_not_execute_inline_examples_or_close_items():
     assert not cmod.extract_markers('Use <<<REMIND>>>{"title":"Example"} to illustrate it.')[1]
     assert not cmod.extract_markers('Example:\n<<<DONE>>>{"acted":true}\nMore prose.')[1]
+
+
+@pytest.mark.parametrize("suffix", [
+    '\n<<<STATE>>>{}\nThese examples are for reference.',
+    '\n<<<STATE>>>{}',
+    '\n<<<REMIND>>>{"title":"Another card"}',
+])
+@pytest.mark.parametrize("action", ["DONE", "DEFER"])
+def test_only_final_unconflicted_item_action_runs(monkeypatch, tmp_path, fake_chat_connection, action, suffix):
+    until = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    marker = f"<<<{action}>>>" + json.dumps({"acted": True, "until": until})
+    router, events = card_turn(monkeypatch, tmp_path, "Examples:\n" + marker + suffix)
+    assert events[-1]["kind"] not in {"done", "defer"}
+    assert not router.board.handled() and not router.board.snoozed()
+
+
+@pytest.mark.parametrize("gap", ["\n```json\n", "\nMore prose.\n", "\n```\n```json\n"])
+def test_inline_mention_then_standalone_cards(monkeypatch, tmp_path, fake_chat_connection, gap):
+    prose = "The <<<REMIND>>> marker is shown below.\nHere is your card."
+    title = "Document <<<STATE>>> syntax"
+    router, events = card_turn(monkeypatch, tmp_path,
+        prose + '\n```json\n<<<REMIND>>>' + json.dumps({"title": title}) + gap +
+        '<<<PAUSE>>>{"kind":"message","target":"Sam","draft":"Hello"}\n```')
+    assert events[-1]["kind"] == "pause"
+    assert router.pending_approvals()["item-1"][0]["draft"] == "Hello"
+    assert events[-1]["prose"] == prose
+    history = router._persistent_history
+    assert history.read("item-1")[-1]["text"] == prose + "\n\nAdded to your board: " + title
+    assert history.append("item-1", "user", "Next", telegram_message_key="a"*64)
+
+
+@pytest.mark.parametrize("store", [True, False])
+def test_history_write_failure_retains_card_and_approval(monkeypatch, tmp_path, fake_chat_connection, store):
+    append = cmod.ConversationHistoryStore.append
+    def fail_assistant(self, item, role, *args, **kwargs):
+        if role == "assistant":
+            raise OSError("disk full")
+        return append(self, item, role, *args, **kwargs)
+    monkeypatch.setattr(cmod.ConversationHistoryStore, "append", fail_assistant)
+    router, events = card_turn(monkeypatch, tmp_path, '<<<REMIND>>>{"title":"Chase"}\n'
+        '<<<PAUSE>>>{"kind":"message","target":"Sam","draft":"Hello"}', store=store)
+    term = events[-1]
+    assert term["kind"] == "pause" and router.pending_approvals()["item-1"]
+    assert term["payload"]["card_notes"] == [
+        "Added to your board: Chase" if store else "Could not save board card: Chase.",
+        "Could not save the conversation history."]
+    assert bool(router.board.reminders()) == store
+
+
+def test_invocation_history_failure_keeps_known_outcomes(monkeypatch, tmp_path, fake_chat_connection):
+    def fail(*args):
+        raise OSError("disk full")
+    monkeypatch.setattr(cmod.ConversationHistoryStore, "finish_invocation", fail)
+    router, events = card_turn(monkeypatch, tmp_path,
+        '<<<REMIND>>>{"title":"Saved"}\n<<<REMIND>>>{"title":"Bad date","due":"never"}',
+        item={"id": "item-1", "invocation_receipt": "token:digest"})
+    term = events[-1]
+    assert term["kind"] == "error" and term["card_error"]
+    assert term["payload"]["reason"] == "Could not create board card Bad date: invalid reminder time."
+    assert term["payload"]["card_notes"] == ["Added to your board: Saved", "Could not save the invocation outcome."]
+    assert [card["title"] for card in router.board.reminders()] == ["Saved"]
+
+
+def test_receipt_with_standalone_literal_is_display_text(tmp_path):
+    history = cmod.ConversationHistoryStore(tmp_path / "history.json")
+    text = 'Added to your board: Document these controls\n<<<STATE>>>{}'
+    history.append("chat", "assistant", text)
+    assert history.append("chat", "user", "Next", telegram_message_key="a"*64)
+    assert history.read("chat")[0]["text"] == text
+
+
+@pytest.mark.parametrize("with_control", [True, False])
+def test_claude_tool_round_paragraphs_reach_stream_and_store(monkeypatch, tmp_path, fake_chat_connection, with_control):
+    first = "A paragraph of visible commentary. " * 6 + "First paragraph ends."
+    second = "Second paragraph begins."
+    control = '\n<<<STATE>>>{}' if with_control else ""
+
+    async def stream(run, prompt):
+        run.backend = cmod.ai_backend.CLAUDE
+        for event in [
+            {"type": "message_start"},
+            {"type": "content_block_delta", "delta": {"type": "text_delta", "text": first}},
+            {"type": "content_block_start", "content_block": {"type": "tool_use", "name": "Read"}},
+            {"type": "message_start"},
+            {"type": "content_block_delta", "delta": {"type": "text_delta", "text": second + control}},
+            {"type": "message_start"},
+        ]:
+            yield json.dumps({"type": "stream_event", "event": event})
+    monkeypatch.setattr(cmod.ai_backend, "stream", stream)
+    router, events = card_turn(monkeypatch, tmp_path, "")
+    expected = first + "\n\n" + second
+    assert "".join(e["text"] for e in events if e["kind"] == "text") == expected + control
+    if with_control:
+        assert events[-1]["prose"] == expected
+    assert router.conversation_history("item-1")[-1]["text"] == expected
 
 
 def test_chat_creates_cards_and_keeps_approval(monkeypatch, tmp_path, fake_chat_connection):
@@ -1962,7 +2057,7 @@ def test_assistant_frontend_renders_action_badges():
 def test_assistant_history_and_streams_render_sanitised_markdown():
     html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
     assert "const allowedMarkdownTags=new Set" in html
-    assert "?md(visibleReply(message.text))" in html
+    assert "?md(message.text)" in html
     assert "b.innerHTML=md(visibleReply(ai._raw))" in html
     assert "element.removeAttribute(attribute.name)" in html
     assert "['http:','https:'].includes(url.protocol)" in html
@@ -2813,7 +2908,7 @@ def test_assistant_frontend_hides_control_markers_in_streams_and_history():
     html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
     assert "const visibleReply=" in html
     assert "PAUSE|DEFER|REMIND|DONE|ERROR" in html
-    assert "?md(visibleReply(message.text))" in html
+    assert "?md(message.text)" in html
     assert "b.innerHTML=md(visibleReply(ai._raw))" in html
 
 
@@ -3744,6 +3839,8 @@ def test_actor_acts_on_workspace_requests_and_points_at_the_approval_button():
     skill = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "skills" / "actor" / "SKILL.md").read_text()
     assert "A workspace change the user asks for is already approved." in skill
     assert "Never ask the same thing twice." in skill
+    assert "PAUSE when offering a new draft" in skill
+    assert "end with STATE" in skill
     assert "Only the button approves." in skill
     assert "Don't phrase the pause as a question" in skill
 

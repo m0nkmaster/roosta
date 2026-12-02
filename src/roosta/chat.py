@@ -13,8 +13,11 @@ from roosta import ai_backend, ai_connections, worker_processes
 if TYPE_CHECKING:
     from roosta.board_state import BoardState
 
-_MARKER = re.compile(r"(?:\n?[ \t]*```[\w-]*\s*)?<<<(STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>(\s*)")
-_MARKER_GAP = re.compile(r"\s*(?:>>>\s*)?(?:```\s*)?")
+_MARKER = re.compile(
+    r"^[ \t]*(?:```[\w-]*[ \t]*\r?\n[ \t]*)?<<<(STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>(\s*)",
+    re.MULTILINE,
+)
+_CONTROL_END = re.compile(r"\s*(?:>>>\s*)?(?:```\s*)?")
 _JSON = json.JSONDecoder()
 _CURSOR_CHAT_ID = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
@@ -200,35 +203,51 @@ class ToolRoundHold:
         return self._out(out) if out.strip() else ""
 
 
-def extract_markers(text: str) -> tuple[str, list[dict]]:
-    """Read consecutive controls, consuming whole JSON values (drafts can quote markers)."""
-    tag = _MARKER.search(text)
-    prose = text[:tag.start()] if tag else text
-    markers = []
-    while tag:
+def _control_lines(text: str):
+    """Scan standalone tags, skipping their complete JSON values (including quoted tags)."""
+    pos = 0
+    while tag := _MARKER.search(text, pos):
         kind = tag[1].lower()
         try:
-            payload, end = _JSON.raw_decode(text, tag.end())
+            payload, pos = _JSON.raw_decode(text, tag.end())
         except ValueError:
-            # Controls occupy individual lines. An invalid card must not swallow the next draft.
-            end = text.find("\n", tag.start(2))
-            payload, end = None, len(text) if end < 0 else end
+            pos = text.find("\n", tag.start(2))
+            if pos < 0:
+                pos = len(text)
+            payload = None
+        yield tag.start(), pos, kind, payload
+
+
+def extract_markers(text: str) -> tuple[str, list[dict]]:
+    lines = list(_control_lines(text))
+    markers = []
+    boundary = len(text)
+    for start, end, kind, payload in lines:
+        if kind not in {"remind", "pause"} and not _CONTROL_END.fullmatch(text, end):
+            if len(lines) == 1:
+                continue  # An example with a postscript cannot act on the current item.
+            kind, payload = "invalid", {"reason": "Non-final chat control. No item action was applied."}
         if not isinstance(payload, dict):
             payload = {}
             if kind not in {"pause", "remind"}:
-                kind, payload = "error", {"reason": "Invalid chat control."}
-        following = _MARKER_GAP.match(text, end).end()
-        next_tag = _MARKER.match(text, following)
-        if not next_tag and following < len(text):
-            # Tolerate a postscript on a card line, without acting on inline examples
-            # or broadening when DONE/DEFER can close or hide the current item.
-            line_start = text.rfind("\n", 0, tag.start()) + 1
-            standalone = not text[line_start:tag.start()].strip() or tag[0].lstrip().startswith("```")
-            if kind not in {"remind", "pause"} or not standalone:
-                break
+                kind, payload = "invalid", {"reason": "Invalid chat control."}
         markers.append({**payload, "control": kind})
-        tag = next_tag
-    return prose, markers
+        boundary = min(boundary, start)
+    return text[:boundary], markers
+
+
+def _history_prose(text: str, strict: bool) -> str:
+    """Only legacy rows with a complete trailing sequence need display normalisation."""
+    end = len(text)
+    for start, stop, _, payload in reversed(list(_control_lines(text))):
+        if not _CONTROL_END.fullmatch(text, stop, end):
+            break
+        if not isinstance(payload, dict):
+            if strict:
+                raise ValueError("Invalid conversation history")
+            break
+        end = start
+    return text[:end].rstrip()
 
 
 def extract_marker(text: str) -> tuple[str, dict | None]:
@@ -478,12 +497,14 @@ class ConversationHistoryStore:
             ):
                 continue
             text = entry["text"].strip()
-            if entry["role"] == "assistant":
-                prose, _ = extract_marker(text)
-                text = prose.strip()
+            display = entry["role"] == "assistant" and entry.get("display_text") is True
+            if entry["role"] == "assistant" and not display:
+                text = _history_prose(text, include_replay_key)
             files = self._normalise_attachments(entry.get("attachments")) if entry["role"] == "user" else []
             if text or files:
                 item = {"role": entry["role"], "text": text}
+                if display and include_replay_key:
+                    item["display_text"] = True
                 key = entry.get("telegram_message_key")
                 if (include_replay_key and entry["role"] == "user" and isinstance(key, str)
                         and re.fullmatch(r"[0-9a-f]{64}", key)):
@@ -577,6 +598,8 @@ class ConversationHistoryStore:
         if require_empty and history:
             raise ValueError("Proposed Telegram chat changed before opening")
         entry = {"role": role, "text": clean, "at": datetime.now(timezone.utc).isoformat()}
+        if role == "assistant" and _MARKER.search(clean):
+            entry["display_text"] = True
         if telegram_message_key is not None:
             matches = [row for row in history if row.get("telegram_message_key") == telegram_message_key]
             if any(row["role"] != "user" or row["text"] != clean for row in matches):
@@ -819,7 +842,8 @@ def terminal_event(marker: dict | None, now: datetime | None = None) -> dict:
         if learned:
             payload["learned"] = learned
         return {"kind": "done", "payload": payload}
-    return {"kind": "error", "payload": {"reason": marker.get("reason", "failed")}}
+    reason = marker.get("reason")
+    return {"kind": "error", "payload": {"reason": reason if isinstance(reason, str) else "failed"}}
 
 
 CHAT_PROMPT = (
@@ -1110,9 +1134,18 @@ class ChatRouter:
                 if run_id not in self._stopping_turns:
                     raise
                 reason = INTERRUPTED_REPLY
-                event = {"kind": "error", "payload": {"reason": reason, "interrupted": True}}
+                prose = "".join(partial)
+                if tag := _MARKER.search(prose):
+                    prose = prose[:tag.start()]
+                # An interrupted provider can leave an unfinished inline JSON control.
+                for tag in re.finditer(r"<<<(?:STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>\s*(?=\{)", prose):
+                    try:
+                        _JSON.raw_decode(prose, tag.end())
+                    except ValueError:
+                        prose = prose[:tag.start()]
+                        break
+                event = {"kind": "error", "payload": {"reason": reason, "interrupted": True}, "prose": prose.strip()}
                 if self._persistent_history:
-                    prose = re.split(r"<<<(?:STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>", "".join(partial), 1)[0]
                     self._persistent_history.append(item_id, "assistant", (prose.rstrip() + "\n\n" + reason).strip())
                     receipt = item.get("invocation_receipt")
                     if receipt and any(row.get("invocation_receipt") == receipt and row.get("invocation_pending")
@@ -1267,7 +1300,7 @@ class ChatRouter:
                         continue
                     # Claude splits a reply into one message per tool round; keep a
                     # paragraph break between them but never lead with one.
-                    if ev["kind"] == "separator" and (not assembled or assembled.endswith(("\n", " "))):
+                    if ev["kind"] == "separator" and assembled.endswith(("\n", " ")):
                         continue
                     assembled += ev["text"]
                     text = visible.feed(hold.feed(ev))
@@ -1286,7 +1319,13 @@ class ChatRouter:
             if tail:
                 visible_text += tail
                 yield {"kind": "text", "text": tail, "run_id": run_id}
-            _, markers = extract_markers(assembled)
+            prefix, markers = extract_markers(assembled)
+            prose = visible_text
+            if markers:
+                # Display filters can drop leading narration and trailing blank separators.
+                control_length = len(assembled[len(prefix):].strip())
+                prose = visible_text.rstrip()[:-control_length]
+            prose = prose.strip()
             if self._topics:
                 self._topics.finish(item_id, markers[-1].get("thread_summary") if markers else None)
             controls = [m for m in markers if m["control"] != "remind"]
@@ -1304,12 +1343,9 @@ class ChatRouter:
                 term = {"kind": "error", "payload": {"reason": " ".join(errors)}}
             else:
                 notes.extend(errors)
-            if self._persistent_history:
-                prose, _ = extract_marker(visible_text)
-                transcript = [prose.strip(), *notes]
-                if card_turn and term["kind"] == "error":
-                    transcript.append(str(term["payload"]["reason"]))
-                self._persistent_history.append(item_id, "assistant", "\n\n".join(transcript).strip())
+            actor_error = len(controls) == 1 and controls[0]["control"] == "error"
+            if card_turn and term["kind"] == "error" and not actor_error:
+                term["card_error"] = True
             term["run_id"] = run_id
             if term["kind"] == "pause":
                 self._paused[run_id] = {
@@ -1318,7 +1354,18 @@ class ChatRouter:
                     "item_id": item_id,
                     "persistent": bool(item.get("persistent")),
                 }
-            elif term["kind"] == "defer":
+            transcript = [prose, *notes]
+            if card_turn and term["kind"] == "error":
+                transcript.append(term["payload"]["reason"])
+            if self._persistent_history:
+                try:
+                    self._persistent_history.append(item_id, "assistant", "\n\n".join(transcript).strip())
+                except (OSError, ValueError):
+                    if not card_turn:
+                        raise
+                    term["history_saved"] = False
+                    notes.append("Could not save the conversation history.")
+            if term["kind"] == "defer":
                 self.board.snooze(item_id, term["payload"]["until"])
             elif (term["kind"] == "done" and term["payload"].get("acted")
                   and not item.get("persistent")):
@@ -1326,20 +1373,31 @@ class ChatRouter:
                 # on a plain answer. Persistent surfaces such as chats remain
                 # available after acting.
                 self.board.mark_handled(item_id, term["payload"].get("result", "Done"), item)
+            if receipt_recorded:
+                failure = {"error": term["payload"]["reason"]} if term["kind"] == "error" else None
+                try:
+                    self._persistent_history.finish_invocation(item_id, receipt, failure)
+                except (OSError, ValueError):
+                    if not card_turn:
+                        raise
+                    notes.append("Could not save the invocation outcome.")
+                else:
+                    if failure:
+                        term["invocation_failure"] = failure
             if notes or (card_turn and term["kind"] == "error"):
                 # Keep display receipts out of the action retained for approval.
                 term["payload"] = {**term.get("payload", {}), "card_notes": notes}
-            if receipt_recorded:
-                failure = {"error": term["payload"]["reason"]} if term["kind"] == "error" else None
-                self._persistent_history.finish_invocation(item_id, receipt, failure)
-                if failure:
-                    term["invocation_failure"] = failure
+            if "<<<" in visible_text:
+                term["prose"] = prose
             yield term
 
     def _create_card(self, marker: dict, now: datetime) -> tuple[bool, str]:
         event = terminal_event(marker, now)
         card = event["payload"]
         if event["kind"] == "error":
+            title = marker.get("title")
+            if isinstance(title, str) and title.strip():
+                return False, f"Could not create board card {title.strip()[:120]}: {card['reason']}."
             return False, f"No board card was created: {card['reason']}."
         try:
             saved = self.board.add_reminder(card["title"], card["body"], card["due"])

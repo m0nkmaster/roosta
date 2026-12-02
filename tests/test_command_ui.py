@@ -546,10 +546,10 @@ window.addEventListener('load',async()=>{
  let error=null;
  try{
   await settle();
-  const id=activeId, title='Follow up <today>';
+  const id=activeId, title='Document <<<STATE>>> syntax', prose='The <<<REMIND>>> marker is shown below.';
   streamEvents=[
-    {kind:'text',text:'Draft ready.\n```json\n<<<PAUSE>>>{"kind":"message"}\n```'},
-    {kind:'pause',payload:{kind:'message',draft:'Hello',target:'Sam',card_notes:['Added to your board: '+title]}},
+    {kind:'text',text:prose+'\n```json\n<<<PAUSE>>>{"kind":"message"}\n```'},
+    {kind:'pause',prose,payload:{kind:'message',draft:'Hello',target:'Sam',card_notes:['Added to your board: '+title]}},
     {kind:'_close'}
   ];
   state.document.items=[{id:'remind-now',title,action_type:'task'}];
@@ -560,7 +560,10 @@ window.addEventListener('load',async()=>{
   await settle();
   const bubble=convo(id).log.querySelector('.msg.ai:last-child .bubble');
   if(!bubble || !bubble.textContent.includes('Added to your board: '+title) ||
-     /<<<|```/.test(bubble.textContent))throw Error('Missing receipt or visible control');
+     !bubble.textContent.includes(prose) || /<<<PAUSE>>>|```/.test(bubble.textContent))throw Error('Missing receipt or visible control');
+  const reloaded=document.createElement('div'), saved=prose+'\n\nAdded to your board: '+title;
+  renderMessages(reloaded,id,[{role:'assistant',text:saved}]);
+  if(!reloaded.querySelector('.bubble').textContent.includes(saved))throw Error('Reload lost literal markers');
   const draft=bubble.querySelector('.approval-draft'), send=bubble.querySelector('.aps');
   draft.focus();if(document.activeElement!==draft || draft.value!=='Hello')throw Error('Draft unavailable');
   send.focus();if(document.activeElement!==send || send.textContent!=='Send')throw Error('Approval unavailable');

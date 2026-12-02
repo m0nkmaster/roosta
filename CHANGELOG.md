@@ -5,6 +5,7 @@ Record each release newest first. Bump minor for features and visible behaviour,
 ## 0.27.3 - 2026-12-02
 
 - Chats confirm each saved board card and explain failed card creation. Approval drafts and reminders now appear even when a reply wraps its controls in a code fence or adds text after them.
+- Chat preserves inline control examples and paragraph breaks across tool calls. Conflicting controls cannot close or defer the current item. Web and Telegram still report saved and failed cards when chat history cannot be written.
 
 ## 0.27.2 - 2026-12-02
 
