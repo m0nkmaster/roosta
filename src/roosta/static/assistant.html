@@ -433,6 +433,9 @@ function writePreference(key,value){
 function storageNotice(){
   showClosedNotice('Browser storage is unavailable. Keep this page open and retry Send.',{heading:'Draft could not be verified',error:true});
 }
+function validSkillBinding(saved){
+  return saved && (typeof saved.project === 'string' || ['id', 'name', 'source', 'path'].every(key => typeof saved[key] === 'string'));
+}
 function draftKeys(){
   let stored=[];
   try{ stored=Object.keys(localStorage); }catch{}
@@ -466,7 +469,7 @@ function draftKeys(){
       catch (error) { if (strict) throw error; return; }
       if (JSON.stringify(saved) === JSON.stringify(bindings.get(draft) || null)) return;
       bindings.delete(draft);
-      if (saved && (typeof saved.project === 'string' || ['id', 'name', 'source', 'path'].every(key => typeof saved[key] === 'string'))) bindings.set(draft, saved);
+      if (validSkillBinding(saved)) bindings.set(draft, saved);
     }
     restore();
     function clearBinding() {
@@ -1073,10 +1076,12 @@ function renderMessages(log,id,messages){
       ?md(visibleReply(message.text))
       :esc(message.text).replace(/\n/g,'<br>');
     const files=role==='you'?attachmentsHtml(id,message.attachments):'';
+    const token=message.invocation_receipt?.split(':',1)[0];
+    const receipt=token?' data-draft-token="'+escAttr(token)+'"':'';
     const failure=message.invocation_failure?.error;
     if(!text&&!files) return;
     log.insertAdjacentHTML('beforeend',
-      `<div class="msg ${role}"><div class="who">${who}${stamp(log,message.at)}</div><div class="bubble">${text}${files}${failure?'<div class="err-line">'+esc(failure)+'</div>':''}</div></div>`);
+      `<div class="msg ${role}"><div class="who">${who}${stamp(log,message.at)}</div><div class="bubble"${receipt}>${text}${files}${failure?'<div class="err-line">'+esc(failure)+'</div>':''}</div></div>`);
   });
 }
 async function contextRequest(id,mode,extra={}){
@@ -1155,6 +1160,19 @@ function syncConversation(id){
     renderHistory(c.log,id,c.historyCount);
     c.historyCount=history.length;
     clearQueuedNotes(c);
+    changed=true;
+  }
+  // Receipt outcomes can change after the user message is already on screen.
+  for(const entry of history){
+    const failure=entry.invocation_failure?.error;
+    if(!failure||!entry.invocation_receipt) continue;
+    const token=entry.invocation_receipt.split(':',1)[0];
+    const bubble=c.log.querySelector(`[data-draft-token="${CSS.escape(token)}"]`);
+    if(!bubble) continue;
+    const line=bubble.querySelector('.err-line');
+    if(line?.textContent===failure) continue;
+    if(line) line.textContent=failure;
+    else bubble.insertAdjacentHTML('beforeend',`<div class="err-line">${esc(failure)}</div>`);
     changed=true;
   }
   // A card the live stream never delivered (queued turn, dropped stream, reload).
@@ -1293,16 +1311,24 @@ function newChatRow(){
 function draftLabel(id){
   const text=readPreference('assistant-draft:'+id,'');
   const skill=readPreference('assistant-skill:'+id,null);
-  return (typeof text==='string' && text) || skill?.name || skill?.project
+  return (typeof text==='string' && text) || (validSkillBinding(skill) && (skill.name || skill.project))
     || pendingUploads(id)[0]?.name || contextFor(id)[0] || uploadState[id]?.busy[0] || '';
 }
 function renderChats(){
   // The open chat shows even before its first message reaches the server.
   const rows=isChatId(activeId)&&!isUnsentChat(activeId)&&!chats.some(r=>r.id===activeId)?[{id:activeId},...chats]:chats;
   const shown=rows.filter(r=>!query||[chatItem(r.id)?.title,r.preview,r.id].join(' ').toLowerCase().includes(query));
-  const drafts=[...draftKeys()].filter(key=>key.startsWith('assistant-displaced:')&&readPreference(key,false)).map(key=>{
-    const id=key.slice('assistant-displaced:'.length), text=draftLabel(id);
-    if(!isChatId(id)||activeId===id||chats.some(row=>row.id===id)||typeof text!=='string'||!text||!text.toLowerCase().includes(query)) return '';
+  const ids=new Set();
+  for(const key of draftKeys()){
+    const match=/^assistant-(draft|uploads|context|skill|displaced):(.+)$/.exec(key);
+    if(!match) continue;
+    const [,kind,id]=match;
+    if(kind==='displaced' ? isChatId(id)&&readPreference(key,false) : isUnsentChat(id)) ids.add(id);
+  }
+  const drafts=[...ids].map(id=>{
+    if(activeId===id||chats.some(row=>row.id===id)) return '';
+    const text=draftLabel(id);
+    if(typeof text!=='string'||!text||!text.toLowerCase().includes(query)) return '';
     return `<div class="rail-item general-item thread-item" data-id="${escAttr(id)}"><div class="t">${esc(text.slice(0,80))}</div><div class="w">Unsent draft</div></div>`;
   }).join('');
   return (query?'':newChatRow())+drafts+(shown.length?shown.map(chatRailItem).join('')
@@ -1770,6 +1796,7 @@ function send(id,message,extra={}){
       if(sequence<c.sequence){ res.body.cancel(); return; }
       note?.remove();
       if(!ai) startReply();
+      if(extra.draft_token) ai.querySelector('.bubble').dataset.draftToken=extra.draft_token;
       if(sent) c.historyCount+=1;
       return streamBody(id,res,ai);
     }).catch(error=>{

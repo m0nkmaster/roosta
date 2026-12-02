@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.7 - 2026-12-02
+
+- Chats can reopen unsent files, document context and selected skills after a command starts a new chat from another page.
+- Open conversations show a recorded skill failure on the next poll, even when the transcript gains no new message.
+
 ## 0.26.6 - 2026-12-02
 
 - Failed skill invocations report their outcome on replay. Unverified outcomes keep the draft available.

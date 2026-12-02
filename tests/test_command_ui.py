@@ -24,6 +24,7 @@ if(window === top){ localStorage.clear(); sessionStorage.clear(); }
 window.setInterval=()=>0;
 const requests=[];
 let boardUnavailable=false, unavailable=false, delayTargets=false, workerStart, chatStatus=200, retryToken, holdChat, finishChat;
+let streamEvents;
 const targetWaiters=[];
 const state={document:{items:[],later:[],closed:[]},agent_up:true,chats:[],chat_histories:{},health:{ok:true},active_chat_ids:[]};
 window.fetch=async (url,options={})=>{
@@ -50,7 +51,7 @@ window.fetch=async (url,options={})=>{
     if(chatStatus===0)throw Error('Response lost');
     if(chatStatus===204)return new Response(null,{status:204});
     if(chatStatus!==200)return {ok:false,status:chatStatus,json:async()=>({error:'Rejected invocation',retry_token:retryToken})};
-    const events=[{kind:'progress',label:'Thinking'}, {kind:'text',text:'Fixture result'}, {kind:'_close'}];
+    const events=streamEvents ?? [{kind:'progress',label:'Thinking'}, {kind:'text',text:'Fixture result'}, {kind:'_close'}];
     return new Response(events.map(ev=>'data: '+JSON.stringify({...ev,item_id:body.item_id,run_id:'fixture-run'})+'\n\n').join(''),{status:200,headers:{'Content-Type':'text/event-stream'}});
   }
   return {ok:true,json:async()=>value};
@@ -346,6 +347,35 @@ window.addEventListener('load',async()=>{
  const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
 });
 """
+    if handoff == 'chat':
+        setup += """
+const oldDrafts=[
+  ['chat:aaaaaaaaaaaa','uploads',[{id:'abcdef012345',name:'proof.txt'}],'proof.txt'],
+  ['chat:bbbbbbbbbbbb','context',['notes/plan.md'],'notes/plan.md'],
+  ['chat:cccccccccccc','skill',{...sample.skills[1],draftToken:'saved-token'},'research']
+];
+for(const [id,part,value] of oldDrafts)localStorage.setItem('assistant-'+part+':'+id,JSON.stringify(value));
+sessionStorage.setItem(handoffKey,JSON.stringify({message:'New topic',send:false}));
+"""
+        probe = """
+window.addEventListener('load',async()=>{
+ let error=null;
+ try{
+  boardUnavailable=false;await load();
+  if(document.querySelector('#input').value!=='New topic')throw Error('Missing /chat topic');
+  for(const [id,part,value,label] of oldDrafts){
+    const rows=document.querySelectorAll('#rail [data-id="'+id+'"]');
+    if(rows.length!==1||!rows[0].textContent.includes(label))throw Error('Missing or duplicated '+part);
+    rows[0].click();
+    const binding=roostaSkillComposers.for(document.querySelector('#input')).selected();
+    if(activeId!==id || (part==='skill'?binding?.draftToken!==value.draftToken:
+      part==='uploads'?pendingUploads(id)[0]?.id!==value[0].id:contextFor(id)[0]!==value[0]))throw Error('Wrong reopened '+part);
+  }
+  if(requests.some(r=>r.url==='/api/board/chat'))throw Error('Reopening sent a draft');
+ }catch(e){error=e.stack||e.message;}
+ const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
+});
+"""
     if pending:
         probe = r"""
 window.addEventListener('load',async()=>{
@@ -383,6 +413,26 @@ window.addEventListener('load',async()=>{
     check(pendingUploads(id).map(u=>u.id).join()===later.id,'Only submitted uploads consumed');
     q('#send-message').click();await settle();
     check(posts().length===count+1 && posts().at(-1).body.invocation.skill_id==='atlas','Replacement can send after acceptance');
+  }
+  // A sender can miss the terminal event. Another tab can already have the pending row.
+  for(const sender of [true,false]){
+    openItem(NEW_CHAT);
+    const id=activeId, count=posts().length, message='Check the report';
+    let token='other-tab-token';
+    if(sender){
+      streamEvents=[];
+      await submitBoundDraft(message,sample.skills[0]);await settle();
+      token=posts().at(-1).body.draft_token;streamEvents=undefined;
+    }
+    const row={role:'user',text:message,invocation_receipt:token+':digest',invocation_pending:true};
+    state.chat_histories[id]=[row];await load();
+    const log=convo(id).log, userRow=log.querySelector('.msg.you');
+    check(userRow?.textContent.includes(message),'Pending user message visible before failure');
+    delete row.invocation_pending;row.invocation_failure={error:'Reconnect the account and try again.'};
+    await load();await load();
+    check(log.querySelector('.msg.you')===userRow && log.querySelectorAll('.msg.you').length===1,'Poll preserved one user message');
+    check(log.querySelectorAll('.err-line').length===1 && log.querySelector('.err-line').textContent===row.invocation_failure.error,'Poll showed the recorded error once');
+    check(posts().length===count+Number(sender),'Poll never dispatched the skill');
   }
   const rail=q('#ask-box');
   roostaSkillComposers.for(rail).bind(sample.skills[1]);type(rail,'Retry with evidence');
@@ -491,6 +541,11 @@ def test_cross_page_handoff_is_consumed_once(tmp_path, project):
     assert result['error'] is None, result
 
 
+def test_cross_page_chat_reopens_non_text_drafts(tmp_path):
+    result = run_probe(chrome_path(), fixture_page(tmp_path, handoff='chat'), 1440, 900, 'command-result')
+    assert result['error'] is None, result
+
+
 def test_shared_shell_loads_one_command_implementation():
     nav = (STATIC / 'nav-count.js').read_text()
     assert "commands.src = '/static/commands.js'" in nav
@@ -531,6 +586,7 @@ const values={}, storage=Object.assign(values,{
 });
 Object.defineProperty(global,'localStorage',{configurable:true,get(){return storage;}});
 const isChatId=key=>key===id,newChatRow=()=>'',escAttr=s=>s,esc=s=>s;
+const chatRailItem=row=>'<div data-id="'+row.id+'">Server chat</div>';
 const docEditor={leave:()=>true},NEW_CHAT='new',NEW_HIRE='hire',isUnsentChat=key=>key===id;
 let railTab;
 const uploadState={},openedChats=new Set(),chatHistories={},isGeneralChatId=isChatId;
@@ -589,8 +645,12 @@ writePreference('assistant-context:'+id,['notes.md']);
     writePreference('assistant-displaced:'+id,null);
     writePreference('assistant-context:'+id,null);
     writePreference(key+id,value);picker.refresh();
-    activeId=id;openItem('another-chat');
+    // A fresh Assistant page after /chat has no earlier openItem transition or marker.
+    activeId='chat:000000000001';
     assert.match(renderChats(),new RegExp(label));
+    writePreference('assistant-displaced:'+id,true);
+    assert.equal(renderChats().split('data-id="'+id+'"').length-1,1);
+    chats.push({id});assert.equal(renderChats(),chatRailItem({id}));chats.pop();
     openItem(id);
     assert.deepEqual(readPreference(key+id,null),value);
     const reopened=roostaSkillComposers.attach(element(),id);
@@ -605,3 +665,33 @@ writePreference('assistant-context:'+id,['notes.md']);
   assert.equal(input.value,'');resolve(true);await ordinary;
 })().catch(error=>{console.error(error);process.exitCode=1;});
 '''], check=True)
+
+
+def test_poll_reconciles_an_already_rendered_receipt():
+    html = (STATIC / 'assistant.html').read_text()
+    functions = [re.search(rf'function {name}\(.*?\n\}}', html, re.S)[0]
+                 for name in ('renderMessages', 'syncConversation')]
+    subprocess.run(['node', '-e', '\n'.join(functions) + """
+const assert=require('node:assert/strict');
+const esc=s=>s, escAttr=esc, stamp=()=>'', attachmentsHtml=()=>'';
+const CSS={escape:s=>s}, activeId=null, chatContexts={}, pendingApprovals={}, activeChats=new Set();
+let scrolls=0, rows=0, token, line;
+const scrollLog=()=>scrolls++;
+const bubble={querySelector:()=>line,insertAdjacentHTML(_,html){
+  assert.equal(html,'<div class="err-line">Reconnect the account.</div>');
+  assert.ok(!line);line={textContent:'Reconnect the account.'};
+}};
+const log={insertAdjacentHTML(_,html){
+  rows++;token=html.match(/data-draft-token="([^"]+)"/)?.[1];
+},querySelector:sel=>sel==='[data-draft-token="'+token+'"]'?bubble:null};
+const convos={chat:{log,seeded:true,historyCount:1}};
+const row={role:'user',text:'Task',invocation_receipt:'original:digest',invocation_pending:true};
+const chatHistories={chat:[row]};
+renderMessages(log,'chat',[row]);
+syncConversation('chat');assert.equal(scrolls,0);
+delete row.invocation_pending;row.invocation_failure={error:'Reconnect the account.'};
+syncConversation('chat');syncConversation('chat');
+assert.equal(rows,1);assert.equal(scrolls,1);assert.equal(line.textContent,row.invocation_failure.error);
+line.textContent='Connection lost.';syncConversation('chat');syncConversation('chat');
+assert.equal(scrolls,2);assert.equal(line.textContent,row.invocation_failure.error);
+"""], check=True)
