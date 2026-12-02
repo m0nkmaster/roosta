@@ -3968,3 +3968,189 @@ def test_chat_admission_during_restart(tmp_path, monkeypatch):
     error = json.loads(response.body)["error"]
     assert "message was not started" in error and "Retry after restart" in error
     assert not router.active_items() and not router.conversation_history("chat:123456789abc")
+
+
+def test_cancel_chat_turn_saves_partial_and_keeps_following_approval(tmp_path, monkeypatch, fake_chat_connection):
+    from httpx import ASGITransport, AsyncClient
+
+    history = cmod.ConversationHistoryStore(tmp_path / "history.json")
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions.json"), str(tmp_path), persistent_history=history)
+    monkeypatch.setattr(appmod, "chat_router", router)
+    partial = "The first step is complete. " * 8
+
+    async def stream(run, prompt):
+        if "second question" in prompt:
+            text = 'Review the draft.\n<<<PAUSE>>>{"kind":"message","draft":"Hello","target":"team"}'
+        else:
+            text = partial + '<<<DONE>>>{"acted":'
+        yield json.dumps({"type": "assistant", "timestamp_ms": 1, "message": {"content": [{"type": "text", "text": text}]}})
+        if text.startswith(partial):
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(cmod.ai_backend, "stream", stream)
+
+    async def scenario():
+        item_id = "chat:0123456789ab"
+        events = router.start_turn(item_id, {}, "first question").events
+        while (event := await asyncio.wait_for(events.get(), 1))["kind"] != "text":
+            assert event["kind"] == "progress"
+        url = f"/api/board/chat/{event['run_id']}/cancel"
+        assert router.start_turn(item_id, {}, "second question").queued
+        async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url="http://localhost") as client:
+            assert (await client.post(url, json={"item_id": "other"})).status_code == 409
+            assert (await client.post(url, json={"item_id": item_id})).json() == {"cancelled": True}
+            terminal = await events.get()
+            assert terminal["kind"] == "error" and terminal["payload"]["interrupted"]
+            assert (await events.get())["kind"] == "_close"
+            assert (await client.post(url, json={"item_id": item_id})).status_code == 409
+            assert [row["text"] for row in history.read(item_id)] == [
+                "first question", partial.strip() + "\n\n" + terminal["payload"]["reason"],
+                "second question", "Review the draft.",
+            ]
+            held = router.pending_approvals()[item_id][0]["run_id"]
+            assert (await client.post(f"/api/board/chat/{held}/cancel", json={"item_id": item_id})).status_code == 409
+            assert router.pending_approvals()[item_id][0]["run_id"] == held
+
+    asyncio.run(scenario())
+
+
+def test_chat_completion_wins_cancel_race(tmp_path):
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions.json"), str(tmp_path))
+
+    async def completing(item_id, item, message, run_id):
+        yield {"kind": "progress", "label": "Writing reply"}
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            yield {"kind": "reply_end"}
+
+    router.run_turn = completing
+
+    async def scenario():
+        events = router.start_turn("a", {}, "question").events
+        run_id = (await events.get())["run_id"]
+        assert await router.cancel_turn("a", run_id) == "This reply has already ended."
+        assert [events.get_nowait()["kind"] for _ in range(events.qsize())] == ["progress", "reply_end", "_close"]
+        assert not router.active_items()
+
+    asyncio.run(scenario())
+
+
+def test_actor_cancel_does_not_signal_recycled_group_and_bounds_pipe_drain(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from roosta import ai_backend, worker_processes as processes
+
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    started, closed = asyncio.Event(), asyncio.Event()
+    leader = processes.Process(20, 200, 100, 20, 1)
+    runner = processes.Process(os.getpid(), 100, 1, 10, 1)
+    launchd = processes.Process(1, 51, 0, 1, 1)
+    service = processes.Process(30, 310, launchd.birth, 30, 1)
+    table = [runner]
+
+    async def communicate():
+        await asyncio.Future()  # An unrelated process still holds a pipe.
+
+    proc = SimpleNamespace(pid=20, returncode=None, communicate=communicate, wait=lambda: asyncio.sleep(0),
+                           _transport=SimpleNamespace(close=closed.set))
+
+    async def spawn(*args, **kwargs):
+        table.extend([service, leader])  # A new launchd service outlives the actor.
+        return proc
+
+    async def actor(*args):
+        process = await ai_backend.spawn_group("fixture")
+        table[-1] = leader._replace(birth=201, version=2)
+        await ai_backend.terminate(process)  # Exit notification has not reached the event loop yet.
+        process.returncode = 0
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            await ai_backend.kill_group(process)
+        yield {}
+
+    monkeypatch.setattr(processes, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(processes, "_snapshot", lambda *args: list(table))
+    monkeypatch.setattr(processes, "_darwin_process", lambda pid: next(p for p in [launchd, *table] if p.pid == pid))
+    monkeypatch.setattr(processes, "_signal", lambda p, sig: pytest.fail(f"Signalled unrelated {p}"))
+    monkeypatch.setattr(os, "killpg", lambda *args: pytest.fail(f"Signalled recycled group {args}"))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(router, "run_turn", actor)
+
+    async def scenario():
+        events = router.start_turn("a", {}, "first").events
+        run_id = (await events.get())["run_id"]
+        await asyncio.wait_for(started.wait(), 1)
+        assert await asyncio.wait_for(router.cancel_turn("a", run_id), 3) is None
+        assert closed.is_set() and service in table
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("inherit_pipes", [True, False])
+def test_cancel_actor_joins_detached_session_helper_before_next_turn(
+        tmp_path, monkeypatch, fake_chat_connection, inherit_pipes):
+    import sys
+    from roosta import ai_backend
+
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    marker = tmp_path / "helper"
+    # Cursor session allocation exits after forking a helper in its own session.
+    binary = tmp_path / "create-chat"
+    binary.write_text(f"""#!{sys.executable}
+import pathlib, subprocess, sys
+output = None if {inherit_pipes} else subprocess.DEVNULL
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"],
+                         start_new_session=True, stdout=output, stderr=output)
+pathlib.Path({str(marker)!r}).write_text(str(child.pid))
+print("12345678-1234-1234-1234-123456789abc")
+""")
+    binary.chmod(0o700)
+    next_turn = asyncio.Event()
+    actor_started = asyncio.Event()
+
+    def helper_alive():
+        pid = int(marker.read_text())
+        try:
+            if sys.platform == "linux":
+                return not Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].startswith(b"Z ")
+            os.kill(pid, 0)
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+        return True
+
+    async def new_session(*args):
+        if marker.exists():
+            return "next-session"
+        return await camod.create_chat(str(binary), {}, str(tmp_path))
+
+    async def stream(run, prompt):
+        if "second question" in prompt:
+            assert not helper_alive()
+            next_turn.set()
+        else:
+            actor_started.set()
+            await asyncio.Future()
+        yield ""
+
+    monkeypatch.setattr(ai_backend, "new_session", new_session)
+    monkeypatch.setattr(ai_backend, "stream", stream)
+
+    async def scenario():
+        events = router.start_turn("a", {}, "first question").events
+        run_id = (await events.get())["run_id"]
+        try:
+            async with asyncio.timeout(3):
+                while not marker.exists() or not marker.read_text():
+                    await asyncio.sleep(.01)
+                if not inherit_pipes:
+                    await actor_started.wait()
+            assert router.start_turn("a", {}, "second question").queued
+            assert await asyncio.wait_for(router.cancel_turn("a", run_id), 4) is None
+            await asyncio.wait_for(next_turn.wait(), 1)
+        finally:
+            if marker.exists() and helper_alive():
+                os.kill(int(marker.read_text()), signal.SIGKILL)
+
+    asyncio.run(scenario())

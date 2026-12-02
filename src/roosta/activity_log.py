@@ -20,7 +20,7 @@ class ActivityLog:
     """Single window onto every scheduled AI process the dashboard spawns.
 
     Each spawn calls start(kind, label, source) -> id, then finish(id, status).
-    Entries live in memory (last MAX), append to activity.jsonl for durability,
+    Entries live in memory (active and last MAX completed), append to activity.jsonl for durability,
     and publish to subscriber queues so /api/activity/stream is live.
 
     `status` uses the same words as a task's status - running, success, error -
@@ -121,7 +121,6 @@ class ActivityLog:
         }
         self._entries[eid] = entry
         self._order.append(eid)
-        self._evict()
         self._record(entry)
         return eid
 
@@ -132,15 +131,17 @@ class ActivityLog:
         entry["session_id"] = session_id
         self._record(entry)
 
-    def finish(self, eid: str, status: str = "success", summary: str = "") -> None:
+    def finish(self, eid: str, status: str = "success", summary: str = "") -> bool:
         entry = self._entries.get(eid)
         if entry is None:
-            return
+            return False
         entry["status"] = status
         entry["summary"] = " ".join(str(summary or "").split())[: self.SUMMARY_CHARS]
         entry["finished"] = datetime.now(timezone.utc).isoformat()
         entry["duration"] = round(time.monotonic() - entry.pop("_t0", time.monotonic()), 1)
-        self._record(entry)
+        recorded = self._record(entry)
+        self._evict()
+        return recorded
 
     def session_ids(self) -> set[str]:
         """AI sessions the feed still links to, so their stores are kept."""
@@ -175,18 +176,24 @@ class ActivityLog:
         return {k: v for k, v in entry.items() if not k.startswith("_")}
 
     def _evict(self) -> None:
-        while len(self._order) > self.MAX:
-            old = self._order.pop(0)
-            self._entries.pop(old, None)
+        completed = [eid for eid in self._order if self._entries[eid].get("status") != "running"]
+        for eid in completed[:-self.MAX]:
+            self._order.remove(eid)
+            del self._entries[eid]
 
-    def _record(self, entry: dict) -> None:
+    def _record(self, entry: dict) -> bool:
         """Append the entry to the log, then publish it to live subscribers."""
         public = self._public(entry)
         try:
             ACTIVITY_FILE.parent.mkdir(parents=True, exist_ok=True)
             with ACTIVITY_FILE.open("a") as f:
                 f.write(json.dumps(public) + "\n")
+                if entry["kind"] == "skill" and entry["status"] == "interrupted":
+                    f.flush()
+                    os.fsync(f.fileno())
+            recorded = True
         except OSError:
-            pass  # durability is best-effort; never crash a run over a log line
+            recorded = False
         for q in list(self._subs):
             q.put_nowait(dict(entry))
+        return recorded

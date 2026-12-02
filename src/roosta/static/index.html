@@ -432,6 +432,7 @@
                 </label>
             </div>
         </div>
+        <div id="cancel-result" role="status" aria-live="polite"></div>
         <div class="list-group list-group-flush task-list" id="tasks">
             <div class="empty-state">Loading...</div>
         </div>
@@ -845,7 +846,7 @@
                 return `<button class="btn btn-sm btn-outline-danger task-action" data-cancel="${esc(t.id)}">Cancel</button>`;
             }
             if (t.status === 'running') {
-                return '<button class="btn btn-sm btn-primary task-action" disabled>Running</button>';
+                return `<button class="btn btn-sm btn-outline-danger task-action" data-cancel="${esc(t.id)}" data-run-id="${esc(t.run_id)}">Cancel</button>`;
             }
             return `<button class="btn btn-sm btn-primary task-action" data-run="${esc(t.id)}">Run</button>`;
         }
@@ -1026,13 +1027,21 @@
             }
         }
 
-        async function cancelQueued(id, btn) {
+        async function cancelRun(id, btn) {
             btn.disabled = true;
             btn.textContent = 'Cancelling';
+            const result = document.getElementById('cancel-result');
+            result.textContent = `Cancelling ${id}…`;
+            const runId = btn.dataset.runId;
             try {
-                await fetch(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+                const base = `/api/tasks/${encodeURIComponent(id)}`;
+                const url = runId ? `${base}/runs/${encodeURIComponent(runId)}/cancel` : base + '/cancel';
+                const response = await fetch(url, {method: 'POST'});
+                if (!response.ok) throw new Error((await response.json()).error || 'Check the worker status.');
+                result.textContent = runId ? `${id} interrupted. Completed actions still apply.` : `Queued run of ${id} cancelled.`;
             } catch (e) {
-                console.error('Failed to cancel queued task:', e);
+                result.textContent = `Cancellation of ${id} could not be confirmed. ${e.message}`;
+                btn.disabled = false; btn.textContent = 'Cancel';
             }
             refresh();
         }
@@ -1112,7 +1121,7 @@
             const run = event.target.closest('[data-run]');
             if (run) { event.stopPropagation(); runNow(run.dataset.run, run); return; }
             const cancel = event.target.closest('[data-cancel]');
-            if (cancel) { event.stopPropagation(); cancelQueued(cancel.dataset.cancel, cancel); return; }
+            if (cancel) { event.stopPropagation(); cancelRun(cancel.dataset.cancel, cancel); return; }
             const fire = event.target.closest('[data-fire]');
             if (fire) { event.stopPropagation(); fireWorker(fire.dataset.fire, fire); return; }
             if (event.target.closest('a[href]')) return;  // the 1:1 link navigates, it doesn't toggle

@@ -304,11 +304,14 @@ async def reply(router, state, message, history):
     while True:
         event = await handle.events.get()
         kind = event["kind"]
+        interrupted = kind == "error" and event.get("payload", {}).get("interrupted") is True
         if kind == "text":
             parts.append(event["text"])
-        elif kind in {"reply_end", "done", "defer", "pause"}:
+        elif interrupted or kind in {"reply_end", "done", "defer", "pause"}:
             # Match the desktop visibleReply boundary even for incomplete control JSON.
             visible = re.split(r"<<<(?:STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>", "".join(parts), 1)[0].strip()
+            if interrupted:
+                return (visible + "\n\n" + event["payload"]["reason"]).strip()
             if kind == "pause":
                 return (visible + "\n\n" + approval).strip()
             return visible or "Turn finished. " + location

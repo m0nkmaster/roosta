@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.0 - 2026-12-02
+
+- Cancel a running reply from the Assistant’s More menu or a running worker from Workers. Interrupted replies keep their visible text in Chats and Telegram. Workers keep their schedules, and cancelling a sensor retry keeps its last failure visible on the board. Completed actions still apply.
+
 ## 0.25.1 - 2026-12-01
 
 - Interrupted approvals now ask you to check the destination before retrying. Chats caught by a restart tell you when to resend, and Telegram releases its AI readiness checks during shutdown.

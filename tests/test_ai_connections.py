@@ -543,7 +543,7 @@ def test_cursor_worker_keeps_allocated_session_when_stream_fails(accounts, tmp_p
     connection = accounts[0]('cursor')
     task = task_config.TaskConfig(id='x', skill='skill', dir=str(tmp_path), connection=connection['id'])
 
-    async def create_chat(*args):
+    async def create_chat(*args, **kwargs):
         return 'chat-9'
 
     async def failed_spawn(*args, **kwargs):
@@ -1258,7 +1258,7 @@ def test_cursor_cancel_during_create_chat_cleans_only_its_run(accounts, tmp_path
     cursor = accounts[0]('cursor')
     started = asyncio.Event()
 
-    async def create_chat(binary, env, workspace):
+    async def create_chat(binary, env, workspace, *, probe=False):
         started.set()
         await asyncio.Future()
 
@@ -1805,7 +1805,7 @@ def test_cursor_turn_creates_its_chat_and_takes_the_prompt_as_an_argument(accoun
     store = (config / 'chats').resolve()
     (store / 'existing-chat').touch()
     run.args = [sys.executable, '-c', 'import sys,json; print(json.dumps({"type":"result","result":sys.argv[1:]}))']
-    async def create_chat(binary, env, workspace): return 'chat-9'
+    async def create_chat(binary, env, workspace, *, probe=False): return 'chat-9'
     monkeypatch.setattr(ai_backend.cursor_agent, 'create_chat', create_chat)
     async def consume(): return ''.join([line async for line in ai_backend.stream(run, 'the prompt', maximum=5)])
     assert json.loads(asyncio.run(consume()))['result'] == ['--resume', 'chat-9', 'the prompt']
@@ -1943,3 +1943,120 @@ def test_board_recognises_saved_account_and_pending_browser_signin(accounts, mon
     auth.parent.mkdir(parents=True)
     auth.write_text(json.dumps({'openai': {'refresh': 'fixture-only'}}))
     assert board.setup_item()['id'] == board.SETUP_ITEM_ID
+
+
+def test_owned_timeout_reaps_helper_spawned_by_term_handler(accounts, tmp_path):
+    from roosta import worker_processes
+
+    run = ai_backend.prepare(accounts[0]()["id"], str(tmp_path))
+    marker = tmp_path / "helper"
+    leader = """
+import os, pathlib, signal, subprocess, sys
+def stop(*args):
+    helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+    pathlib.Path(sys.argv[1]).write_text(str(helper.pid))
+    os._exit(0)
+signal.signal(signal.SIGTERM, stop)
+print("ready", flush=True)
+signal.pause()
+"""
+    run.backend = ai_backend.CLAUDE
+    run.args = [sys.executable, "-c", leader, str(marker)]
+
+    async def scenario():
+        owner = worker_processes.WorkerProcesses()
+        owner.activate()
+        try:
+            stream = ai_backend.stream(run, "test", idle=.5)
+            assert await anext(stream) == "ready\n"
+            with pytest.raises(ValueError, match="stopped responding"):
+                await anext(stream)
+            inspect = (worker_processes._darwin_process if sys.platform == "darwin"
+                       else worker_processes._linux_process)
+            assert inspect(int(marker.read_text())) is None
+        finally:
+            owner.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("during_grace", [False, True])
+def test_shutdown_of_approved_sender_bounds_exited_leaders_pipes(accounts, tmp_path, monkeypatch, during_grace):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    key = accounts[0]("anthropic", auth="system")["id"]
+    router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    router._paused["draft"] = {"item_id": "item", "connection": key, "action": {
+        "kind": "message", "target": "outbox", "draft": "Hello"}}
+    run = ai_backend.ConnectionRun({"id": key}, ai_backend.CLAUDE, ["fixture"], {}, str(tmp_path))
+    monkeypatch.setattr(ai_backend, "prepare", lambda *args, **kwargs: run)
+    monkeypatch.setattr(app, "chat_router", router)
+    monkeypatch.setattr(app, "shutting_down", False)
+    monkeypatch.setattr(app, "telegram_task", None)
+
+    async def scenario():
+        ready, exit_leader, pipe = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def readline():
+            if during_grace:
+                raise ValueError("early stream failure")
+            ready.set()
+            await pipe.wait()
+            return b""
+
+        async def wait():
+            ready.set()
+            await exit_leader.wait()
+            raise asyncio.TimeoutError  # An existing waiter's pipes are still open.
+
+        class Process:
+            pid = 1234
+            returncode = None if during_grace else 0
+            stdin = SimpleNamespace(write=Mock(), drain=AsyncMock(), close=Mock())
+            stdout = SimpleNamespace(readline=readline)
+            stderr = asyncio.StreamReader()
+            _transport = SimpleNamespace(close=Mock())
+
+            async def communicate(self):
+                await pipe.wait()
+
+        proc = Process()
+        proc.wait = wait
+        signals = []
+        monkeypatch.setattr(os, "killpg", lambda pid, sig: signals.append((sig, proc.returncode)))
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
+        approval = asyncio.create_task(router.approve("draft", True, None))
+        try:
+            await asyncio.wait_for(ready.wait(), 2)
+            proc.returncode = 0
+            sender, = app.begin_shutdown()
+            exit_leader.set()
+            done, _ = await asyncio.wait({sender}, timeout=2)
+            assert done and sender.cancelled()
+            assert await approval == {"ok": False, "delivery": "unknown"}
+            assert all(code is None for _, code in signals)
+            proc._transport.close.assert_called_once()
+            assert proc not in ai_backend.LIVE_PROCESSES and not ai_backend.ACTIVE_CONNECTIONS[key]
+        finally:
+            pipe.set()
+            exit_leader.set()
+            await asyncio.gather(approval, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_exited_probe_still_signals_its_group(accounts, tmp_path, monkeypatch):
+    import signal
+
+    run = ai_backend.prepare(accounts[0]()["id"], str(tmp_path), probe=True)
+    run.backend = ai_backend.CLAUDE
+    run.args = [sys.executable, "-c", "import os; print(os.getpid())"]
+    signals = []
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: signals.append((pid, sig)))
+
+    async def scenario():
+        pid, = [int(line) async for line in ai_backend.stream(run, "test")]
+        assert signals == [(pid, signal.SIGKILL)]
+
+    asyncio.run(scenario())
