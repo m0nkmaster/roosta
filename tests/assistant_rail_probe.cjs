@@ -1,0 +1,107 @@
+// Drive the native button through Chrome's debugging pipe without a listening socket.
+const assert = require('node:assert/strict');
+const {spawn} = require('node:child_process');
+const {writeFileSync} = require('node:fs');
+const {join} = require('node:path');
+const [chrome, url, width, directory] = process.argv.slice(2);
+const browser = spawn(chrome, ['--headless', '--disable-gpu', '--no-sandbox', '--remote-debugging-pipe',
+  '--disable-background-networking', '--allow-file-access-from-files', '--user-data-dir=' + join(directory, 'browser')],
+  {stdio:['ignore', 'ignore', 'inherit', 'pipe', 'pipe']});
+
+const replies = browser.stdio[4].setEncoding('utf8')[Symbol.asyncIterator]();
+let sequence = 0, pending = '', sessionId;
+async function call(method, params = {}) {
+  const id = ++sequence;
+  browser.stdio[3].write(JSON.stringify({id, method, params, sessionId}) + '\0');
+  for (;;) {
+    const end = pending.indexOf('\0');
+    if (end === -1) {
+      const {value, done} = await replies.next();
+      assert(!done, 'Chrome closed its debugging pipe');
+      pending += value;
+      continue;
+    }
+    const message = JSON.parse(pending.slice(0, end));
+    pending = pending.slice(end + 1);
+    if (message.id !== id) continue;
+    assert(!message.error, JSON.stringify(message.error));
+    return message.result;
+  }
+}
+async function evaluate(expression) {
+  const response = await call('Runtime.evaluate', {expression, awaitPromise:true, returnByValue:true});
+  assert(!response.exceptionDetails, response.exceptionDetails?.exception?.description);
+  return response.result.value;
+}
+async function key(key, code, virtualKey, text) {
+  for (const type of ['keyDown', 'keyUp']) {
+    await call('Input.dispatchKeyEvent', {type, key, code, windowsVirtualKeyCode:virtualKey,
+      ...(type === 'keyDown' && text ? {text} : {})});
+  }
+}
+
+async function test() {
+  const {targetId} = await call('Target.createTarget', {url:'about:blank'});
+  ({sessionId} = await call('Target.attachToTarget', {targetId, flatten:true}));
+  await call('Emulation.setDeviceMetricsOverride', {width:Number(width), height:800, deviceScaleFactor:1, mobile:false});
+  await call('Page.navigate', {url});
+  await evaluate(`new Promise(resolve => {
+    if (document.readyState === 'complete') resolve(); else addEventListener('load', resolve, {once:true});
+  })`);
+  await evaluate(`
+    const inputNode = document.querySelector('#input'), button = document.querySelector('#toggle-rail');
+    const rail = document.getElementById(button.getAttribute('aria-controls'));
+    const rect = el => el.getBoundingClientRect();
+    const span = el => innerWidth > 650 ? rect(el).width : rect(el).height;
+    function typeDraft(text) {
+      inputNode.value = text;
+      inputNode.dispatchEvent(new Event('input', {bubbles:true}));
+    }
+    typeDraft('How is the release looking?');
+    document.getElementById('send-message').click();
+    chunk('The checklist is ready');
+    typeDraft('Which item comes next?');
+    const reply = document.querySelector('.msg.ai:last-child .bubble');
+    const original = span(pane);
+  `);
+  // Tab to the disclosure from the top of the real page.
+  for (let tabs = 0; tabs < 30 && !await evaluate('document.activeElement === button'); tabs++) {
+    await key('Tab', 'Tab', 9);
+  }
+  const stages = [
+    {expanded:true, text:'The checklist is ready', next:['Enter', 'Enter', 13, '\r'], chunk:' for review'},
+    {expanded:false, text:'The checklist is ready for review', next:[' ', 'Space', 32, ' '], chunk:' today.'},
+    {expanded:true, text:'The checklist is ready for review today.'}
+  ];
+  for (const {expanded, text, next, chunk} of stages) {
+    const state = await evaluate(`({
+      expanded:button.getAttribute('aria-expanded'), focused:document.activeElement === button,
+      label:button.textContent, fits:rect(button).left >= 0 && rect(button).right <= innerWidth &&
+        rect(button).top >= 0 && rect(button).bottom <= innerHeight,
+      rail:rail.getClientRects().length > 0, divider:document.querySelector('#inbox-divider').getClientRects().length > 0,
+      pane:span(pane), original, available:span(document.querySelector('.main')),
+      selection:rail.querySelector('.active')?.dataset.id, item:new URLSearchParams(location.search).get('item'),
+      draft:inputNode.value, mounted:inputNode.isConnected && reply.isConnected, text:reply.textContent,
+      sent:submissions.map(s => s.item_id)
+    })`);
+    assert.equal(state.expanded, String(expanded));
+    assert.equal(state.label, (expanded ? 'Hide' : 'Show') + ' inbox and chats');
+    assert(state.focused && state.fits && state.mounted);
+    assert.equal(state.rail, expanded);
+    assert.equal(state.divider, expanded && Number(width) > 650);
+    assert.equal(state.selection, 'chat:0123456789ab');
+    assert.equal(state.item, state.selection);
+    assert.deepEqual(state.sent, [state.selection]);
+    assert.equal(state.draft, 'Which item comes next?');
+    if (expanded) assert.equal(state.pane, state.original);
+    else assert(state.pane > state.original && Math.abs(state.pane - state.available) <= 1);
+    assert.equal(state.text, text);
+    if (next) {
+      const {data} = await call('Page.captureScreenshot');
+      writeFileSync(join(directory, expanded ? 'expanded.png' : 'collapsed.png'), Buffer.from(data, 'base64'));
+      await key(...next);
+      await evaluate(`chunk(${JSON.stringify(chunk)})`);
+    }
+  }
+}
+test().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => browser.kill());

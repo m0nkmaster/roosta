@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.28.0 - 2026-12-02
+
+- Hide the Assistant’s inbox and chats to give the current conversation more room. Showing the list again keeps your place, draft and streaming reply.
+
 ## 0.27.2 - 2026-12-02
 
 - Sending a blank approval edit keeps the original draft available to correct and send.
