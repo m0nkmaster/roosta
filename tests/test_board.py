@@ -596,6 +596,7 @@ def test_chat_creates_promised_card(monkeypatch, tmp_path, fake_chat_connection,
 
 def test_card_postscript_tolerance_does_not_execute_inline_examples_or_close_items():
     assert not cmod.extract_markers('Use <<<REMIND>>>{"title":"Example"} to illustrate it.')[1]
+    assert not cmod.extract_markers('Use <<<ERROR>>>{"reason":"example"} in this example.')[1]
     assert not cmod.extract_markers('Example:\n<<<DONE>>>{"acted":true}\nMore prose.')[1]
 
 
@@ -1263,7 +1264,8 @@ def test_persistent_chat_is_not_marked_handled_after_acting(monkeypatch, tmp_pat
     ]
 
 
-def test_item_chat_persists_visible_history(monkeypatch, tmp_path, fake_chat_connection):
+@pytest.mark.parametrize("fail_summary", [False, True])
+def test_item_chat_persists_visible_history(monkeypatch, tmp_path, fake_chat_connection, fail_summary):
     captured = {}
 
 
@@ -1291,17 +1293,29 @@ def test_item_chat_persists_visible_history(monkeypatch, tmp_path, fake_chat_con
 
     monkeypatch.setattr(cmod.asyncio, "create_subprocess_exec", fake_exec)
     history = cmod.ConversationHistoryStore(tmp_path / "chat-history.json")
+    topics = cmod.TopicStore(tmp_path / "topics.json")
+    if fail_summary:
+        write = topics.write
+        def fail_completion(data):
+            if data["item-1"]["turns"]:
+                raise OSError("topic completion failed")
+            write(data)
+        monkeypatch.setattr(topics, "write", fail_completion)
     router = cmod.ChatRouter(
         cmod.SessionMap(tmp_path / "sessions.json"),
         "/workspace",
-        persistent_history=history,
+        topics, persistent_history=history,
     )
 
     async def run():
         return [event async for event in router.run_turn(
             "item-1", {"id": "item-1"}, "What is the status?")]
 
-    asyncio.run(run())
+    if fail_summary:
+        with pytest.raises(OSError, match="topic completion failed"):
+            asyncio.run(run())
+    else:
+        asyncio.run(run())
 
     assert _texts(history.read("item-1")) == [
         {"role": "user", "text": "What is the status?"},

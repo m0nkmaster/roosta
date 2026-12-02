@@ -1087,6 +1087,28 @@ def test_telegram_actor_error_delivers_only_card_outcomes(reason):
         "Open /assistant?item=chat:123456789abc on your Roosta server."])
 
 
+@pytest.mark.parametrize("with_card", [False, True])
+def test_telegram_error_postscript(server, tmp_path, monkeypatch, fake_chat_connection, with_card):
+    from roosta.board_state import BoardState
+    router, history = server
+    router.board = BoardState(tmp_path)
+    lines = ["Partial response."]
+    if with_card:
+        lines.append('<<<REMIND>>>{"title":"Saved"}')
+    lines.extend(['<<<ERROR>>>{"reason":"private diagnostic"}', "Please try again."])
+
+    async def stream(run, prompt):
+        yield json.dumps({"type": "assistant", "timestamp_ms": 1,
+                          "message": {"content": [{"type": "text", "text": "\n".join(lines)}]}})
+    monkeypatch.setattr(chat.ai_backend, "stream", stream)
+    state = tg.State(42, 1, item="chat:123456789abc", pending={"text":"hello", "message_id":101})
+    reply = asyncio.run(tg.reply(router, state, "hello", history))
+    receipt = "Added to your board: Saved\n\n" if with_card else ""
+    assert reply == (receipt + "Roosta could not finish the reply. Check the chat and your AI connection. "
+                     "Open /assistant?item=chat:123456789abc on your Roosta server.")
+    assert history.read(state.item)[-1]["text"] == receipt + "The Assistant could not finish this reply."
+
+
 @pytest.mark.parametrize("actor_error", ["first", "last", None])
 def test_telegram_draft_conflict_with_actor_error(server, tmp_path, monkeypatch, fake_chat_connection, actor_error):
     from roosta.board_state import BoardState

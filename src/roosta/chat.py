@@ -223,10 +223,10 @@ def extract_markers(text: str) -> tuple[str, list[dict]]:
     markers = []
     boundary = len(text)
     for start, end, kind, payload in lines:
-        if kind not in {"remind", "pause"} and not _CONTROL_END.fullmatch(text, end):
+        if kind not in {"remind", "pause", "error"} and not _CONTROL_END.fullmatch(text, end):
             if len(lines) == 1:
                 continue  # An example with a postscript cannot act on the current item.
-            kind = "error" if kind == "error" else "invalid"
+            kind = "invalid"
             payload = {"reason": "Non-final chat control. No item action was applied."}
         if not isinstance(payload, dict):
             payload = {}
@@ -1339,25 +1339,29 @@ class ChatRouter:
                 control_length = len(assembled[len(prefix):].strip())
                 prose = visible_text.rstrip()[:-control_length]
             prose = (completed_text + prose).strip()
-            if self._topics:
-                self._topics.finish(item_id, markers[-1].get("thread_summary") if markers else None)
             controls = [m for m in markers if m["control"] != "remind"]
-            if len(controls) > 1:
+            actor_error = any(m["control"] == "error" for m in controls)
+            if actor_error:
+                prose = ""
+                term = {"kind": "error", "payload": {"reason": "The Assistant could not finish this reply."}}
+            elif len(controls) > 1:
                 term = {"kind": "error", "payload": {"reason": "Conflicting chat controls. No approval or item action was applied."}}
             else:
                 term = terminal_event(controls[0] if controls else None, now)
+            card_turn = any(m["control"] in {"remind", "pause"} for m in markers)
+            if self._persistent_history and not card_turn:
+                self._persistent_history.append(item_id, "assistant", term["payload"]["reason"] if actor_error else prose)
+            if self._topics:
+                self._topics.finish(item_id, markers[-1].get("thread_summary") if markers else None)
             notes, errors = [], []
             for marker in markers:
                 if marker["control"] == "remind":
                     saved, note = self._create_card(marker, now)
                     (notes if saved else errors).append(note)
-            card_turn = any(m["control"] in {"remind", "pause"} for m in markers)
             if errors and term["kind"] == "reply_end":
                 term = {"kind": "error", "payload": {"reason": " ".join(errors)}}
             else:
                 notes.extend(errors)
-            if self._persistent_history and not card_turn:
-                self._persistent_history.append(item_id, "assistant", prose)
             try:
                 if term["kind"] == "defer":
                     self.board.snooze(item_id, term["payload"]["until"])
@@ -1370,7 +1374,7 @@ class ChatRouter:
             except (OSError, ValueError):
                 reason = "Could not snooze this item." if term["kind"] == "defer" else "Could not finish closing this item."
                 term = {"kind": "error", "payload": {"reason": reason}}
-            if card_turn and term["kind"] == "error" and not any(m["control"] == "error" for m in controls):
+            if card_turn and term["kind"] == "error" and not actor_error:
                 term["card_error"] = True
             term["run_id"] = run_id
             if term["kind"] == "pause":
