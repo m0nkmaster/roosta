@@ -747,7 +747,7 @@ def test_history_failure_before_replace_preserves_prior_messages(tmp_path, monke
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_approve_sends_normalised_edited_action(monkeypatch, tmp_path, fake_chat_connection):
+def test_blank_approval_edit_keeps_draft_for_corrected_send(monkeypatch, tmp_path, fake_chat_connection):
     captured = {}
 
 
@@ -777,7 +777,14 @@ def test_approve_sends_normalised_edited_action(monkeypatch, tmp_path, fake_chat
         },
     }
 
+    action = router._paused["run-1"]["action"].copy()
+    rejected = asyncio.run(router.approve("run-1", True, ""))
+    assert rejected == {"ok": False, "sent": False, "pending": action, "reason": "invalid approved action"}
+    assert router.pending_approvals() == {"item-1": [{**action, "run_id": "run-1"}]}
+    assert not fake_chat_connection
+
     result = asyncio.run(router.approve("run-1", True, "Edited"))
+    assert not router.pending_approvals()
 
     assert result == {"ok": True, "sent": True, "kind": "message", "summary": ""}
     prompt = captured["args"][-1]
