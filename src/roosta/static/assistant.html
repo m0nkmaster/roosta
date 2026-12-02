@@ -351,7 +351,7 @@ const documentHref=(path,itemId)=>{
   return href;
 };
 const visibleReply=s=>String(s||'').replace(
-  /<<<(STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>[\s\S]*$/,'');
+  /(?:\n?[ \t]*```[\w-]*\s*)?<<<(STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>[\s\S]*$/,'');
 const ctas=(links,documents,itemId)=>{
   const external=(links||[]).map(l=>
     `<a class="cta" href="${escAttr(l.url)}" target="_blank" rel="noopener">${esc(l.label)}&nbsp;↗</a>`);
@@ -2060,13 +2060,17 @@ function handle(id,ev,ai){
     if(!ai._got) b.innerHTML='';
     b.insertAdjacentHTML('beforeend',`<div class="err-line">${esc((ev.payload||{}).reason||'Failed')}</div>`);
   }
-  else if(ev.kind==='reply_end'||ev.kind==='_close'){
+  for(const note of ev.payload?.card_notes||[]){
+    b.insertAdjacentHTML('beforeend',`<div class="mt-2 text-secondary" role="status">${esc(note)}</div>`);
+  }
+  if(ev.payload?.card_notes) ai._noted=true;
+  if(ev.kind==='reply_end'||ev.kind==='_close'){
     if(ev.payload&&ev.payload.learned) showLearned(ai,ev.payload.learned,id);
     if(!ai._got&&!b.hasChildNodes()) b.innerHTML='<span class="err-line">No reply.</span>';
     if(ev.kind==='_close'){
       ai._closed=true;
       const visible=visibleReply(ai._raw).trim();
-      if(visible||ai._interrupted) c.historyCount+=1;
+      if(visible||ai._interrupted||ai._noted) c.historyCount+=1;
     }
   }
   scrollLog(c);

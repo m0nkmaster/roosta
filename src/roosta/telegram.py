@@ -21,7 +21,7 @@ import httpx
 
 from roosta import ai_connections, ai_runtime, paths, skills
 from roosta.board import ai_setup_item
-from roosta.chat import ConversationHistoryStore, is_general_chat_id
+from roosta.chat import ConversationHistoryStore, extract_marker, is_general_chat_id
 from roosta.chat_items import GENERAL_CHAT_ITEM
 
 log = logging.getLogger(__name__)
@@ -307,10 +307,10 @@ async def reply(router, state, message, history):
         interrupted = kind == "error" and event.get("payload", {}).get("interrupted") is True
         if kind == "text":
             parts.append(event["text"])
-        elif interrupted or kind in {"reply_end", "done", "defer", "pause"}:
-            # Match the desktop visibleReply boundary even for incomplete control JSON.
-            visible = re.split(r"<<<(?:STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>", "".join(parts), 1)[0].strip()
-            if interrupted:
+        elif interrupted or "card_notes" in event.get("payload", {}) or kind in {"reply_end", "done", "defer", "pause"}:
+            prose, _ = extract_marker("".join(parts))
+            visible = "\n\n".join([prose.strip(), *event.get("payload", {}).get("card_notes", [])]).strip()
+            if kind == "error":
                 return (visible + "\n\n" + event["payload"]["reason"]).strip()
             if kind == "pause":
                 return (visible + "\n\n" + approval).strip()

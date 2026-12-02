@@ -13,10 +13,9 @@ from roosta import ai_backend, ai_connections, worker_processes
 if TYPE_CHECKING:
     from roosta.board_state import BoardState
 
-_MARKER = re.compile(
-    r"<<<(STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>(\{.*\})\s*(?:>>>)?\s*$",
-    re.DOTALL,
-)
+_MARKER = re.compile(r"(?:\n?[ \t]*```[\w-]*\s*)?<<<(STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>(\s*)")
+_MARKER_GAP = re.compile(r"\s*(?:>>>\s*)?(?:```\s*)?")
+_JSON = json.JSONDecoder()
 _CURSOR_CHAT_ID = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 )
@@ -201,22 +200,40 @@ class ToolRoundHold:
         return self._out(out) if out.strip() else ""
 
 
-def extract_marker(text: str) -> tuple[str, dict | None]:
-    """Split assembled assistant text into (prose, control-marker-or-None).
+def extract_markers(text: str) -> tuple[str, list[dict]]:
+    """Read consecutive controls, consuming whole JSON values (drafts can quote markers)."""
+    tag = _MARKER.search(text)
+    prose = text[:tag.start()] if tag else text
+    markers = []
+    while tag:
+        kind = tag[1].lower()
+        try:
+            payload, end = _JSON.raw_decode(text, tag.end())
+        except ValueError:
+            # Controls occupy individual lines. An invalid card must not swallow the next draft.
+            end = text.find("\n", tag.start(2))
+            payload, end = None, len(text) if end < 0 else end
+        if not isinstance(payload, dict):
+            payload = {}
+            if kind not in {"pause", "remind"}:
+                kind, payload = "error", {"reason": "Invalid chat control."}
+        following = _MARKER_GAP.match(text, end).end()
+        next_tag = _MARKER.match(text, following)
+        if not next_tag and following < len(text):
+            # Tolerate a postscript on a card line, without acting on inline examples
+            # or broadening when DONE/DEFER can close or hide the current item.
+            line_start = text.rfind("\n", 0, tag.start()) + 1
+            standalone = not text[line_start:tag.start()].strip() or tag[0].lstrip().startswith("```")
+            if kind not in {"remind", "pause"} or not standalone:
+                break
+        markers.append({**payload, "control": kind})
+        tag = next_tag
+    return prose, markers
 
-    The actor skill ends an actionable turn with a trailing
-    `<<<PAUSE>>>{json}` / `<<<DONE>>>{json}` / `<<<ERROR>>>{json}` marker.
-    """
-    m = _MARKER.search(text)
-    if not m:
-        return text, None
-    prose = text[: m.start()]
-    try:
-        payload = json.loads(m.group(2))
-    except json.JSONDecodeError:
-        payload = {}
-    payload["control"] = m.group(1).lower()
-    return prose, payload
+
+def extract_marker(text: str) -> tuple[str, dict | None]:
+    prose, markers = extract_markers(text)
+    return prose, markers[-1] if markers else None
 
 
 class JsonFile:
@@ -765,6 +782,8 @@ def terminal_event(marker: dict | None, now: datetime | None = None) -> dict:
         # The button label is display-only, so keep it to a word or two.
         if isinstance(verb, str) and re.fullmatch(r"[A-Za-z][A-Za-z ]{0,19}", verb.strip()):
             payload["verb"] = verb.strip()
+        if normalise_sender_action(payload) is None:
+            return {"kind": "error", "payload": {"reason": "No approval card was created. The draft is incomplete."}}
         return {"kind": "pause", "payload": payload}
     if c == "defer":
         until = normalise_defer_until(marker.get("until"), now)
@@ -778,8 +797,8 @@ def terminal_event(marker: dict | None, now: datetime | None = None) -> dict:
         # A new board card the user asked the chat to create ("remind me", "put this
         # on my board"). `due` null/"now" surfaces it immediately; a future
         # timezone-aware time parks it in the later lane until it is due.
-        title = str(marker.get("title", "")).strip()
-        if not title:
+        title = marker.get("title")
+        if not isinstance(title, str) or not title.strip():
             return {"kind": "error", "payload": {"reason": "reminder needs a title"}}
         raw_due = marker.get("due")
         due = None
@@ -788,7 +807,7 @@ def terminal_event(marker: dict | None, now: datetime | None = None) -> dict:
             if due is None:
                 return {"kind": "error", "payload": {"reason": "invalid reminder time"}}
         return {"kind": "remind", "payload": {
-            "title": title[:120],
+            "title": title.strip()[:120],
             "body": clip_body(marker.get("body", "")),
             "due": due,
         }}
@@ -1243,6 +1262,7 @@ class ChatRouter:
                     if (label := progress_label(ev)) is not None:
                         if ev["kind"] == "tool":
                             hold.feed(ev)
+                            assembled = ""  # Only the final answer can request card or item actions.
                         yield {"kind": "progress", "label": label, "run_id": run_id}
                         continue
                     # Claude splits a reply into one message per tool round; keep a
@@ -1266,14 +1286,30 @@ class ChatRouter:
             if tail:
                 visible_text += tail
                 yield {"kind": "text", "text": tail, "run_id": run_id}
-            if visible_text and self._persistent_history:
-                visible_prose, _ = extract_marker(visible_text)
-                self._persistent_history.append(item_id, "assistant", visible_prose)
-            _, marker = extract_marker(assembled)
+            _, markers = extract_markers(assembled)
             if self._topics:
-                summary = marker.get("thread_summary") if marker else None
-                self._topics.finish(item_id, summary)
-            term = terminal_event(marker, now)
+                self._topics.finish(item_id, markers[-1].get("thread_summary") if markers else None)
+            controls = [m for m in markers if m["control"] != "remind"]
+            if len(controls) > 1:
+                term = {"kind": "error", "payload": {"reason": "Conflicting chat controls. No approval or item action was applied."}}
+            else:
+                term = terminal_event(controls[0] if controls else None, now)
+            notes, errors = [], []
+            for marker in markers:
+                if marker["control"] == "remind":
+                    saved, note = self._create_card(marker, now)
+                    (notes if saved else errors).append(note)
+            card_turn = any(m["control"] in {"remind", "pause"} for m in markers)
+            if errors and term["kind"] == "reply_end":
+                term = {"kind": "error", "payload": {"reason": " ".join(errors)}}
+            else:
+                notes.extend(errors)
+            if self._persistent_history:
+                prose, _ = extract_marker(visible_text)
+                transcript = [prose.strip(), *notes]
+                if card_turn and term["kind"] == "error":
+                    transcript.append(str(term["payload"]["reason"]))
+                self._persistent_history.append(item_id, "assistant", "\n\n".join(transcript).strip())
             term["run_id"] = run_id
             if term["kind"] == "pause":
                 self._paused[run_id] = {
@@ -1284,24 +1320,37 @@ class ChatRouter:
                 }
             elif term["kind"] == "defer":
                 self.board.snooze(item_id, term["payload"]["until"])
-            elif term["kind"] == "remind":
-                # Persist the new board card, then end the reply normally: creating
-                # a reminder does not resolve the item the chat is currently about.
-                p = term["payload"]
-                self.board.add_reminder(p["title"], p.get("body", ""), p.get("due"))
-                term = {"kind": "reply_end", "run_id": run_id}
             elif (term["kind"] == "done" and term["payload"].get("acted")
                   and not item.get("persistent")):
                 # Resolve only when the actor actually DID something (acted:true), not
                 # on a plain answer. Persistent surfaces such as chats remain
                 # available after acting.
                 self.board.mark_handled(item_id, term["payload"].get("result", "Done"), item)
+            if notes or (card_turn and term["kind"] == "error"):
+                # Keep display receipts out of the action retained for approval.
+                term["payload"] = {**term.get("payload", {}), "card_notes": notes}
             if receipt_recorded:
                 failure = {"error": term["payload"]["reason"]} if term["kind"] == "error" else None
                 self._persistent_history.finish_invocation(item_id, receipt, failure)
                 if failure:
                     term["invocation_failure"] = failure
             yield term
+
+    def _create_card(self, marker: dict, now: datetime) -> tuple[bool, str]:
+        event = terminal_event(marker, now)
+        card = event["payload"]
+        if event["kind"] == "error":
+            return False, f"No board card was created: {card['reason']}."
+        try:
+            saved = self.board.add_reminder(card["title"], card["body"], card["due"])
+        except OSError:
+            saved = None
+        if not saved:
+            return False, f"Could not save board card: {card['title']}."
+        if card["due"]:
+            due = datetime.fromisoformat(card["due"])
+            return True, f"Scheduled for {due:%d %b %Y at %H:%M} UTC: {card['title']}"
+        return True, f"Added to your board: {card['title']}"
 
     async def approve(self, run_id: str, approved: bool, edit: str | None):
         if self.shutdown_requested:

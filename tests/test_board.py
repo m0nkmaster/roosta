@@ -542,7 +542,7 @@ def test_board_state_mark_handled_clears_matching_reminder(tmp_path):
     assert state.reminders() == []
 
 
-def test_run_turn_remind_marker_persists_card_and_ends_reply(monkeypatch, tmp_path, fake_chat_connection):
+def card_turn(monkeypatch, tmp_path, reply, *, store=True):
 
     class FakeProcess:
         returncode = 0
@@ -555,8 +555,7 @@ def test_run_turn_remind_marker_persists_card_and_ends_reply(monkeypatch, tmp_pa
                 yield b'{"type":"thinking","text":"private reasoning"}'
                 event = {
                     "type": "assistant",
-                    "message": {"content": [{"type": "text", "text":
-                        'Added a reminder.\n<<<REMIND>>>{"title":"Chase sign-off","due":null}'}]},
+                    "message": {"content": [{"type": "text", "text": reply}]},
                     "timestamp_ms": 1,
                 }
                 yield (json.dumps(event) + "\n").encode()
@@ -570,18 +569,87 @@ def test_run_turn_remind_marker_persists_card_and_ends_reply(monkeypatch, tmp_pa
 
     monkeypatch.setattr(cmod.asyncio, "create_subprocess_exec", fake_exec)
     router = cmod.ChatRouter(
-        cmod.SessionMap(tmp_path / "sessions.json"), "/workspace", board=BoardState(tmp_path))
+        cmod.SessionMap(tmp_path / "sessions.json"), "/workspace", board=BoardState(tmp_path if store else None),
+        persistent_history=cmod.ConversationHistoryStore(tmp_path / "history.json"))
 
     async def run():
         return [event async for event in router.run_turn(
             "item-1", {"id": "item-1"}, "Remind me to chase sign-off")]
 
     events = asyncio.run(run())
-    assert events[-1]["kind"] == "reply_end"
+    return router, events
+
+
+@pytest.mark.parametrize("suffix", ["\n```", "\nMore prose.", '\n<<<STATE>>>{"thread_summary":"saved"}'])
+def test_chat_creates_promised_card(monkeypatch, tmp_path, fake_chat_connection, suffix):
+    router, events = card_turn(monkeypatch, tmp_path,
+        'On your board.\n```json\n<<<REMIND>>>{"title":"Chase sign-off","due":null}' + suffix)
+    term = events[-1]
+    assert term["kind"] == "reply_end"
+    assert [card["title"] for card in router.board.reminders()] == ["Chase sign-off"]
+    assert term["payload"]["card_notes"] == ["Added to your board: Chase sign-off"]
+    assert router.conversation_history("item-1")[-1]["text"] == (
+        "On your board.\n\nAdded to your board: Chase sign-off")
     assert [e["label"] for e in events if e["kind"] == "progress"] == ["Tool started · read", "Tool finished · read"]
     assert "private" not in json.dumps(events)
-    reminders = router.board.reminders()
-    assert len(reminders) == 1 and reminders[0]["title"] == "Chase sign-off"
+
+
+def test_card_postscript_tolerance_does_not_execute_inline_examples_or_close_items():
+    assert not cmod.extract_markers('Use <<<REMIND>>>{"title":"Example"} to illustrate it.')[1]
+    assert not cmod.extract_markers('Example:\n<<<DONE>>>{"acted":true}\nMore prose.')[1]
+
+
+def test_chat_creates_cards_and_keeps_approval(monkeypatch, tmp_path, fake_chat_connection):
+    due = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    draft = 'Quote <<<REMIND>>>{"title":"Never create this"}'
+    pause = json.dumps({"kind": "message", "draft": draft, "target": "Sam"})
+    router, events = card_turn(monkeypatch, tmp_path,
+        'Draft ready.\n<<<REMIND>>>{"title":"Now"}\n<<<REMIND>>>' +
+        json.dumps({"title": "Tomorrow", "due": due}) + '\n<<<PAUSE>>>' + pause + '\n```')
+    term = events[-1]
+    assert term["kind"] == "pause"
+    approval, = router.pending_approvals()["item-1"]
+    assert approval == {"run_id": term["run_id"], "kind": "message", "draft": draft, "target": "Sam"}
+    active, later = board.split_due_reminders(router.board.reminders())
+    assert [card["title"] for card in active] == ["Now"]
+    assert [card["title"] for card in later] == ["Tomorrow"]
+    assert "Scheduled" in term["payload"]["card_notes"][1]
+
+
+@pytest.mark.parametrize(("marker", "reason"), [
+    ('<<<REMIND>>>{"title":null}', "title"),
+    ('<<<REMIND>>>{"title":"Call","due":"never"}', "time"),
+    ('<<<REMIND>>>{"title":"Call"}', "save"),
+    ('<<<PAUSE>>>{"kind":"message","draft":"Hello"}', "approval"),
+    ('<<<PAUSE>>>{broken', "approval"),
+])
+def test_chat_records_card_failure(monkeypatch, tmp_path, fake_chat_connection, marker, reason):
+    router, events = card_turn(monkeypatch, tmp_path, "Card ready.\n" + marker, store=False)
+    term = events[-1]
+    assert term["kind"] == "error"
+    assert reason in term["payload"]["reason"].lower()
+    assert term["payload"]["reason"] in router.conversation_history("item-1")[-1]["text"]
+    assert not router.board.reminders() and not router.pending_approvals()
+
+
+def test_card_write_failure_preserves_other_card_and_approval(monkeypatch, tmp_path, fake_chat_connection):
+    save = BoardState.add_reminder
+
+    def save_first(self, title, body, due):
+        if title == "Second":
+            raise OSError("disk full")
+        return save(self, title, body, due)
+
+    monkeypatch.setattr(BoardState, "add_reminder", save_first)
+    router, events = card_turn(monkeypatch, tmp_path,
+        '<<<REMIND>>>{"title":"First"}\n<<<REMIND>>>{"title":"Second"}\n'
+        '<<<REMIND>>>{broken\n<<<PAUSE>>>{"kind":"message","target":"Sam","draft":"Hello"}')
+    assert events[-1]["kind"] == "pause" and router.pending_approvals()["item-1"]
+    assert [card["title"] for card in router.board.reminders()] == ["First"]
+    notes = events[-1]["payload"]["card_notes"]
+    assert notes == ["Added to your board: First", "Could not save board card: Second.",
+                     "No board card was created: reminder needs a title."]
+    assert router.conversation_history("item-1")[-1]["text"] == "\n\n".join(notes)
 
 
 def test_split_due_reminders_partitions_now_and_future():

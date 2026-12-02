@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.27.3 - 2026-12-02
+
+- Chats confirm each saved board card and explain failed card creation. Approval drafts and reminders now appear even when a reply wraps its controls in a code fence or adds text after them.
+
 ## 0.27.2 - 2026-12-02
 
 - Sending a blank approval edit keeps the original draft available to correct and send.

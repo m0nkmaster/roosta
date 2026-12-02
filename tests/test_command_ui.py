@@ -8,7 +8,7 @@ from chrome_probe import run_probe
 from test_columns import STATIC, chrome_path
 
 
-def fixture_page(tmp_path, handoff=False, pending=False, project=False, without_commands=False):
+def fixture_page(tmp_path, handoff=False, pending=False, project=False, without_commands=False, card_probe=False):
     data = {
         'workers': [{'id': 'gardener', 'name': 'Garden keeper', 'skill': 'workspace-gardener', 'status': 'idle'},
                     {'id': 'assistant', 'name': 'Assistant', 'skill': 'assistant', 'status': 'running'}],
@@ -539,6 +539,46 @@ window.addEventListener('load',async()=>{
  const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
 });
 """
+    if card_probe:
+        probe = r"""
+window.addEventListener('load',async()=>{
+ const settle=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
+ let error=null;
+ try{
+  await settle();
+  const id=activeId, title='Follow up <today>';
+  streamEvents=[
+    {kind:'text',text:'Draft ready.\n```json\n<<<PAUSE>>>{"kind":"message"}\n```'},
+    {kind:'pause',payload:{kind:'message',draft:'Hello',target:'Sam',card_notes:['Added to your board: '+title]}},
+    {kind:'_close'}
+  ];
+  state.document.items=[{id:'remind-now',title,action_type:'task'}];
+  state.document.later=[{id:'remind-later',title:'Future card',snoozed_until:'2030-01-01T10:00:00Z'}];
+  const field=document.querySelector('#input');
+  field.value='Create a card';field.focus();
+  field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  await settle();
+  const bubble=convo(id).log.querySelector('.msg.ai:last-child .bubble');
+  if(!bubble || !bubble.textContent.includes('Added to your board: '+title) ||
+     /<<<|```/.test(bubble.textContent))throw Error('Missing receipt or visible control');
+  const draft=bubble.querySelector('.approval-draft'), send=bubble.querySelector('.aps');
+  draft.focus();if(document.activeElement!==draft || draft.value!=='Hello')throw Error('Draft unavailable');
+  send.focus();if(document.activeElement!==send || send.textContent!=='Send')throw Error('Approval unavailable');
+  if(requests.some(r=>r.url.endsWith('/approve')))throw Error('Unexpected send');
+  if(bubble.scrollWidth>bubble.clientWidth+1)throw Error('Card overflows bubble');
+  streamEvents=[{kind:'error',payload:{reason:'Could not save board card: Retry.',card_notes:[]}},{kind:'_close'}];
+  openItem(mintChatId());
+  const retry=document.querySelector('#input');retry.value='Retry the card';
+  retry.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await settle();
+  if(!convo(activeId).log.querySelector('.msg.ai:last-child .err-line')?.textContent.includes('Could not save'))
+    throw Error('Missing failure message');
+  document.querySelector('#tab-inbox').click();
+  if(document.querySelector('[data-id="remind-now"] .t')?.textContent!==title ||
+     document.querySelector('.later-title')?.textContent!=='Future card')throw Error('Board did not refresh');
+ }catch(e){error=e.stack||e.message;}
+ const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
+});
+"""
     (tmp_path / 'nav.js').write_text(nav)
     source = source.replace('/static/nav-count.js', (tmp_path / 'nav.js').as_uri())
     source = source.replace('/static/', STATIC.as_uri() + '/')
@@ -551,6 +591,12 @@ window.addEventListener('load',async()=>{
 @pytest.mark.parametrize('width', [1440, 480])
 def test_shared_command_interactions(tmp_path, width):
     result = run_probe(chrome_path(), fixture_page(tmp_path), width, 900, 'command-result')
+    assert result['error'] is None, result
+
+
+@pytest.mark.parametrize('width', [1440, 480])
+def test_chat_card_receipt_and_approval(tmp_path, width):
+    result = run_probe(chrome_path(), fixture_page(tmp_path, card_probe=True), width, 900, 'command-result')
     assert result['error'] is None, result
 
 

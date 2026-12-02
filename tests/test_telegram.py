@@ -1056,6 +1056,22 @@ def test_rejection_notice_checkpoint(tmp_path, server, monkeypatch, reason, deli
     start.assert_not_called()
 
 
+@pytest.mark.parametrize(("kind", "notes", "reason"), [
+    ("reply_end", ["Added to your board: Check schedule"], ""),
+    ("error", [], "No approval card was created. The draft is incomplete."),
+])
+def test_telegram_reply_includes_card_outcome(kind, notes, reason):
+    router = Mock()
+    router.active_items.return_value = []
+    router.approval_in_progress.return_value = False
+    events = asyncio.Queue()
+    router.start_turn.return_value.events = events
+    events.put_nowait({"kind": "text", "text": "Draft ready.\n```json\n<<<REMIND>>>{}"})
+    events.put_nowait({"kind": kind, "payload": {"reason": reason, "card_notes": notes}})
+    state = tg.State(42, 1, item="chat:123456789abc", pending={"text":"hello", "message_id":101})
+    assert asyncio.run(tg.reply(router, state, "hello", None)) == "Draft ready.\n\n" + (reason or notes[0])
+
+
 @pytest.mark.parametrize("already_saved", [False, True])
 def test_error_hides_partial_text_and_diagnostics(tmp_path, already_saved):
     async def run():
