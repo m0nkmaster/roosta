@@ -430,6 +430,14 @@ function writePreference(key,value){
   pendingPreferences.set(key,value);
   try{ flushPreferences(); }catch{} // Keep the binding ahead of its task if storage is full.
 }
+function writeDraftPart(kind,id,value){
+  writePreference('assistant-'+kind+':'+id,value);
+  if(value && isUnsentChat(id)) writePreference('assistant-displaced:'+id,true);
+}
+function retireDraft(id){
+  const key='assistant-displaced:'+id;
+  if(readPreference(key,false)) writePreference(key,null);
+}
 function storageNotice(){
   showClosedNotice('Browser storage is unavailable. Keep this page open and retry Send.',{heading:'Draft could not be verified',error:true});
 }
@@ -461,9 +469,7 @@ function draftKeys(){
   function attachSkillComposer(input, draft) {
     if (controllers.has(input)) return controllers.get(input);
     const storageKey = 'assistant-skill:' + draft;
-    const durable = draft !== 'new-chat-box';
     function restore(strict=false) {
-      if (!durable) return;
       let saved;
       try { saved = readPreference(storageKey, null, true); }
       catch (error) { if (strict) throw error; return; }
@@ -474,7 +480,8 @@ function draftKeys(){
     restore();
     function clearBinding() {
       bindings.delete(draft);
-      if (durable) writePreference(storageKey, null);
+      writePreference(storageKey, null);
+      if (draft === 'new-chat-box') writePreference('assistant-draft:'+draft, null);
     }
     const panel = el('div', '', 'skill-composer'); panel.hidden = true;
     const visibility = new MutationObserver(() => { if (input.hidden) close(); syncPanel(); });
@@ -511,10 +518,8 @@ function draftKeys(){
       else input.removeAttribute('aria-activedescendant');
     }
     function bind(choice) {
-      if (durable) {
-        choice = {...choice, draftToken: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')};
-        writePreference(storageKey, choice);
-      }
+      choice = {...choice, draftToken: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')};
+      writeDraftPart('skill',draft,choice);
       bindings.set(draft, choice);
       showBound();
     }
@@ -762,6 +767,7 @@ async function archiveChat(id){
     if(!response.ok) throw new Error();
     archived=(await response.json()).archived;
   }catch{ showClosedNotice('Try closing the chat again.',{heading:'Could not close chat',error:true}); return; }
+  if(archived) retireDraft(id);
   trackUsage('chat_archived',{});
   chats=chats.filter(r=>r.id!==id);
   if(activeId===id) openItem(NEW_CHAT); else renderRail();
@@ -902,7 +908,7 @@ function pendingUploads(id,strict=false){
     .map(u=>({id:u.id,name:u.name,size:Number(u.size)||0,image:u.image===true})):[];
 }
 function setPendingUploads(id,list){
-  writePreference('assistant-uploads:'+id,list.length?list:null);
+  writeDraftPart('uploads',id,list.length?list:null);
 }
 function uploadingState(id){ return uploadState[id]||(uploadState[id]={busy:[],errors:[]}); }
 function renderUploads(id){
@@ -1233,7 +1239,11 @@ async function load(){
   closed=d.document.closed||[];
   chatHistories=d.chat_histories&&typeof d.chat_histories==='object'?d.chat_histories:{};
   chatContexts=d.chat_contexts||{};
-  if(Array.isArray(d.chats)) chats=d.chats;
+  if(Array.isArray(d.chats)){
+    chats=d.chats;
+    for(const row of chats) retireDraft(row.id);
+  }
+  for(const [id,history] of Object.entries(chatHistories)) if(history.length) retireDraft(id);
   pendingApprovals=d.pending_approvals&&typeof d.pending_approvals==='object'?d.pending_approvals:{};
   chatProgress=d.chat_progress||{};
   activeChats=new Set(Array.isArray(d.active_chat_ids)?d.active_chat_ids:[]);
@@ -1318,15 +1328,9 @@ function renderChats(){
   // The open chat shows even before its first message reaches the server.
   const rows=isChatId(activeId)&&!isUnsentChat(activeId)&&!chats.some(r=>r.id===activeId)?[{id:activeId},...chats]:chats;
   const shown=rows.filter(r=>!query||[chatItem(r.id)?.title,r.preview,r.id].join(' ').toLowerCase().includes(query));
-  const ids=new Set();
-  for(const key of draftKeys()){
-    const match=/^assistant-(draft|uploads|context|skill|displaced):(.+)$/.exec(key);
-    if(!match) continue;
-    const [,kind,id]=match;
-    if(kind==='displaced' ? isChatId(id)&&readPreference(key,false) : isUnsentChat(id)) ids.add(id);
-  }
-  const drafts=[...ids].map(id=>{
-    if(activeId===id||chats.some(row=>row.id===id)) return '';
+  const drafts=[...draftKeys()].filter(key=>key.startsWith('assistant-displaced:')&&readPreference(key,false)).map(key=>{
+    const id=key.slice('assistant-displaced:'.length);
+    if(activeId===id||!isGeneralChatId(id)||chats.some(row=>row.id===id)) return '';
     const text=draftLabel(id);
     if(typeof text!=='string'||!text||!text.toLowerCase().includes(query)) return '';
     return `<div class="rail-item general-item thread-item" data-id="${escAttr(id)}"><div class="t">${esc(text.slice(0,80))}</div><div class="w">Unsent draft</div></div>`;
@@ -1444,9 +1448,6 @@ function refreshDocPane(){
 }
 function openItem(id){
   if(id!==activeId && !docEditor.leave()) return false;
-  if(id!==activeId && isUnsentChat(activeId) && draftLabel(activeId)){
-    writePreference('assistant-displaced:'+activeId,true);
-  }
   if(id===NEW_CHAT) id=mintChatId();
   if(id===NEW_HIRE) id=mintHireId();
   const persistent=isChatId(id);
@@ -1503,7 +1504,7 @@ function openItem(id){
       </div></div>`;
   if(!requestedFilesUsed&&id===requestedItem){
     requestedFilesUsed=true;
-    if(requestedContext||requestedFiles.length) writePreference('assistant-context:'+id,requestedFiles);
+    if(requestedContext||requestedFiles.length) writeDraftPart('context',id,requestedFiles.length?requestedFiles:null);
   }
   const contextToggle=document.getElementById('context-toggle');
   if(contextToggle) contextToggle.onclick=()=>setContextMenu(contextToggle.getAttribute('aria-expanded')!=='true');
@@ -1588,13 +1589,12 @@ function openItem(id){
   autosizeComposer(input);
   input.addEventListener('input',()=>{
     c.draftRevision++;
-    if(input.value) writePreference(draftKey,input.value);
-    else { writePreference(draftKey,null); writePreference('assistant-displaced:'+id,null); }
+    writeDraftPart('draft',id,input.value||null);
   });
   if(requestedAsk&&!requestedAskUsed&&id===requestedItem){
     requestedAskUsed=true;
     input.value=requestedAsk;
-    writePreference(draftKey,requestedAsk);
+    writeDraftPart('draft',id,requestedAsk);
     autosizeComposer(input);
     input.focus();
   }
@@ -1605,7 +1605,6 @@ function openItem(id){
     if(sendButton.disabled) return;
     const submitted=input.value, value=submitted.trim(), revision=c.draftRevision;
     const picker=window.roostaSkillComposers.for(input);
-    if(value && picker.selected() && isChatId(id)) writePreference('assistant-displaced:'+id,true);
     try{
       const bound=Boolean(picker.selected());
       if(bound) flushPreferences();
@@ -1629,7 +1628,7 @@ function openItem(id){
       if(controller.selected()!==binding) return;
       if(c.draftRevision===revision && current.value===submitted) current.value='';
       if(c.draftRevision===revision && readPreference(draftKey,'')===submitted){
-        writePreference(draftKey,null); writePreference('assistant-displaced:'+id,null);
+        writePreference(draftKey,null);
       }
       controller.clear(binding);
       autosizeComposer(current);
@@ -1760,19 +1759,21 @@ function send(id,message,extra={}){
     c.stream=ai; c.sequence=sequence;
     c.log.appendChild(ai); scrollLog(c); c.busy=true; activeChats.add(id); renderRail();
   }
+  function reconcileReceipt(){
+    userRow?.remove(); ai?.remove();
+    c.stream=null; c.busy=false; load();
+  }
   if(!queued) startReply();
   if(extra.invocation){ c.invocationPending=true; renderUploads(id); }
   const request=fetch('/api/board/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:payload});
   request.then(async res=>{
+      if(res.ok && extra.invocation) retireDraft(id);
       if(res.ok && extra.invocation && uploads.length){
         try{
           setPendingUploads(id,pendingUploads(id,true).filter(current=>!uploads.some(sent=>sent.id===current.id)));
         }catch{ storageNotice(); }
       }
-      if(res.status===204 && extra.invocation){
-        userRow?.remove(); ai?.remove();
-        c.stream=null; c.busy=false; load(); return;
-      }
+      if(res.status===204 && extra.invocation){ reconcileReceipt(); return; }
       if(res.status===202){
         const out=await res.json();
         c.queuedCount=Math.max(c.queuedCount,out.position||1);
@@ -1790,6 +1791,10 @@ function send(id,message,extra={}){
             writePreference(key,{...binding,draftToken:detail.retry_token});
             if(activeId===id) window.roostaSkillComposers.for(document.getElementById('input'))?.refresh();
           }
+        }
+        if(extra.draft_token && res.headers?.get('Roosta-Invocation-Receipt')===extra.draft_token){
+          retireDraft(id);
+          reconcileReceipt(); return;
         }
         throw new Error(detail.error||'Could not start ('+res.status+').');
       }
@@ -1980,12 +1985,22 @@ searchInput.addEventListener('input',()=>{
 document.querySelector('.rail-tabs').addEventListener('click',e=>{
   const tab=e.target.closest('[data-tab]'); if(tab) setRailTab(tab.dataset.tab); });
 const askBox=document.getElementById('ask-box');
-window.roostaSkillComposers.attach(askBox,'new-chat-box');
+const railPicker=window.roostaSkillComposers.attach(askBox,'new-chat-box');
+const railDraftKey='assistant-draft:new-chat-box';
+if(railPicker.selected()) askBox.value=readPreference(railDraftKey,'');
+askBox.addEventListener('input',()=>{
+  if(railPicker.selected()) writePreference(railDraftKey,askBox.value);
+});
 let newChatPending=false;
 function sendNewChat(){
   if(newChatPending) return;
   const message=askBox.value.trim(); if(!message) return;
-  const picker=window.roostaSkillComposers?.for(askBox), skill=picker?.selected();
+  try{
+    if(railPicker.refresh(Boolean(railPicker.selected()))){
+      askBox.value=readPreference(railDraftKey,''); return;
+    }
+  }catch{ storageNotice(); return; }
+  const skill=railPicker.selected();
   if(openItem(NEW_CHAT)===false) return;
   trackUsage('chat_started',{});
   if(skill){
@@ -1996,7 +2011,7 @@ function sendNewChat(){
     }
   }else send(activeId,message);
   askBox.value='';
-  picker?.clear(skill);
+  railPicker.clear(skill);
 }
 document.getElementById('send-new-chat').onclick=sendNewChat;
 askBox.addEventListener('keydown',e=>{
@@ -2026,7 +2041,7 @@ function submitBoundDraft(message,binding){
 window.roostaCommandChat=({message='',invocation=null,skill=null,contextPath='',send:shouldSend=true})=>{
   if(openItem(NEW_CHAT)===false) return false;
   const id=activeId;
-  if(contextPath){ writePreference('assistant-context:'+id,[contextPath]); renderContextFiles(id); }
+  if(contextPath){ writeDraftPart('context',id,[contextPath]); renderContextFiles(id); }
   const input=document.getElementById('input');
   if(shouldSend){
     const selected=invocation?.project?'Project refresh: '+invocation.project:'Explicit skill invocation';
@@ -2035,7 +2050,7 @@ window.roostaCommandChat=({message='',invocation=null,skill=null,contextPath='',
     if(skill || invocation?.project) submitBoundDraft(message,skill || invocation);
     else send(id,message,invocation?{invocation}:{});
   }else if(input){
-    input.value=message; writePreference('assistant-draft:'+id,message); autosizeComposer(input); input.focus();
+    input.value=message; writeDraftPart('draft',id,message||null); autosizeComposer(input); input.focus();
   }
   return true;
 };

@@ -354,7 +354,11 @@ const oldDrafts=[
   ['chat:bbbbbbbbbbbb','context',['notes/plan.md'],'notes/plan.md'],
   ['chat:cccccccccccc','skill',{...sample.skills[1],draftToken:'saved-token'},'research']
 ];
-for(const [id,part,value] of oldDrafts)localStorage.setItem('assistant-'+part+':'+id,JSON.stringify(value));
+for(const [id,part,value] of oldDrafts){
+  localStorage.setItem('assistant-'+part+':'+id,JSON.stringify(value));
+  localStorage.setItem('assistant-displaced:'+id,'true');
+}
+localStorage.setItem('assistant-context:chat:dddddddddddd',JSON.stringify(['archived.md']));
 sessionStorage.setItem(handoffKey,JSON.stringify({message:'New topic',send:false}));
 """
         probe = """
@@ -363,6 +367,7 @@ window.addEventListener('load',async()=>{
  try{
   boardUnavailable=false;await load();
   if(document.querySelector('#input').value!=='New topic')throw Error('Missing /chat topic');
+  if(document.querySelector('#rail [data-id="chat:dddddddddddd"]') || contextFor('chat:dddddddddddd')[0]!=='archived.md')throw Error('Archived context leaked into drafts or was discarded');
   for(const [id,part,value,label] of oldDrafts){
     const rows=document.querySelectorAll('#rail [data-id="'+id+'"]');
     if(rows.length!==1||!rows[0].textContent.includes(label))throw Error('Missing or duplicated '+part);
@@ -371,6 +376,12 @@ window.addEventListener('load',async()=>{
     if(activeId!==id || (part==='skill'?binding?.draftToken!==value.draftToken:
       part==='uploads'?pendingUploads(id)[0]?.id!==value[0].id:contextFor(id)[0]!==value[0]))throw Error('Wrong reopened '+part);
   }
+  const id=oldDrafts[1][0];
+  state.chat_histories[id]=[{role:'user',text:'First turn'}];state.chats=[{id}];
+  await load();
+  if(localStorage.getItem('assistant-displaced:'+id))throw Error('Recorded turn retained draft ownership');
+  delete state.chat_histories[id];state.chats=[];await load();
+  if(document.querySelector('#rail [data-id="'+id+'"]') || contextFor(id)[0]!=='notes/plan.md')throw Error('Archived chat rediscovered or lost context');
   if(requests.some(r=>r.url==='/api/board/chat'))throw Error('Reopening sent a draft');
  }catch(e){error=e.stack||e.message;}
  const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
@@ -570,6 +581,7 @@ def test_bound_draft_storage_failures_and_rail():
     composer = html[html.index('const pendingPreferences='):html.index('function trackUsage')]
     rail = html[html.index('function draftLabel('):html.index('function renderRail()')]
     submit = html[html.index('  const sendInput='):html.index('  sendButton.onclick=sendInput;')]
+    rail_box = html[html.index("const askBox="):html.index("document.getElementById('send-new-chat').onclick")]
     opening = html[html.index('function openItem(id)'):html.index('async function closeItem(id)')]
     subprocess.run(['node', '-e', 'global.window=globalThis;\n' + composer + rail + opening + '''
 const assert=require('node:assert/strict');
@@ -644,11 +656,11 @@ writePreference('assistant-context:'+id,['notes.md']);
   ]){
     writePreference('assistant-displaced:'+id,null);
     writePreference('assistant-context:'+id,null);
-    writePreference(key+id,value);picker.refresh();
-    // A fresh Assistant page after /chat has no earlier openItem transition or marker.
+    writeDraftPart(key.slice('assistant-'.length,-1),id,value);picker.refresh();
+    // Discovery survives a fresh page without an openItem transition.
     activeId='chat:000000000001';
     assert.match(renderChats(),new RegExp(label));
-    writePreference('assistant-displaced:'+id,true);
+    assert.equal(readPreference('assistant-displaced:'+id,false),true);
     assert.equal(renderChats().split('data-id="'+id+'"').length-1,1);
     chats.push({id});assert.equal(renderChats(),chatRailItem({id}));chats.pop();
     openItem(id);
@@ -656,8 +668,35 @@ writePreference('assistant-context:'+id,['notes.md']);
     const reopened=roostaSkillComposers.attach(element(),id);
     assert.deepEqual(reopened.selected(),key==='assistant-skill:'?value:undefined);
     assert.equal(posts.length,2);
+    retireDraft(id);activeId=null;
+    assert.doesNotMatch(renderChats(),/Unsent draft/);
+    assert.deepEqual(readPreference(key+id,null),value);
     writePreference(key+id,null);picker.refresh();
   }
+  const task='Use the rail skill', transfers=[];
+  function railPage(allowTransfer){
+    const field=element(), events={};
+    field.addEventListener=(name,callback)=>events[name]=callback;
+    const window={}, document={getElementById:()=>field,createElement:element};
+''' + composer + '''
+    const trackUsage=()=>{},openItem=()=>allowTransfer;
+    const submitBoundDraft=(value,skill)=>{transfers.push([value,skill]);return Promise.resolve(false);};
+    const send=()=>assert.fail('Explicit rail skill became ordinary chat');
+''' + rail_box + '''
+    return {field,events,railPicker,sendNewChat};
+  }
+  const firstPage=railPage(true);
+  firstPage.railPicker.bind(choice);firstPage.field.value=task;firstPage.events.input({});
+  const secondPage=railPage(false);
+  assert.equal(secondPage.field.value,task);
+  assert.equal(secondPage.railPicker.selected().path,choice.path);
+  secondPage.sendNewChat();assert.equal(transfers.length,0);
+  const thirdPage=railPage(true);
+  thirdPage.sendNewChat();
+  assert.equal(transfers.length,1);assert.equal(transfers[0][0],task);
+  assert.equal(transfers[0][1].id,choice.id);
+  assert.equal(values['assistant-draft:new-chat-box'],undefined);
+  assert.equal(values['assistant-skill:new-chat-box'],undefined);
   Object.defineProperty(global,'localStorage',{configurable:true,get(){throw Error('Storage disabled');}});
   input.value='Ordinary message';writePreference(draftKey,input.value);
   const ordinary=sendInput();
@@ -694,4 +733,42 @@ syncConversation('chat');syncConversation('chat');
 assert.equal(rows,1);assert.equal(scrolls,1);assert.equal(line.textContent,row.invocation_failure.error);
 line.textContent='Connection lost.';syncConversation('chat');syncConversation('chat');
 assert.equal(scrolls,2);assert.equal(line.textContent,row.invocation_failure.error);
+"""], check=True)
+
+
+def test_failed_replay_drops_only_provisional_rows():
+    html = (STATIC / 'assistant.html').read_text()
+    send = html[html.index('function send(id,message,extra='):html.index('function clearQueuedNotes(')]
+    subprocess.run(['node', '-e', send + """
+const assert=require('node:assert/strict');
+const activeChats=new Set(), activeId='chat', convo=()=>c;
+const pendingUploads=()=>[],contextFor=()=>[],attachmentsHtml=()=>'',stamp=()=>'',esc=s=>s;
+const trackUsage=()=>{},flushPreferences=()=>{},renderRail=()=>{},renderUploads=()=>{},scrollLog=()=>{};
+const isChatId=()=>false,isGeneralChatId=()=>true;
+let sendSequence=0,token='draft',retired=0;
+const retireDraft=()=>retired++;
+const rows=['saved receipt'],createRow=()=>({
+  bubble:{},querySelector(sel){return sel==='.bubble'?this.bubble:null;},
+  remove(){rows.splice(rows.indexOf(this),1);}
+});
+const document={createElement:createRow};
+const c={historyCount:1,log:{
+  querySelectorAll:()=>[],querySelector:()=>null,
+  insertAdjacentHTML(){this.lastElementChild=createRow();rows.push(this.lastElementChild);},
+  appendChild(row){rows.push(row);}
+}};
+const load=()=>activeChats.clear();
+const fetch=async()=>({ok:false,status:503,headers:new Headers(token?{'Roosta-Invocation-Receipt':token}:{}),
+  json:async()=>({error:'Provider stopped'})});
+(async()=>{
+  for(const header of ['draft','draft',null]){
+    token=header;
+    assert.equal(await send(activeId,'Run task',{invocation:{skill_id:'skill'},draft_token:'draft'}),false);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(c.historyCount,1);
+    if(header)assert.deepEqual(rows,['saved receipt']);
+    else assert.equal(rows[1].bubble.textContent,'Provider stopped');
+  }
+  assert.equal(retired,2);
+})().catch(error=>{console.error(error);process.exitCode=1;});
 """], check=True)

@@ -413,11 +413,14 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
             restored = router_at(workspace)
             monkeypatch.setattr(appmod, 'chat_router', restored)
             replay = await post()
+            header = 'Roosta-Invocation-Receipt'
             if failure_point == 'history_failure':
+                assert header not in first.headers and header not in replay.headers
                 assert first.status_code == replay.status_code == 503
                 assert 'disk full' in first.json()['error']
                 assert 'could not be verified' in replay.json()['error'] and not dispatched
                 return
+            assert replay.headers[header] == body['draft_token']
             if failure_point in ('after_dispatch', 'mid_stream'):
                 assert first.status_code == 200 and 'Provider stopped' in first.text
                 assert replay.status_code == 503 and replay.json() == {'error': 'Provider stopped'}
@@ -425,6 +428,7 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
                 assert len(dispatched) == 1
                 return
             assert first.status_code == replay.status_code == 503
+            assert first.headers[header] == body['draft_token']
             failure = replay.json()
             assert failure == first.json() and failure['error'] == 'Could not launch'
             assert restored.conversation_history(item)[0]['invocation_failure'] == failure

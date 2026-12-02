@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.8 - 2026-12-02
+
+- The new-chat rail restores its selected skill and task after navigation. Archived chats keep their document context without reappearing as unsent drafts.
+- Retrying a recorded skill failure shows the existing error once.
+
 ## 0.26.7 - 2026-12-02
 
 - Chats can reopen unsent files, document context and selected skills after a command starts a new chat from another page.

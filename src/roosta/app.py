@@ -1169,7 +1169,7 @@ async def api_board_chat(body: dict, request: Request = None):
                     recorded = entry.get("invocation_receipt", "")
                     if recorded.startswith(token + ":"):
                         if failure := entry.get("invocation_failure"):
-                            return JSONResponse(failure, status_code=503)
+                            return JSONResponse(failure, status_code=503, headers={"Roosta-Invocation-Receipt": token})
                         if entry.get("invocation_pending"):
                             return JSONResponse({"error": "The invocation outcome could not be verified. Check the conversation before starting another turn."}, status_code=503)
                         if recorded == receipt:
@@ -1234,7 +1234,9 @@ async def api_board_chat(body: dict, request: Request = None):
                 break
             if event["kind"] != "progress":
                 reason = event.get("payload", {}).get("reason") or "Invocation could not start."
-                return JSONResponse({"error": reason, **event.get("invocation_failure", {})}, status_code=503)
+                failure = event.get("invocation_failure", {})
+                headers = {"Roosta-Invocation-Receipt": token} if failure and token else None
+                return JSONResponse({"error": reason, **failure}, status_code=503, headers=headers)
 
     async def gen():
         while True:

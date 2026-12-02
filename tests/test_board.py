@@ -3714,7 +3714,8 @@ def test_chat_retrieval_lifecycle(monkeypatch, tmp_path):
 def test_chat_retrieval_controls():
     html = (STATIC_DIR / "assistant.html").read_text()
     settings = (STATIC_DIR / "settings.html").read_text()
-    js = (html[html.index("async function archiveChat"):html.index("function itemById")]
+    js = (html[html.index("const pendingPreferences="):html.index("function storageNotice")]
+          + html[html.index("async function archiveChat"):html.index("function itemById")]
           + html[html.index("function showClosedNotice"):html.index("let items=[]")]
           + settings[settings.index("async function loadClosedChats"):settings.index("\nloadClosedChats();")])
     node = shutil.which("node")
@@ -3746,7 +3747,11 @@ const calls=[],fetch=async(url,options)=>{
 const timers=[], setTimeout=(fn,ms)=>{timers.push({fn,ms});return timers.length;},clearTimeout=()=>{};
 const notice=()=>elements['closed-notices'].children.at(-1);
 (async()=>{
+  writePreference('assistant-displaced:'+id,true);
+  writePreference('assistant-context:'+id,['notes.md']);
   await archiveChat(id);
+  assert.equal(readPreference('assistant-displaced:'+id,false),false);
+  assert.deepEqual(readPreference('assistant-context:'+id,[]),['notes.md']);
   assert.equal(activeId,other);
   assert.deepEqual(chats,[{id:other}]);
   assert.ok(notice().innerHTML.includes('&lt;hello>'));

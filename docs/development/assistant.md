@@ -215,8 +215,8 @@ assistant task, sensor, pushed-notification and reminder sources.
 Commands confirm the selected source/file and a task/context before dispatching a new `chat:<12 hex>`
 conversation. The Assistant adapter preserves the previous chat draft; a cross-page handoff uses a
 per-tab, once-consumed random `sessionStorage` key, never an auto-send `ask` link. `/chat` alone only
-prefills a draft. Assistant consumes the handoff on the first successful board load. The Chats rail
-can reopen a local unsent chat by its original item id, including after a cross-page handoff when only uploads, document context or a skill binding remain. For an explicit invocation the route starts the HTTP 200 stream after recording the user message. Earlier errors return an unsuccessful status so the composer retains its binding and uploads. The desktop uses this same page/adapter; it has no second dispatcher.
+prefills a draft. The new-chat rail keeps its own selected skill and task across navigation until removal or transfer to a conversation. Assistant consumes the handoff on the first successful board load. The Chats rail
+can reopen a local unsent chat by its original item id, including after a cross-page handoff when only uploads, document context or a skill binding remain. Draft content marks a fresh chat for local discovery. Its first recorded turn retires that marker while preserving document context for restore. For an explicit invocation the route starts the HTTP 200 stream after recording the user message. Earlier errors return an unsuccessful status so the composer retains its binding and uploads. The desktop uses this same page/adapter; it has no second dispatcher.
 
 `POST /api/board/chat` optionally accepts `invocation: {skill_id}` or `{project: <README path>}`.
 Only this explicit path requires local/same-origin checks and a non-empty task (up to 16000
@@ -230,7 +230,7 @@ a fresh general chat. An account binding alone leaves it fresh if the first tran
 The browser sends its durable binding token as `draft_token`. The user transcript entry stores the
 receipt atomically with the message. Replaying the same successful submission returns 204.
 A pre-dispatch failure supplies a retry token when its outcome can be saved. A post-dispatch
-stream failure replays its recorded error without a retry token. Open tabs reconcile the recorded error by draft token even when the transcript length stays the same. If the final outcome could
+stream failure replays its recorded error without a retry token. A failed response with a saved receipt echoes the draft token in the `Roosta-Invocation-Receipt` header so the composer drops its provisional rows. Open tabs reconcile the recorded error by draft token even when the transcript length stays the same. If the final outcome could
 not be saved, replay reports that uncertainty and leaves the draft in place.
 A changed submission using a recorded token returns 409 and keeps the edits for a new selection.
 Any explicit invocation during an active turn returns 409 instead of queuing,
