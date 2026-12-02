@@ -2015,3 +2015,116 @@ def test_cancel_acknowledged_after_activity_window_fills(tmp_path, monkeypatch, 
             await runner.stop()
 
     asyncio.run(scenario())
+
+
+def test_owned_inspection_failure_holds_writer_until_retry(tmp_path, monkeypatch):
+    import sys
+    from roosta import ai_backend, worker_processes
+
+    denied, retry = threading.Event(), threading.Event()
+    snapshot = worker_processes._snapshot
+
+    def inspect(owned=()):
+        if owned and not retry.is_set():
+            denied.set()
+            raise PermissionError("inspection unavailable")
+        return snapshot(owned)
+
+    monkeypatch.setattr(worker_processes, "_snapshot", inspect)
+    run = ai_backend.ConnectionRun({"id": "test", "provider": "anthropic"}, ai_backend.CLAUDE,
+        [sys.executable, "-c", "import time; time.sleep(20)"], {}, str(tmp_path))
+    monkeypatch.setattr(ai_backend.connections, "get", lambda *args, **kwargs: run.connection)
+
+    async def execute(task):
+        with pytest.raises(ValueError, match="stopped responding"):
+            async for _ in ai_backend.stream(run, "test", idle=.1):
+                pass
+        return "error", {}, "idle timeout", ""
+
+    async def scenario():
+        runner = make_runner(tmp_path, [task_config.TaskConfig(id="w", skill="w", interval=3600,
+                                                               writer=True, connection="test")], execute)
+        runner.start()
+        proc = None
+        try:
+            await wait_until(lambda: ai_backend.LIVE_PROCESSES)
+            proc, = ai_backend.LIVE_PROCESSES
+            await wait_until(denied.is_set)
+            assert proc in ai_backend.LIVE_PROCESSES
+            assert proc.returncode is None and runner._writer_lock.locked()
+            retry.set()
+            await wait_until(lambda: runner.get_state("w")["status"] == "error", timeout=5)
+            assert proc.returncode is not None and proc not in ai_backend.LIVE_PROCESSES
+            assert not runner._writer_lock.locked()
+        finally:
+            retry.set()
+            await runner.stop()
+            if proc and proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+
+    asyncio.run(scenario())
+
+
+def test_shutdown_joins_manual_writer_cleanup(tmp_path, monkeypatch):
+    from roosta import worker_processes
+
+    async def scenario():
+        started, checking, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def execute(task):
+            started.set()
+            await asyncio.Future()
+
+        async def check(owner):
+            checking.set()
+            await release.wait()
+
+        monkeypatch.setattr(worker_processes.WorkerProcesses, "stop", check)
+        runner = make_runner(tmp_path, [task_config.TaskConfig(id="w", skill="w", interval=3600, writer=True)], execute)
+        runner.start()
+        await asyncio.wait_for(started.wait(), 1)
+        owner, = worker_processes._active_roots
+        cancel = asyncio.create_task(runner.cancel_run("w", runner.get_state("w")["run_id"]))
+        await asyncio.wait_for(checking.wait(), 1)
+        shutdown = asyncio.create_task(runner.stop())
+        try:
+            done, _ = await asyncio.wait({shutdown}, timeout=.05)
+            assert not done and runner._writer_lock.locked()
+            assert owner in worker_processes._active_roots
+        finally:
+            release.set()
+            await asyncio.wait_for(asyncio.gather(cancel, shutdown), 1)
+        assert not runner._writer_lock.locked() and owner not in worker_processes._active_roots
+        assert not runner._active_runs
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("peer_first", [False, True])
+def test_linux_orphan_with_exited_peer_marker(tmp_path, monkeypatch, peer_first):
+    from roosta import worker_processes as processes
+
+    orphan = processes.Process(30, 300, 1, 30, 0)
+    monkeypatch.setattr(processes, "sys", types.SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(processes, "_snapshot", lambda *_: [orphan])
+    monkeypatch.setattr(processes, "_signal", lambda *args: pytest.fail("Signalled unrelated helper"))
+    monkeypatch.setattr(processes, "Path", lambda path: tmp_path / Path(path).name)
+    writer, peer = processes.WorkerProcesses(), processes.WorkerProcesses()
+    first, second = (peer, writer) if peer_first else (writer, peer)
+    first.activate()
+    second.activate()
+    try:
+        # Keep the marker through peer deregistration as well as root exit.
+        if not peer_first:
+            peer.close()
+        writer.before = set()
+        env = tmp_path / "environ"
+        env.write_bytes(f"ROOSTA_WORKER_RUN={peer.marker}\0".encode())
+        assert not writer._sweep()
+        env.write_bytes(f"ROOSTA_WORKER_RUN={peer.marker}suffix\0".encode())
+        assert writer._sweep()
+    finally:
+        if peer_first:
+            second.close()
+        first.close()

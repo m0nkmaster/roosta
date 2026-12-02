@@ -120,17 +120,22 @@ class WorkerProcesses:
         self.owned = set()
         self.before = None
         self.unidentified = []
+        self.other_markers = frozenset()
         self.other_roots = frozenset()
         self.started = False
         self.marker = uuid4().hex
 
     def activate(self):
         self.other_roots = frozenset().union(*_active_roots.values())
+        self.other_markers = frozenset(peer.marker for peer in _active_roots)
+        for peer in _active_roots:
+            peer.other_markers |= {self.marker}
         _active_roots[self] = set()
         self._token = current.set(self)
 
     def close(self):
         del _active_roots[self]
+        self.other_markers = frozenset()
         self.other_roots = frozenset()
         current.reset(self._token)
 
@@ -226,8 +231,11 @@ class WorkerProcesses:
                         env = f.read(os.sysconf("SC_ARG_MAX"))
                 except (FileNotFoundError, ProcessLookupError, PermissionError):
                     env = b""
-                if f"ROOSTA_WORKER_RUN={self.marker}".encode() in env.split(b"\0"):
+                fields = set(env.split(b"\0"))
+                if f"ROOSTA_WORKER_RUN={self.marker}".encode() in fields:
                     verdict = True
+                elif any(f"ROOSTA_WORKER_RUN={marker}".encode() in fields for marker in self.other_markers):
+                    verdict = False
             if verdict:
                 self.owned.add((p.pid, p.birth))
                 _signal(p, signal.SIGKILL)

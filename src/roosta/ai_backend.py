@@ -352,24 +352,33 @@ def prepare(connection_id: str, workspace: str, *, model: str = "", session_id: 
     return ConnectionRun(connection, backend, args, env, workspace, sid, secret, model, probe, cursor_config)
 
 
+async def _drain_pipes(proc):
+    # A detached or unrelated process can outlive the leader with a copy of its pipes.
+    try:
+        await asyncio.wait_for(proc.communicate(), timeout=1)
+    except asyncio.TimeoutError:
+        proc._transport.close()
+        if proc.returncode is None:
+            await proc.wait()
+
+
 async def kill_group(proc) -> None:
+    probe = getattr(proc, "_roosta_probe", False)
     if owner := getattr(proc, "_roosta_owner", None):
         await owner.stop()
-        # A pipe may have been passed to an unrelated process. The owned tree is gone.
+    elif proc.returncode is None or probe:
+        # Probes clean their group even when a descendant outlives the leader.
         try:
-            await asyncio.wait_for(proc.communicate(), timeout=1)
-        except asyncio.TimeoutError:
-            proc._transport.close()
-        return
-    # The leader can exit while a descendant still holds the output pipes.
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    await proc.communicate()  # Drain any buffered pipes before waiting for transport shutdown.
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        if probe:
+            await proc.communicate()
+            return
+    await _drain_pipes(proc)
 
 
-async def spawn_group(*args, **kwargs):
+async def spawn_group(*args, probe=False, **kwargs):
     # Keep ownership if cancellation arrives between fork and transport creation.
     owner = worker_processes.current.get()
     if owner:
@@ -379,6 +388,8 @@ async def spawn_group(*args, **kwargs):
 
     async def spawn():
         proc = await asyncio.create_subprocess_exec(*args, start_new_session=True, **kwargs)
+        if probe:
+            proc._roosta_probe = True
         if owner:
             owner.spawned(proc)
             proc._roosta_owner = owner
@@ -409,29 +420,33 @@ async def _stop_stderr(task):
 
 
 async def terminate(proc, *, stderr_task=None) -> None:
-    if proc is None or proc.returncode is not None:
+    if proc is None:
+        return
+    if owner := getattr(proc, "_roosta_owner", None):
+        if proc.returncode is None:
+            try:
+                owner.signal_session(proc, signal.SIGTERM)
+                await asyncio.wait_for(proc.wait(), 3)
+            except (OSError, asyncio.TimeoutError):
+                await _stop_stderr(stderr_task)
+                await kill_group(proc)
         return
 
-    def signal_session(sig):
-        if owner := getattr(proc, "_roosta_owner", None):
-            owner.signal_session(proc, sig)
-        else:
-            os.killpg(proc.pid, sig)
-
-    try:
-        signal_session(signal.SIGTERM)
-        await asyncio.wait_for(proc.wait(), 3)
-    except (ProcessLookupError, asyncio.TimeoutError):
-        if getattr(proc, "_roosta_owner", None):
-            # communicate() takes over the pipes after the grace period.
-            await _stop_stderr(stderr_task)
-            await kill_group(proc)
-            return
+    if proc.returncode is None:
         try:
-            signal_session(signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        await proc.wait()
+            os.killpg(proc.pid, signal.SIGTERM)
+            await asyncio.wait_for(proc.wait(), 3)
+        except (ProcessLookupError, asyncio.TimeoutError):
+            if proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                if stderr_task is None:
+                    await proc.wait()
+    if stderr_task is not None:
+        await _stop_stderr(stderr_task)
+        await _drain_pipes(proc)
 
 
 # Observed runtime diagnostics for a lost network; the runner retries these runs soon.
@@ -483,10 +498,10 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
         args = run.args
         if run.backend == CURSOR:
             if not run.session_id:
-                run.session_id = await cursor_agent.create_chat(run.args[0], run.env, run.workspace)
+                run.session_id = await cursor_agent.create_chat(run.args[0], run.env, run.workspace, probe=run.probe)
                 run.args = [*run.args, "--resume", run.session_id]
             args = [*run.args, prompt]  # Cursor takes the prompt as its last argument
-        proc = await spawn_group(*args, cwd=run.workspace, env=run.env,
+        proc = await spawn_group(*args, probe=run.probe, cwd=run.workspace, env=run.env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             limit=16 * 1024 * 1024)
         LIVE_PROCESSES.add(proc)
@@ -561,7 +576,8 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                 raise ValueError(OFFLINE_MESSAGE)
             raise ValueError(repair_message(run.redact(failure or stderr or stdout)))
     finally:
-        force_kill = run.probe or asyncio.current_task().cancelling()
+        owner = getattr(proc, "_roosta_owner", None)
+        force_kill = run.probe or (owner and asyncio.current_task().cancelling())
 
         async def cleanup():
             if force_kill and proc is not None:
@@ -575,13 +591,11 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
             await asyncio.shield(cleanup_task)
         except asyncio.CancelledError:
             # A detached pipe holder can keep graceful cleanup waiting for the leader.
-            owner = worker_processes.current.get()
             if owner and not force_kill:
                 await owner.stop()
-                if proc is not None:
-                    proc._transport.close()
+                proc._transport.close()
             await asyncio.gather(cleanup_task, return_exceptions=True)
-            if proc is not None and not force_kill:
+            if owner and not force_kill:
                 await kill_group(proc)
             raise
         finally:
@@ -604,7 +618,7 @@ async def _join_on_cancel(work):
 async def _first_model(provider: str) -> str:
     """A model to probe with when the harness reports no default: the first one it lists."""
     if provider == "ollama":
-        proc = await spawn_group(ai_runtime.OLLAMA, "list", env={**os.environ, "PATH": ai_runtime.agent_path()},
+        proc = await spawn_group(ai_runtime.OLLAMA, "list", probe=True, env={**os.environ, "PATH": ai_runtime.agent_path()},
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         try:
             stdout, _ = await asyncio.wait_for(proc.communicate(), 20)

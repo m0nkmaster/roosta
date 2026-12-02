@@ -264,7 +264,7 @@ class TaskRunner:
         self._states: dict[str, TaskState] = {}
         self._loop_tasks: list[asyncio.Task] = []
         self._triggers: dict[str, asyncio.Event] = {}
-        self._active_runs: dict[str, tuple[str, asyncio.Task, asyncio.Future]] = {}
+        self._active_runs: dict[str, tuple[str, asyncio.Task, asyncio.Future, asyncio.Task]] = {}
         self._cancelled: set[str] = set()
         self._writer_lock = asyncio.Lock()  # serialises workspace-writing tasks against each other only
         self._writer_holder: str | None = None
@@ -375,7 +375,7 @@ class TaskRunner:
         active = self._active_runs.get(task_id)
         if not active or active[0] != run_id or active[1].done():
             return "This run has already ended."
-        _, run, finished = active
+        _, run, finished, _ = active
         if not run.cancelling():
             run.cancel()
         done, _ = await asyncio.wait({finished}, timeout=10)
@@ -523,8 +523,11 @@ class TaskRunner:
     async def stop(self) -> None:
         self._running = False
         self._stop_event.set()
+        # Each poll loop awaits its worker directly. Cancelling it would cancel that worker again.
+        joining = {loop for _, run, _, loop in self._active_runs.values() if run.cancelling()}
         for t in self._loop_tasks:
-            t.cancel()
+            if t not in joining:
+                t.cancel()
         for t in self._loop_tasks:
             try:
                 await t
@@ -745,7 +748,7 @@ class TaskRunner:
                     start = time.monotonic()
                     run = asyncio.create_task(self._run_task(task))
                     finished = asyncio.get_running_loop().create_future()
-                    self._active_runs[task_id] = (act_id, run, finished)
+                    self._active_runs[task_id] = (act_id, run, finished, asyncio.current_task())
                     outcome = "error"
                     try:
                         outcome = await self._finish_run(task, state, act_id, run, start)
@@ -756,7 +759,8 @@ class TaskRunner:
                         self._active_runs.pop(task_id, None)
                         finished.set_result(outcome)
 
-            await self._wait_or_trigger(task_id, self._poll_interval)
+            if self._running:
+                await self._wait_or_trigger(task_id, self._poll_interval)
 
     async def _finish_run(self, task: TaskConfig, state: TaskState, act_id: str,
                           run: asyncio.Task, start: float) -> str:
