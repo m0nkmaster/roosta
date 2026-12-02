@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.3 - 2026-12-02
+
+- Retry rejected rail skills and project refreshes in their original conversation with the task, files and context intact.
+- Assistant preserves an open skill picker when a previous send succeeds and waits for a restored draft’s binding before sending. Busy document chats reject explicit invocations through equivalent paths.
+
 ## 0.26.2 - 2026-12-02
 
 - Assistant keeps rejected skill tasks and uploads for retry, preserves edits made during Send, and supports consecutive skill selections and dotted names.

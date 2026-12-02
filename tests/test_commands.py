@@ -276,6 +276,12 @@ def test_invocation_api_validation_duplicate_activation_and_origin(catalogue, mo
             assert response.status_code == 200
             assert calls[-1][1]['voice'].startswith(appmod.hire_chat_item(hire)['voice'] + '\n\n')
             assert 'External writes must pause for approval' in calls[-1][1]['voice']
+            document = {**body, 'item_id': 'doc:./note.md'}
+            assert (await client.post('/api/board/chat', json=document)).status_code == 200
+            assert calls[-1][0] == 'doc:note.md'
+            count = len(calls)
+            assert (await client.post('/api/board/chat', json=document)).status_code == 409
+            assert len(calls) == count
             # No slash parsing in the endpoint: literal slash messages are ordinary chat.
             response = await client.post('/api/board/chat', json={'item_id': 'chat:1123456789ab', 'message': '/run literal text'})
             assert response.status_code == 200 and calls[-1][2] == '/run literal text'

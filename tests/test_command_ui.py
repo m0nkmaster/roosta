@@ -7,7 +7,7 @@ from chrome_probe import run_probe
 from test_columns import STATIC, chrome_path
 
 
-def fixture_page(tmp_path, handoff=False, pending=False):
+def fixture_page(tmp_path, handoff=False, pending=False, project=False, delayed=False):
     data = {
         'workers': [{'id': 'gardener', 'name': 'Garden keeper', 'skill': 'workspace-gardener', 'status': 'idle'},
                     {'id': 'assistant', 'name': 'Assistant', 'skill': 'assistant', 'status': 'running'}],
@@ -152,21 +152,24 @@ window.addEventListener('load',async()=>{
       type(restored,'/research Preserve my task\nwith details');await settle();key(restored,'ArrowDown');key(restored,'Enter');
     }
     const sendButton=q(mode==='existing'?'#send-message':'#send-new-chat');
-    const field=()=>mode==='existing'?q('#input'):node;
     chatStatus=mode==='existing'?409:400;
     sendButton.click();await settle();
-    check(field().value==='Preserve my task\nwith details'&&roostaSkillComposers.for(field()).selected()?.id==='user','Rejected invocation retains editable task and skill');
-    if(mode==='existing'){
-      check(readPreference('assistant-draft:'+activeId,'')===field().value&&pendingUploads(activeId)[0]?.id==='abcdef012345','Conflict retains saved task and uploads');
+    const destination=activeId, field=q('#input');
+    check(field.value==='Preserve my task\nwith details'&&roostaSkillComposers.for(field).selected()?.id==='user','Rejected invocation retains editable task and skill');
+    if(mode==='new'){
+      check(!node.value&&!roostaSkillComposers.for(node).selected(),'Rail transfers the bound task to its destination');
+      writePreference('assistant-context:'+destination,['notes/plan.md']);
+      setPendingUploads(destination,[{id:'abcdef012345',name:'evidence.txt'}]);
     }
+    check(readPreference('assistant-draft:'+destination,'')===field.value&&pendingUploads(destination)[0]?.id==='abcdef012345','Conflict retains saved task and uploads');
     chatStatus=200;
-    sendButton.click();sendButton.click();
+    q('#send-message').click();q('#send-message').click();
     await settle();
     const sentInline=requests.filter(r=>r.url==='/api/board/chat').slice(beforeInline+1);
     check(sentInline.length===1&&sentInline[0].body.invocation.skill_id==='user','Only explicit Send invokes selected source once');
     check(sentInline[0].body.message==='Preserve my task\nwith details','Send preserves task');
-    if(mode==='existing')check(!sessionStorage.getItem('assistant-skill:'+activeId),'Accepted send clears stored skill');
-    if(mode==='existing')check(sentInline[0].body.uploads[0]==='abcdef012345'&&sentInline[0].body.context_paths[0]==='notes/plan.md','Send includes original uploads/context');
+    check(sentInline[0].body.item_id===destination&&!sessionStorage.getItem('assistant-skill:'+destination),'Retry uses destination and clears stored skill');
+    check(sentInline[0].body.uploads[0]==='abcdef012345'&&sentInline[0].body.context_paths[0]==='notes/plan.md','Send includes original uploads/context');
     const fresh=mode==='existing'?q('#input'):node;
     check(!fresh.value,'Accepted send empties submitted text');
     fresh.focus();fresh.value='/';fresh.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));await settle();
@@ -281,9 +284,11 @@ window.addEventListener('load',async()=>{
 });
 """
     if handoff:
+        setup += "const projectRefresh=" + json.dumps(project) + ";\n"
         setup += """
+if(projectRefresh)chatStatus=409;
 const handoffKey='roosta-command-11111111111111111111111111111111';
-sessionStorage.setItem(handoffKey,JSON.stringify({message:'One-off task',skill:sample.skills[1]}));
+sessionStorage.setItem(handoffKey,JSON.stringify({message:'One-off task',...(projectRefresh?{invocation:{project:sample.projects[0].path}}:{skill:sample.skills[1]})}));
 history.replaceState(null,'','?command='+handoffKey);
 """
         probe = """
@@ -292,11 +297,21 @@ window.addEventListener('load',async()=>{
  try {
   for(let i=0;i<80;i++)await Promise.resolve();
   const sent=requests.filter(r=>r.url==='/api/board/chat');
-  if(sent.length!==1||sent[0].body.invocation.skill_id!=='user')throw Error('Cross-page dispatch must run once');
+  if(sent.length!==1||(projectRefresh?sent[0].body.invocation.project!==sample.projects[0].path:sent[0].body.invocation.skill_id!=='user'))throw Error('Cross-page dispatch must run once');
   if(sessionStorage.getItem(handoffKey)!==null)throw Error('Handoff not consumed');
   if(new URLSearchParams(location.search).has('command'))throw Error('Handoff query not removed');
   await load();await load();
   if(requests.filter(r=>r.url==='/api/board/chat').length!==1)throw Error('Polling duplicated invocation');
+  if(projectRefresh){
+    const id=activeId;openItem(id);
+    for(let i=0;i<80;i++)await Promise.resolve();
+    const input=document.querySelector('#input');
+    if(input.value!=='One-off task')throw Error('Rejected refresh lost its draft');
+    input.value='Revised instructions';input.dispatchEvent(new Event('input'));
+    chatStatus=200;document.querySelector('#send-message').click();
+    const retry=requests.filter(r=>r.url==='/api/board/chat').at(-1).body;
+    if(retry.item_id!==id||retry.message!=='Revised instructions'||retry.invocation?.project!==sample.projects[0].path)throw Error('Refresh retry lost its target or instructions');
+  }
  }catch(e){error=e.stack||e.message;}
  const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
 });
@@ -313,20 +328,17 @@ window.addEventListener('load',async()=>{
  try{
   await settle();
   for(const newChat of [false,true]){
-    const input=newChat?q('#ask-box'):q('#input');
-    const picker=roostaSkillComposers.for(input), task='Same task';
-    picker.bind(sample.skills[0]);type(input,task);
+    const source=newChat?q('#ask-box'):q('#input'), task='Same task';
+    roostaSkillComposers.for(source).bind(sample.skills[0]);type(source,task);
     const upload={id:'abcdef012345',name:'first.txt'};
     if(!newChat)setPendingUploads(activeId,[upload]);
     holdChat=true;
     q(newChat?'#send-new-chat':'#send-message').click();
-    const id=activeId, count=posts().length;
+    const id=activeId, count=posts().length, input=q('#input');
     check(posts().at(-1).body.invocation.skill_id==='local','First skill submitted');
     input.previousElementSibling.querySelector('button').click();
     type(input,'Another draft');
     key(input,'Enter');
-    // The destination composer is a second send surface for the new-chat box.
-    if(newChat){type(q('#input'),'Follow-up');key(q('#input'),'Enter');}
     check(posts().length===count && input.value==='Another draft','Pending invocation guards ordinary Enter');
     type(input,'');input.value='/';
     input.dispatchEvent(new InputEvent('input',{data:'/',inputType:'insertText'}));
@@ -335,13 +347,33 @@ window.addEventListener('load',async()=>{
     setPendingUploads(id,newChat?[later]:[upload,later]);renderUploads(id);
     if(!newChat)openItem(id);
     finishChat();holdChat=false;await settle();
-    const current=newChat?input:q('#input');
+    const current=q('#input');
     check(current.value===task && roostaSkillComposers.for(current).selected()?.id==='atlas','Same-text replacement survives acceptance');
     if(!newChat)check(readPreference('assistant-draft:'+id,'')===task,'Same-text saved draft survives acceptance');
     check(pendingUploads(id).map(u=>u.id).join()===later.id,'Only submitted uploads consumed');
-    q(newChat?'#send-new-chat':'#send-message').click();await settle();
+    q('#send-message').click();await settle();
     check(posts().length===count+1 && posts().at(-1).body.invocation.skill_id==='atlas','Replacement can send after acceptance');
   }
+  const rail=q('#ask-box');
+  roostaSkillComposers.for(rail).bind(sample.skills[1]);type(rail,'Retry with evidence');
+  chatStatus=409;q('#send-new-chat').click();await settle();
+  const rejected=posts().at(-1).body, destination=activeId;
+  check(!rail.value && rejected.item_id===destination,'Rail has transferred the rejected draft');
+  setPendingUploads(destination,[{id:'abcdef012348',name:'evidence.txt'}]);
+  writePreference('assistant-context:'+destination,['notes/plan.md']);
+  openItem(destination);await settle();chatStatus=200;q('#send-message').click();await settle();
+  const retried=posts().at(-1).body;
+  check(retried.item_id===destination && retried.message===rejected.message && retried.invocation.skill_id==='user' && retried.uploads[0]==='abcdef012348' && retried.context_paths[0]==='notes/plan.md','Rail retry includes destination context and files');
+  const field=q('#input');
+  roostaSkillComposers.for(field).bind(sample.skills[0]);type(field,'First task');
+  holdChat=true;key(field,'Enter');
+  type(field,'');field.value='/';
+  field.dispatchEvent(new InputEvent('input',{data:'/',inputType:'insertText'}));
+  type(field,'/atlas');await settle();
+  finishChat();holdChat=false;await settle();
+  check(field.getAttribute('aria-expanded')==='true','Earlier acceptance leaves next picker open');
+  const before=posts().length;key(field,'Enter');
+  check(posts().length===before && roostaSkillComposers.for(field).selected()?.id==='atlas','Enter selects next skill without sending');
   q('[data-command-button]').click();
   const search=q('#command-search');
   for(const query of ['skill','user .agents']){type(search,query);key(search,'Enter');await settle();}
@@ -364,6 +396,34 @@ window.addEventListener('load',async()=>{
     source = (STATIC / 'assistant.html').read_text()
     source = re.sub(r'<script src="https://[^\"]+"[^>]*></script>', '', source)
     nav = (STATIC / 'nav-count.js').read_text().replace("commands.src = '/static/commands.js'", f"commands.src = '{STATIC.as_uri()}/commands.js'")
+    if delayed:
+        setup += """
+const restored='chat:0123456789ab';
+history.replaceState(null,'','?item='+restored+'&from=workspace&file=notes/plan.md');
+localStorage.setItem('assistant-draft:'+restored,JSON.stringify('Use the attachment'));
+sessionStorage.setItem('assistant-skill:'+restored,JSON.stringify(sample.skills[1]));
+"""
+        nav = nav.replace('document.head.appendChild(commands);',
+                          'window.loadPicker=()=>document.head.appendChild(commands);')
+        probe = """
+window.addEventListener('load',async()=>{
+ let error=null;
+ try{
+  await load();
+  const field=document.querySelector('#input');
+  if(field.value!=='Use the attachment')throw Error('Missing restored draft');
+  field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  document.querySelector('#send-message').click();
+  if(requests.some(r=>r.url==='/api/board/chat')||field.value!=='Use the attachment')throw Error('Sent before binding restored');
+  const ready=new Promise(resolve=>window.addEventListener('roosta-commands-ready',resolve,{once:true}));
+  loadPicker();await ready;
+  document.querySelector('#send-message').click();
+  const posts=requests.filter(r=>r.url==='/api/board/chat');
+  if(posts.length!==1||posts[0].body.invocation?.skill_id!=='user'||posts[0].body.context_paths[0]!=='notes/plan.md')throw Error('Wrong restored invocation');
+ }catch(e){error=e.stack||e.message;}
+ const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
+});
+"""
     (tmp_path / 'nav.js').write_text(nav)
     source = source.replace('/static/nav-count.js', (tmp_path / 'nav.js').as_uri())
     source = source.replace('/static/', STATIC.as_uri() + '/')
@@ -379,8 +439,9 @@ def test_shared_command_interactions(tmp_path, width):
     assert result['error'] is None, result
 
 
-def test_cross_page_handoff_is_consumed_once(tmp_path):
-    result = run_probe(chrome_path(), fixture_page(tmp_path, handoff=True), 1440, 900, 'command-result')
+@pytest.mark.parametrize("project", [False, True])
+def test_cross_page_handoff_is_consumed_once(tmp_path, project):
+    result = run_probe(chrome_path(), fixture_page(tmp_path, handoff=True, project=project), 1440, 900, 'command-result')
     assert result['error'] is None, result
 
 
@@ -395,4 +456,9 @@ def test_shared_shell_loads_one_command_implementation():
 
 def test_pending_skill_invocation_and_command_retry(tmp_path):
     result = run_probe(chrome_path(), fixture_page(tmp_path, pending=True), 1440, 900, 'command-result')
+    assert result['error'] is None, result
+
+
+def test_restored_draft_waits_for_picker(tmp_path):
+    result = run_probe(chrome_path(), fixture_page(tmp_path, delayed=True), 1440, 900, 'command-result')
     assert result['error'] is None, result

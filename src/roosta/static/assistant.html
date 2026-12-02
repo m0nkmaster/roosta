@@ -751,7 +751,13 @@ function renderUploads(id){
     +state.busy.map(name=>`<span class="tag text-secondary">Uploading ${esc(name)}…</span>`).join('')
     +state.errors.map((message,index)=>`<span class="text-danger small" role="alert">${esc(message)} <button type="button" class="btn-close" data-dismiss-upload="${index}" aria-label="Dismiss"></button></span>`).join('');
   const sendButton=document.getElementById('send-message');
-  if(sendButton) sendButton.disabled=state.busy.length>0||Boolean(convo(id).invocationPending);
+  if(sendButton){
+    let restoring=false;
+    if(!window.roostaSkillComposers?.for(document.getElementById('input'))){
+      try{ restoring=Boolean(sessionStorage.getItem('assistant-skill:'+id)); }catch{}
+    }
+    sendButton.disabled=restoring||state.busy.length>0||Boolean(convo(id).invocationPending);
+  }
   node.onclick=e=>{
     const remove=e.target.closest('[data-remove-upload]'), dismiss=e.target.closest('[data-dismiss-upload]');
     if(remove){ const list=pendingUploads(id); list.splice(Number(remove.dataset.removeUpload),1); setPendingUploads(id,list); }
@@ -1307,7 +1313,6 @@ function openItem(id){
     openContextDialog(id,button.dataset.context);
   });
   renderContextFiles(id);
-  renderUploads(id);
   if(!c.seeded){
     if(persistent){
       if((chatHistories[id]||[]).length){
@@ -1392,22 +1397,28 @@ function openItem(id){
     input.focus();
   }
   window.roostaSkillComposers?.attach(input,id);
+  renderUploads(id);
+  const sendButton=document.getElementById('send-message');
   const sendInput=()=>{
+    if(sendButton.disabled) return;
     const submitted=input.value, value=submitted.trim(), revision=c.draftRevision;
-    const skill=window.roostaSkillComposers?.for(input)?.selected();
-    if(uploadingState(id).busy.length || (!value && (skill || !pendingUploads(id).length))) return;
-    const request=send(id,value,skill?{invocation:{skill_id:skill.id}}:{});
+    const binding=window.roostaSkillComposers?.for(input)?.selected();
+    if(!value && (binding || !pendingUploads(id).length)) return;
+    const invocation=binding?.id?{skill_id:binding.id}:binding;
+    const request=send(id,value,invocation?{invocation}:{});
     if(!request) return;
     const clearSubmitted=()=>{
       const current=(activeId===id && document.getElementById('input')) || input;
-      clearSubmittedComposer(current,submitted,skill,c.draftRevision===revision);
+      if(c.draftRevision===revision && current.value===submitted) current.value='';
+      window.roostaSkillComposers?.for(current)?.clear(binding);
       if(c.draftRevision===revision && readPreference(draftKey,'')===submitted) localStorage.removeItem(draftKey);
       autosizeComposer(current);
     };
-    if(skill) request.then(accepted=>{ if(accepted) clearSubmitted(); });
+    if(binding) request.then(accepted=>{ if(accepted) clearSubmitted(); });
     else clearSubmitted();
+    return request;
   };
-  document.getElementById('send-message').onclick=sendInput;
+  sendButton.onclick=sendInput;
   if(!persistent&&!aiSetup){
     document.getElementById('close').onclick=()=>closeItem(id);
     document.getElementById('snooze').onclick=()=>{
@@ -1418,16 +1429,6 @@ function openItem(id){
   }
   input.addEventListener('keydown',e=>{
     if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendInput();}});
-}
-function clearSubmittedComposer(input,submitted,skill,unchanged){
-  if(unchanged && input.value===submitted) input.value='';
-  window.roostaSkillComposers?.for(input)?.clear(skill);
-}
-function askNewChat(text,extra={}){
-  const message=String(text||'').trim(); if(!message) return false;
-  trackUsage('chat_started',{});
-  if(openItem(NEW_CHAT)!==false) return send(activeId,message,extra);
-  return false;
 }
 async function closeItem(id){
   if(activeId===id && !docEditor.leave()) return;
@@ -1737,25 +1738,29 @@ const askBox=document.getElementById('ask-box');
 function attachSkillComposers(){
   window.roostaSkillComposers?.attach(askBox,'new-chat-box');
   const input=document.getElementById('input');
-  if(input&&activeId) window.roostaSkillComposers?.attach(input,activeId);
+  if(input&&activeId){
+    window.roostaSkillComposers?.attach(input,activeId);
+    renderUploads(activeId);
+  }
 }
 window.addEventListener('roosta-commands-ready',attachSkillComposers);
 attachSkillComposers();
-let newChatPending=false, newChatRevision=0;
-askBox.addEventListener('input',()=>{ newChatRevision++; });
-async function sendNewChat(){
+let newChatPending=false;
+function sendNewChat(){
   if(newChatPending) return;
-  const submitted=askBox.value, revision=newChatRevision;
+  const message=askBox.value.trim(); if(!message) return;
   const picker=window.roostaSkillComposers?.for(askBox), skill=picker?.selected();
-  const request=askNewChat(askBox.value,skill?{invocation:{skill_id:skill.id}}:{});
-  if(!request) return;
+  if(openItem(NEW_CHAT)===false) return;
+  trackUsage('chat_started',{});
   if(skill){
-    newChatPending=true;
-    const accepted=await request;
-    newChatPending=false;
-    if(!accepted) return;
-  }
-  clearSubmittedComposer(askBox,submitted,skill,newChatRevision===revision);
+    const request=submitBoundDraft(askBox.value,skill);
+    if(request){
+      newChatPending=true;
+      request.finally(()=>{ newChatPending=false; });
+    }
+  }else send(activeId,message);
+  askBox.value='';
+  picker?.clear(skill);
 }
 document.getElementById('send-new-chat').onclick=sendNewChat;
 askBox.addEventListener('keydown',e=>{
@@ -1776,6 +1781,12 @@ loadChatIdeas();
 setInterval(loadChatIdeas,10*60*1000);
 trackUsage('assistant_opened',{});
 // Commands only auto-start after their own explicit preview/confirmation. Ordinary links stay drafts.
+function submitBoundDraft(message,binding){
+  const input=document.getElementById('input');
+  window.roostaSkillComposers.for(input).bind(binding);
+  input.value=message; input.dispatchEvent(new Event('input'));
+  return document.getElementById('send-message').onclick();
+}
 window.roostaCommandChat=({message='',invocation=null,skill=null,contextPath='',send:shouldSend=true})=>{
   if(openItem(NEW_CHAT)===false) return false;
   const id=activeId;
@@ -1785,11 +1796,8 @@ window.roostaCommandChat=({message='',invocation=null,skill=null,contextPath='',
     const selected=invocation?.project?'Project refresh: '+invocation.project:'Explicit skill invocation';
     const banner=document.createElement('div'); banner.className='alert alert-info m-2';
     banner.textContent=selected; convo(id).log.prepend(banner);
-    if(skill){
-      window.roostaSkillComposers.for(input).bind(skill);
-      input.value=message; input.dispatchEvent(new Event('input'));
-      document.getElementById('send-message').click();
-    }else send(id,message,invocation?{invocation}:{});
+    if(skill || invocation?.project) submitBoundDraft(message,skill || invocation);
+    else send(id,message,invocation?{invocation}:{});
   }else if(input){
     input.value=message; writePreference('assistant-draft:'+id,message); autosizeComposer(input); input.focus();
   }

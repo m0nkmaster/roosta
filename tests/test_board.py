@@ -3150,7 +3150,7 @@ def test_new_chat_has_no_confirm_dialog_and_starts_from_the_ask_box():
     html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
     assert "confirm(" not in html
     assert 'id="ask-box"' in html
-    assert "askNewChat(askBox.value," in html
+    assert "if(openItem(NEW_CHAT)===false) return;" in html
     assert "document.getElementById('send-new-chat').onclick=sendNewChat" in html
     assert "/api/chats/archive" in html
 

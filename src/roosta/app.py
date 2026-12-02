@@ -1157,6 +1157,7 @@ async def api_board_chat(body: dict, request: Request = None):
                 for file in files]}
     if "invocation" in body:
         local_ai_settings(request)
+        item_id = item["id"]  # Document path aliases share the router's canonical turn.
         # Skill selection is a one-turn route, including in an existing conversation.
         # Project refresh remains a fresh-chat action. Never queue an explicit invocation.
         fresh_only = isinstance(body["invocation"], dict) and "project" in body["invocation"]

@@ -117,6 +117,9 @@ exact path distinguish independent copies. Arrows navigate; Enter/Tab bind a cho
 and remove only the query prefix, preserving task text, uploads and context. A visible removable binding
 survives conversation re-renders and a round trip through Workspace in the same tab. Removing the binding or an accepted send clears it. Only normal Send (or the normal Enter send shortcut after selection)
 invokes it once for that turn. A rejected invocation keeps its task, skill and pending uploads for retry.
+The rail transfers a selected skill and its task to the new conversation before sending. Retry there
+with the same attachments and document context. Project refresh also keeps its project bound to
+the editable destination draft until accepted or removed.
 Acceptance clears the submitted values and preserves edits and uploads added while waiting. Escape keeps the draft literal until cleared; paths/embedded slashes do
 not activate suggestions. Request generations discard stale catalogue replies, including after dismissal
 or a composer is replaced. Bindings never fall back to another source or create a schedule.

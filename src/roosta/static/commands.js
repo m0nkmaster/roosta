@@ -251,7 +251,7 @@
     if (!bindings.has(draft)) {
       try {
         const saved = JSON.parse(sessionStorage.getItem(storageKey));
-        if (saved && ['id', 'name', 'source', 'path'].every(key => typeof saved[key] === 'string')) bindings.set(draft, saved);
+        if (saved && (typeof saved.project === 'string' || ['id', 'name', 'source', 'path'].every(key => typeof saved[key] === 'string'))) bindings.set(draft, saved);
       } catch {}
     }
     function clearBinding() {
@@ -280,8 +280,8 @@
     function showBound() {
       bound.replaceChildren(); const selected = bindings.get(draft); bound.hidden = !selected; syncPanel();
       if (!selected) return;
-      bound.append(el('span', `Skill: ${selected.name} — ${selected.source} · ${selected.path} `));
-      const remove = el('button', 'Remove skill', 'btn btn-sm btn-ghost-secondary'); remove.type = 'button';
+      bound.append(el('span', selected.project ? `Project refresh: ${selected.project} ` : `Skill: ${selected.name} — ${selected.source} · ${selected.path} `));
+      const remove = el('button', selected.project ? 'Remove refresh' : 'Remove skill', 'btn btn-sm btn-ghost-secondary'); remove.type = 'button';
       remove.onclick = () => { clearBinding(); showBound(); input.focus(); }; bound.append(remove);
     }
     function highlight() {
@@ -351,7 +351,7 @@
     }, true);
     const controller = {bind, selected: () => bindings.get(draft), clear: choice => {
       if (!input.value) dismissed = false;
-      if (choice && choice === bindings.get(draft)) { clearBinding(); close(); showBound(); }
+      if (choice && choice === bindings.get(draft)) { clearBinding(); showBound(); }
     }};
     controllers.set(input, controller); close(); showBound(); return controller;
   }
