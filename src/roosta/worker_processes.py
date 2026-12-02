@@ -222,16 +222,20 @@ class WorkerProcesses:
                 if (p.pid, p.birth) in other_roots or (darwin and p.parent in outside_births):
                     return False
                 if p.session in outside_sessions:
-                    if not darwin and chain:
-                        # Linux reparents orphans to a subreaper (or PID 1). A new session
-                        # can therefore appear to descend from an unrelated old process.
-                        if (p.pid != 1 and self.linux_ancestors is not None
-                                and (p.pid, p.birth) in self.before
-                                and (p.pid, p.birth) not in self.linux_ancestors):
-                            return False
-                        if p.pid != os.getpid() or _runner_adopts_orphans():
+                    if darwin or not chain:
+                        return False
+                    # A pre-existing ancestor (or init) may have adopted this job.
+                    if p.pid == 1:
+                        return None
+                    if p.pid == os.getpid():
+                        return None if _runner_adopts_orphans() else False
+                    if (p.pid, p.birth) in self.before:
+                        if self.linux_ancestors is None or (p.pid, p.birth) in self.linux_ancestors:
                             return None
-                    return False
+                        return False
+                    # A new wrapper in an old session needs a live parent chain of its own.
+                    if _linux_process(p.pid) != p:
+                        return None
                 chain.add(p)
                 if not darwin and p.parent == 1:
                     break

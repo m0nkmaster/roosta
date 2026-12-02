@@ -1980,7 +1980,9 @@ signal.pause()
     asyncio.run(scenario())
 
 
-def test_shutdown_of_approved_sender_reaps_term_ignoring_helper(accounts, tmp_path, monkeypatch):
+@pytest.mark.parametrize("shutdown", [True, False], ids=["shutdown", "idle-timeout"])
+def test_approved_sender_with_exited_leader_and_live_helper(accounts, tmp_path, monkeypatch, shutdown):
+    from functools import partial
     import signal
     from roosta import worker_processes
 
@@ -2000,6 +2002,8 @@ time.sleep(20)
     run = ai_backend.ConnectionRun({"id": key}, ai_backend.CLAUDE,
         [sys.executable, "-c", script, str(marker)], {}, str(tmp_path))
     monkeypatch.setattr(ai_backend, "prepare", lambda *args, **kwargs: run)
+    if not shutdown:
+        monkeypatch.setattr(ai_backend, "stream", partial(ai_backend.stream, idle=.5))
     inspect = worker_processes._darwin_process if sys.platform == "darwin" else worker_processes._linux_process
 
     async def scenario():
@@ -2016,10 +2020,15 @@ time.sleep(20)
                 while proc.returncode is None:
                     await asyncio.sleep(.01)
                 assert proc.returncode == -signal.SIGTERM
-                sender, = router.begin_shutdown()
-                sender.cancel()
-                assert await approval == {"ok": False, "delivery": "unknown"}
-                assert inspect(helper.pid) is None
+                if shutdown:
+                    sender, = router.begin_shutdown()
+                    sender.cancel()
+                    assert await approval == {"ok": False, "delivery": "unknown"}
+                    assert inspect(helper.pid) is None
+                else:
+                    result = await approval
+                    assert not result["ok"] and "stopped responding" in result["reason"]
+                    assert all(proc._transport.get_pipe_transport(fd).is_closing() for fd in (1, 2))
         finally:
             if helper:
                 current = inspect(helper.pid)

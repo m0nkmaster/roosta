@@ -430,9 +430,8 @@ async def terminate(proc, *, stderr_task=None) -> None:
             except (OSError, asyncio.TimeoutError):
                 await _stop_stderr(stderr_task)
                 await kill_group(proc)
-        return
-
-    if proc.returncode is None:
+                return
+    elif proc.returncode is None:
         try:
             os.killpg(proc.pid, signal.SIGTERM)
             await asyncio.wait_for(proc.wait(), 3)

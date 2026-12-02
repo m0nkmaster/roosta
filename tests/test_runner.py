@@ -1720,7 +1720,8 @@ def test_interrupted_output_keeps_board_precedence(tmp_path):
 
 
 @pytest.mark.parametrize("commit,identity", [("abc1234", "abc1234"), ("", "202401010000")])
-def test_engineer_delivery_survives_cancel_and_reload(tmp_path, commit, identity):
+@pytest.mark.parametrize("fail_first_save", [False, True])
+def test_engineer_delivery_survives_cancel_and_reload(tmp_path, monkeypatch, commit, identity, fail_first_save):
     from roosta.board import roosta_engineer_item
 
     task = task_config.TaskConfig(id="roosta-engineer", skill="roosta-engineer", interval=3600)
@@ -1744,10 +1745,28 @@ def test_engineer_delivery_survives_cancel_and_reload(tmp_path, commit, identity
             card = roosta_engineer_item(runner.get_states())
             assert card["id"] == f"dashboard-improvement-{identity}"
             assert card["situation"] == summary
-            for _ in range(2):
+            save = runner._save_state
+
+            def fail_once(state):
+                if state.status == "interrupted":
+                    monkeypatch.setattr(runner, "_save_state", save)
+                    raise OSError("disk full")
+                save(state)
+
+            if fail_first_save:
+                monkeypatch.setattr(runner, "_save_state", fail_once)
+            for attempt in range(2):
                 runner.trigger(task.id)
                 await wait_until(lambda: runner.get_state(task.id)["run_id"])
-                assert await runner.cancel_run(task.id, runner.get_state(task.id)["run_id"]) is None
+                cancel = runner.cancel_run(task.id, runner.get_state(task.id)["run_id"])
+                if fail_first_save and attempt == 0:
+                    with pytest.raises(OSError, match="could not be saved"):
+                        await cancel
+                    failure = roosta_engineer_item(runner.get_states())
+                    assert failure["title"] == "Dashboard engineer needs attention"
+                    assert "disk full" in failure["situation"]
+                    continue
+                assert await cancel is None
                 state = runner.get_state(task.id)
                 assert state["status"] == "interrupted"
                 assert state["last_output"]["summary"] == "Run interrupted. Completed actions still apply."
@@ -1898,6 +1917,7 @@ def test_linux_worker_cleanup_with_live_shell(tmp_path, monkeypatch, runner_pare
     table = [runner, shell]
     monkeypatch.setattr(processes, "sys", types.SimpleNamespace(platform="linux"))
     monkeypatch.setattr(processes, "_snapshot", lambda *_: table)
+    monkeypatch.setattr(processes, "_linux_process", lambda pid: next((p for p in table if p.pid == pid), None))
     monkeypatch.setattr(processes, "_signal", lambda *args: pytest.fail("Signalled unrelated job"))
     monkeypatch.setattr(processes, "Path", lambda path: tmp_path / Path(path).name)
     owner = processes.WorkerProcesses()
@@ -1905,6 +1925,17 @@ def test_linux_worker_cleanup_with_live_shell(tmp_path, monkeypatch, runner_pare
     table[:] = [shell, job]
     # An ancestor could be a subreaper. An incomplete ancestry snapshot cannot exclude it.
     assert owner._sweep() is ambiguous
+    wrapper = processes.Process(25, 275, shell.pid, shell.session, 0)
+    table[:] = [shell, wrapper, job._replace(parent=wrapper.pid)]
+    assert owner._sweep() is ambiguous
+    with monkeypatch.context() as changed:
+        changed.setattr(processes, "_linux_process", lambda pid: None)
+        assert owner._sweep()
+    for uncertain_parent in (1, 99, wrapper.pid):
+        table[1] = wrapper._replace(parent=uncertain_parent)
+        assert owner._sweep()
+    table[1] = wrapper._replace(birth=job.birth + 1)
+    assert owner._sweep()
     # Once reparented to init, this unmarked process really is ambiguous.
     table[-1] = job._replace(parent=1)
     assert owner._sweep()
