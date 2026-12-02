@@ -7,7 +7,7 @@ from chrome_probe import run_probe
 from test_columns import STATIC, chrome_path
 
 
-def fixture_page(tmp_path, handoff=False):
+def fixture_page(tmp_path, handoff=False, pending=False):
     data = {
         'workers': [{'id': 'gardener', 'name': 'Garden keeper', 'skill': 'workspace-gardener', 'status': 'idle'},
                     {'id': 'assistant', 'name': 'Assistant', 'skill': 'assistant', 'status': 'running'}],
@@ -283,7 +283,7 @@ window.addEventListener('load',async()=>{
     if handoff:
         setup += """
 const handoffKey='roosta-command-11111111111111111111111111111111';
-sessionStorage.setItem(handoffKey,JSON.stringify({message:'One-off task',invocation:{skill_id:'user'},send:true}));
+sessionStorage.setItem(handoffKey,JSON.stringify({message:'One-off task',skill:sample.skills[1]}));
 history.replaceState(null,'','?command='+handoffKey);
 """
         probe = """
@@ -297,6 +297,66 @@ window.addEventListener('load',async()=>{
   if(new URLSearchParams(location.search).has('command'))throw Error('Handoff query not removed');
   await load();await load();
   if(requests.filter(r=>r.url==='/api/board/chat').length!==1)throw Error('Polling duplicated invocation');
+ }catch(e){error=e.stack||e.message;}
+ const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
+});
+"""
+    if pending:
+        probe = r"""
+window.addEventListener('load',async()=>{
+ const q=s=>document.querySelector(s), check=(ok,message)=>{if(!ok)throw Error(message);};
+ const settle=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
+ const type=(input,text)=>{input.value=text;input.dispatchEvent(new Event('input'));};
+ const key=(input,key)=>input.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}));
+ const posts=()=>requests.filter(r=>r.url==='/api/board/chat');
+ let error=null;
+ try{
+  await settle();
+  for(const newChat of [false,true]){
+    const input=newChat?q('#ask-box'):q('#input');
+    const picker=roostaSkillComposers.for(input), task='Same task';
+    picker.bind(sample.skills[0]);type(input,task);
+    const upload={id:'abcdef012345',name:'first.txt'};
+    if(!newChat)setPendingUploads(activeId,[upload]);
+    holdChat=true;
+    q(newChat?'#send-new-chat':'#send-message').click();
+    const id=activeId, count=posts().length;
+    check(posts().at(-1).body.invocation.skill_id==='local','First skill submitted');
+    input.previousElementSibling.querySelector('button').click();
+    type(input,'Another draft');
+    key(input,'Enter');
+    // The destination composer is a second send surface for the new-chat box.
+    if(newChat){type(q('#input'),'Follow-up');key(q('#input'),'Enter');}
+    check(posts().length===count && input.value==='Another draft','Pending invocation guards ordinary Enter');
+    type(input,'');input.value='/';
+    input.dispatchEvent(new InputEvent('input',{data:'/',inputType:'insertText'}));
+    type(input,'/atlas.v2 '+task);await settle();key(input,'Tab');
+    const later={id:'abcdef012346',name:'later.txt'};
+    setPendingUploads(id,newChat?[later]:[upload,later]);renderUploads(id);
+    if(!newChat)openItem(id);
+    finishChat();holdChat=false;await settle();
+    const current=newChat?input:q('#input');
+    check(current.value===task && roostaSkillComposers.for(current).selected()?.id==='atlas','Same-text replacement survives acceptance');
+    if(!newChat)check(readPreference('assistant-draft:'+id,'')===task,'Same-text saved draft survives acceptance');
+    check(pendingUploads(id).map(u=>u.id).join()===later.id,'Only submitted uploads consumed');
+    q(newChat?'#send-new-chat':'#send-message').click();await settle();
+    check(posts().length===count+1 && posts().at(-1).body.invocation.skill_id==='atlas','Replacement can send after acceptance');
+  }
+  q('[data-command-button]').click();
+  const search=q('#command-search');
+  for(const query of ['skill','user .agents']){type(search,query);key(search,'Enter');await settle();}
+  type(q('#command-task'),'Retry this task');holdChat=true;chatStatus=409;
+  q('.command-dialog .btn-primary').click();await settle();
+  const id=activeId, original=posts().at(-1).body;
+  setPendingUploads(id,[{id:'abcdef012347',name:'retry.txt'}]);
+  finishChat();holdChat=false;await settle();openItem(id);
+  check(q('#input').value===original.message && readPreference('assistant-draft:'+id,'')===original.message,'Rejected command keeps editable and saved task');
+  check(roostaSkillComposers.for(q('#input')).selected()?.path===sample.skills[1].path,'Exact command binding survives rejection and rerender');
+  check(pendingUploads(id)[0]?.id==='abcdef012347','Rejected command retains pending upload');
+  chatStatus=200;q('#send-message').click();await settle();
+  const retry=posts().at(-1).body;
+  check(retry.item_id===id && retry.invocation.skill_id==='user' && retry.uploads[0]==='abcdef012347','Rejected command can retry in destination');
+  check(!q('#input').value && !roostaSkillComposers.for(q('#input')).selected() && !pendingUploads(id).length,'Accepted retry consumes submitted state');
  }catch(e){error=e.stack||e.message;}
  const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
 });
@@ -331,3 +391,8 @@ def test_shared_shell_loads_one_command_implementation():
     # The desktop loads the same pages rather than a second command dispatcher.
     source = (STATIC.parent.parent.parent / 'desktop/src/main.js').read_text()
     assert 'loadURL' in source
+
+
+def test_pending_skill_invocation_and_command_retry(tmp_path):
+    result = run_probe(chrome_path(), fixture_page(tmp_path, pending=True), 1440, 900, 'command-result')
+    assert result['error'] is None, result

@@ -147,8 +147,8 @@
     };
     detail.append(run); (input || run).focus();
   }
-  async function startChat(message, invocation, contextPath, send = true) {
-    const payload = {message, invocation, contextPath, send};
+  async function startChat(message, options) {
+    const payload = {message, ...options};
     // The Assistant adapter creates a distinct ID and preserves the old composer draft.
     if (window.roostaCommandChat) {
       if (window.roostaCommandChat(payload) === false) throw Error('Keep or discard your document edit first. Your command has not run.');
@@ -217,16 +217,16 @@
         else if (id === 'open') go(pageURL(target));
         else if (id === 'skill') confirmView('Invoke ' + target.name,
           `${target.source} · ${target.path}. Runs once in a new chat with normal actor permissions and approval; no schedule is created.`,
-          text => startChat(text, {skill_id: target.id}), {task: true});
+          text => startChat(text, {skill: target}), {task: true});
         else confirmView('Refresh ' + target.name,
           `Owner: ${target.owner}. Scope: read ${target.path} and its explicitly linked sources; write derived overview/status and evidence to ${target.output} only. Preserve README and authored notes. No other workers run. AI is required.`,
-          text => startChat(text, {project: target.path}), {task: true, initial: 'Refresh this project from its linked sources and report any unavailable or stale evidence.'});
+          text => startChat(text, {invocation: {project: target.path}}), {task: true, initial: 'Refresh this project from its linked sources and report any unavailable or stale evidence.'});
       },
     })));
   }
   function chatPreview() {
     confirmView('Start new chat', 'A distinct conversation, never merged by project. The topic is a draft, not sent until you press Send in the chat. Context is optional.',
-      (text, path) => startChat(text, null, path, false), {task: true, context: true});
+      (text, path) => startChat(text, {contextPath: path, send: false}), {task: true, context: true});
   }
   function ready() {
     const tools = document.querySelector('.workspace-tools');
@@ -292,15 +292,19 @@
       if (current) { input.setAttribute('aria-activedescendant', current.id); current.scrollIntoView({block: 'nearest'}); }
       else input.removeAttribute('aria-activedescendant');
     }
-    function select(choice) {
-      const match = query(); if (!active || !match) return;
+    function bind(choice) {
       bindings.set(draft, choice);
       if (draft !== 'new-chat-box') {
         try { sessionStorage.setItem(storageKey, JSON.stringify(choice)); } catch {}
       }
+      showBound();
+    }
+    function select(choice) {
+      const match = query(); if (!active || !match) return;
+      bind(choice);
       // Remove only the slash/query and its separating space, never the task or context.
       input.value = input.value.slice(match[0].length).replace(/^[ \t]+/, '');
-      close(); dismissed = true; showBound(); input.dispatchEvent(new Event('input', {bubbles: true})); input.focus();
+      close(); dismissed = true; input.dispatchEvent(new Event('input', {bubbles: true})); input.focus();
     }
     async function suggest() {
       const match = query(); if (!active || !match) { close(); return; }
@@ -345,7 +349,7 @@
         else { cursor = (cursor + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % (choices.length || 1); highlight(); }
       }
     }, true);
-    const controller = {selected: () => bindings.get(draft), clear: choice => {
+    const controller = {bind, selected: () => bindings.get(draft), clear: choice => {
       if (!input.value) dismissed = false;
       if (choice && choice === bindings.get(draft)) { clearBinding(); close(); showBound(); }
     }};

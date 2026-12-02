@@ -751,7 +751,7 @@ function renderUploads(id){
     +state.busy.map(name=>`<span class="tag text-secondary">Uploading ${esc(name)}…</span>`).join('')
     +state.errors.map((message,index)=>`<span class="text-danger small" role="alert">${esc(message)} <button type="button" class="btn-close" data-dismiss-upload="${index}" aria-label="Dismiss"></button></span>`).join('');
   const sendButton=document.getElementById('send-message');
-  if(sendButton) sendButton.disabled=state.busy.length>0;
+  if(sendButton) sendButton.disabled=state.busy.length>0||Boolean(convo(id).invocationPending);
   node.onclick=e=>{
     const remove=e.target.closest('[data-remove-upload]'), dismiss=e.target.closest('[data-dismiss-upload]');
     if(remove){ const list=pendingUploads(id); list.splice(Number(remove.dataset.removeUpload),1); setPendingUploads(id,list); }
@@ -822,7 +822,7 @@ const convos={};
 function convo(id){
   if(!convos[id]){
     const log=document.createElement('div'); log.className='log';
-    convos[id]={log, busy:false, seeded:false, historyCount:0, queuedCount:0};
+    convos[id]={log, draftRevision:0, busy:false, seeded:false, historyCount:0, queuedCount:0};
   }
   return convos[id];
 }
@@ -868,7 +868,7 @@ function bindComposerInput(input){
     if(!text) return;
     e.preventDefault();
     input.setRangeText(text,input.selectionStart,input.selectionEnd,'end');
-    grow();
+    input.dispatchEvent(new Event('input'));
   });
   grow();
 }
@@ -1381,7 +1381,10 @@ function openItem(id){
   const draftKey='assistant-draft:'+id;
   input.value=readPreference(draftKey,'');
   autosizeComposer(input);
-  input.addEventListener('input',()=>input.value?writePreference(draftKey,input.value):localStorage.removeItem(draftKey));
+  input.addEventListener('input',()=>{
+    c.draftRevision++;
+    if(input.value) writePreference(draftKey,input.value); else localStorage.removeItem(draftKey);
+  });
   if(requestedAsk&&!requestedAskUsed&&id===requestedItem){
     requestedAskUsed=true;
     input.value=requestedAsk;
@@ -1390,15 +1393,15 @@ function openItem(id){
   }
   window.roostaSkillComposers?.attach(input,id);
   const sendInput=()=>{
-    const submitted=input.value, value=submitted.trim();
+    const submitted=input.value, value=submitted.trim(), revision=c.draftRevision;
     const skill=window.roostaSkillComposers?.for(input)?.selected();
     if(uploadingState(id).busy.length || (!value && (skill || !pendingUploads(id).length))) return;
     const request=send(id,value,skill?{invocation:{skill_id:skill.id}}:{});
     if(!request) return;
     const clearSubmitted=()=>{
       const current=(activeId===id && document.getElementById('input')) || input;
-      clearSubmittedComposer(current,submitted,skill);
-      if(readPreference(draftKey,'')===submitted) localStorage.removeItem(draftKey);
+      clearSubmittedComposer(current,submitted,skill,c.draftRevision===revision);
+      if(c.draftRevision===revision && readPreference(draftKey,'')===submitted) localStorage.removeItem(draftKey);
       autosizeComposer(current);
     };
     if(skill) request.then(accepted=>{ if(accepted) clearSubmitted(); });
@@ -1416,8 +1419,8 @@ function openItem(id){
   input.addEventListener('keydown',e=>{
     if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendInput();}});
 }
-function clearSubmittedComposer(input,submitted,skill){
-  if(input.value===submitted) input.value='';
+function clearSubmittedComposer(input,submitted,skill,unchanged){
+  if(unchanged && input.value===submitted) input.value='';
   window.roostaSkillComposers?.for(input)?.clear(skill);
 }
 function askNewChat(text,extra={}){
@@ -1487,7 +1490,7 @@ function dropItem(id){
 function send(id,message,extra={}){
   const c=convo(id);
   // Ordinary messages may queue; an explicit skill must never be double-dispatched.
-  if(extra.invocation&&(c.busy||activeChats.has(id))) return false;
+  if(c.invocationPending || (extra.invocation&&(c.busy||activeChats.has(id)))) return false;
   const uploads=pendingUploads(id), sent=Boolean(message||uploads.length);
   if(uploads.length&&!extra.invocation){ setPendingUploads(id,[]); renderUploads(id); }
   const payload=JSON.stringify({...extra,item_id:id,message,context_paths:contextFor(id),
@@ -1527,11 +1530,11 @@ function send(id,message,extra={}){
     c.log.appendChild(ai); scrollLog(c); c.busy=true; activeChats.add(id); renderRail();
   }
   if(!queued) startReply();
+  if(extra.invocation){ c.invocationPending=true; renderUploads(id); }
   const request=fetch('/api/board/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:payload});
   request.then(async res=>{
       if(res.ok && extra.invocation && uploads.length){
         setPendingUploads(id,pendingUploads(id).filter(current=>!uploads.some(sent=>sent.id===current.id)));
-        renderUploads(id);
       }
       if(res.status===202){
         const out=await res.json();
@@ -1559,7 +1562,9 @@ function send(id,message,extra={}){
         c.busy=false; c.stream=null; load(); renderRail();
       }
     });
-  return request.then(res=>res.ok,()=>false);
+  return request.then(res=>res.ok,()=>false).finally(()=>{
+    if(extra.invocation){ c.invocationPending=false; renderUploads(id); }
+  });
 }
 function clearQueuedNotes(c){
   c.log.querySelectorAll('[data-queued="1"] .queued-note').forEach(el=>el.remove());
@@ -1736,10 +1741,11 @@ function attachSkillComposers(){
 }
 window.addEventListener('roosta-commands-ready',attachSkillComposers);
 attachSkillComposers();
-let newChatPending=false;
+let newChatPending=false, newChatRevision=0;
+askBox.addEventListener('input',()=>{ newChatRevision++; });
 async function sendNewChat(){
   if(newChatPending) return;
-  const submitted=askBox.value;
+  const submitted=askBox.value, revision=newChatRevision;
   const picker=window.roostaSkillComposers?.for(askBox), skill=picker?.selected();
   const request=askNewChat(askBox.value,skill?{invocation:{skill_id:skill.id}}:{});
   if(!request) return;
@@ -1749,7 +1755,7 @@ async function sendNewChat(){
     newChatPending=false;
     if(!accepted) return;
   }
-  clearSubmittedComposer(askBox,submitted,skill);
+  clearSubmittedComposer(askBox,submitted,skill,newChatRevision===revision);
 }
 document.getElementById('send-new-chat').onclick=sendNewChat;
 askBox.addEventListener('keydown',e=>{
@@ -1770,7 +1776,7 @@ loadChatIdeas();
 setInterval(loadChatIdeas,10*60*1000);
 trackUsage('assistant_opened',{});
 // Commands only auto-start after their own explicit preview/confirmation. Ordinary links stay drafts.
-window.roostaCommandChat=({message='',invocation=null,contextPath='',send:shouldSend=true})=>{
+window.roostaCommandChat=({message='',invocation=null,skill=null,contextPath='',send:shouldSend=true})=>{
   if(openItem(NEW_CHAT)===false) return false;
   const id=activeId;
   if(contextPath){ writePreference('assistant-context:'+id,[contextPath]); renderContextFiles(id); }
@@ -1779,15 +1785,20 @@ window.roostaCommandChat=({message='',invocation=null,contextPath='',send:should
     const selected=invocation?.project?'Project refresh: '+invocation.project:'Explicit skill invocation';
     const banner=document.createElement('div'); banner.className='alert alert-info m-2';
     banner.textContent=selected; convo(id).log.prepend(banner);
-    send(id,message,invocation?{invocation}:{});
+    if(skill){
+      window.roostaSkillComposers.for(input).bind(skill);
+      input.value=message; input.dispatchEvent(new Event('input'));
+      document.getElementById('send-message').click();
+    }else send(id,message,invocation?{invocation}:{});
   }else if(input){
     input.value=message; writePreference('assistant-draft:'+id,message); autosizeComposer(input); input.focus();
   }
   return true;
 };
-load().then(()=>{
+load().then(async()=>{
   const key=new URLSearchParams(location.search).get('command');
   if(!key||!/^roosta-command-[a-f0-9]{32}$/.test(key)) return;
+  if(!window.roostaSkillComposers) await new Promise(resolve=>window.addEventListener('roosta-commands-ready',resolve,{once:true}));
   const value=sessionStorage.getItem(key);
   sessionStorage.removeItem(key); // consume before dispatch; reload must never invoke twice
   const url=new URL(location.href); url.searchParams.delete('command'); history.replaceState(null,'',url);

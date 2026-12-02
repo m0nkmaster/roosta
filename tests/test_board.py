@@ -2669,7 +2669,7 @@ def test_assistant_frontend_isolates_conversations_by_item_id():
     assert "function topicKey(id)" not in html
     assert "convos[it.thread_id||it.id]" not in html
     assert "convos[it.id]" in html
-    assert "convos[id]={log, busy:false, seeded:false, historyCount:0, queuedCount:0}" in html
+    assert "convos[id]={log, draftRevision:0, busy:false, seeded:false, historyCount:0, queuedCount:0}" in html
 
 
 def test_assistant_has_persistent_general_chat_alongside_items(monkeypatch, fake_chat_connection):
