@@ -102,6 +102,10 @@ messages are checked even on exit 0. The Pi extension translates the existing pe
 and connector denials; these shell/MCP rules are guardrails, not an OS sandbox. Only an explicitly
 approved sender or an existing privileged task uses the unrestricted profile.
 
+Worker cancellation checks descendants across process groups and sessions before releasing the writer slot.
+macOS uses kernel process identities and versioned signals. Linux uses procfs and pidfds, with an inherited run ID to identify reparented children.
+If an orphan in a newly created session cannot be attributed, cleanup leaves it alone and keeps the slot until its exit or a subsequent check resolves ownership. The cancellation endpoint waits at most ten seconds per request.
+
 `permissions.for_run(profile, workspace)` resolves each run's whole policy once, and the Claude,
 Cursor and Pi adapters only render it; an unknown profile fails closed on every runtime. Every
 connection denies file-tool reads and writes in the connection and managed-runtime directories

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import yaml
 
-from roosta import ai_backend, ai_connections, paths, profile, skills
+from roosta import ai_backend, ai_connections, paths, profile, skills, worker_processes
 from roosta import connectors as connectors_mod
 from roosta.activity_log import ActivityLog
 from roosta.ai_settings import check_task_runtime, runtime_unavailable_message
@@ -153,6 +153,12 @@ def task_prompt(task: TaskConfig) -> str:
             + skills.instructions(task.skill, task.dir, paths.WORKSPACE))
 
 
+class WorkerInterrupted(asyncio.CancelledError):
+    def __init__(self, session_id: str):
+        super().__init__()
+        self.session_id = session_id
+
+
 async def run_task(
     task: TaskConfig,
     *,
@@ -179,6 +185,10 @@ async def run_task(
         if run.backend == ai_backend.CLAUDE:  # let long foreground scripts run, leaving time for the report
             run.env["BASH_MAX_TIMEOUT_MS"] = str(int(max(600, maxt - 120) * 1000))
         stdout = "".join([line async for line in ai_backend.stream(run, prompt, idle=idle, maximum=maxt)])
+    except asyncio.CancelledError:
+        if run is not None and run.session_id:
+            raise WorkerInterrupted(run.session_id) from None
+        raise
     except (ValueError, OSError) as exc:
         return "error", {}, str(exc), run.session_id if run is not None else (session_id or "")
     text = run.text(stdout)
@@ -312,7 +322,16 @@ class TaskRunner:
 
     async def _run_task(self, task: TaskConfig) -> tuple[str, dict, str, str]:
         executor = self._task_executor or run_task
-        return await executor(task)
+        owner = worker_processes.WorkerProcesses()
+        token = worker_processes.current.set(owner)
+        try:
+            return await executor(task)
+        finally:
+            try:
+                if asyncio.current_task().cancelling():
+                    await owner.stop()
+            finally:
+                worker_processes.current.reset(token)
 
     def _activity(self):
         return self._activity_log
@@ -363,6 +382,8 @@ class TaskRunner:
         if not done:
             return "The worker is still running."
         if run.cancelled() and self._running:
+            if finished.result() == "activity write failed":
+                raise OSError("Interrupted worker state was saved. Its terminal activity record could not be saved.")
             if finished.result() != "interrupted":
                 raise OSError("The worker stopped, but its interrupted state could not be saved.")
             return None
@@ -732,10 +753,11 @@ class TaskRunner:
                           run: asyncio.Task, start: float) -> str:
         try:
             status, output, error, session_id = await run
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as exc:
             if not self._running:
                 raise
-            status, error, session_id = "interrupted", "", ""
+            status, error = "interrupted", ""
+            session_id = exc.session_id if isinstance(exc, WorkerInterrupted) else ""
             output = {**state.last_output, "status": status,
                       "summary": "Run interrupted. Completed actions still apply."}
             details = output.get("details")
@@ -771,11 +793,13 @@ class TaskRunner:
                 self._save_state(state)
             except OSError:
                 log.exception("Task %s: could not persist the cache error either", task.id)
-        self._activity().finish(
+        recorded = self._activity().finish(
             act_id,
             status if status == "interrupted" else "error" if status == "error" else "success",
             outcome_summary(state.last_output, error),
         )
+        if status == "interrupted" and not recorded:
+            return "activity write failed"
         log.info("Task %s: finished in %.1fs with status=%s", task.id, duration, status)
         return status
 

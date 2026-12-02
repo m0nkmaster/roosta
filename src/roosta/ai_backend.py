@@ -14,7 +14,7 @@ import json
 import os
 from pathlib import Path
 
-from roosta import claude_code
+from roosta import claude_code, worker_processes
 from roosta import cursor_agent, cursor_sessions
 
 from roosta import paths, permissions as policies, ai_connections as connections, ai_runtime, pi_agent
@@ -353,6 +353,14 @@ def prepare(connection_id: str, workspace: str, *, model: str = "", session_id: 
 
 
 async def kill_group(proc) -> None:
+    if owner := worker_processes.current.get():
+        await owner.stop()
+        # A pipe may have been passed to an unrelated process. The owned tree is gone.
+        try:
+            await asyncio.wait_for(proc.communicate(), timeout=1)
+        except asyncio.TimeoutError:
+            proc._transport.close()
+        return
     # The leader can exit while a descendant still holds the output pipes.
     try:
         os.killpg(proc.pid, signal.SIGKILL)
@@ -363,7 +371,19 @@ async def kill_group(proc) -> None:
 
 async def spawn_group(*args, **kwargs):
     # Keep ownership if cancellation arrives between fork and transport creation.
-    spawning = asyncio.create_task(asyncio.create_subprocess_exec(*args, start_new_session=True, **kwargs))
+    owner = worker_processes.current.get()
+    if owner:
+        await asyncio.to_thread(owner.before_spawn)
+        if sys.platform == "linux":
+            kwargs["env"] = {**kwargs.get("env", os.environ), "ROOSTA_WORKER_RUN": owner.marker}
+
+    async def spawn():
+        proc = await asyncio.create_subprocess_exec(*args, start_new_session=True, **kwargs)
+        if owner:
+            owner.spawned(proc)
+        return proc
+
+    spawning = asyncio.create_task(spawn())
     try:
         return await asyncio.shield(spawning)
     except asyncio.CancelledError:
@@ -535,11 +555,19 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                 if stderr_task is not None and not stderr_task.done():
                     stderr_task.cancel()
                     await asyncio.gather(stderr_task, return_exceptions=True)
+        cleanup_task = asyncio.create_task(cleanup())
         try:
-            await _join_on_cancel(cleanup())
+            await asyncio.shield(cleanup_task)
         except asyncio.CancelledError:
+            # A detached pipe holder can keep graceful cleanup waiting for the leader.
+            owner = worker_processes.current.get()
+            if owner and not force_kill:
+                await owner.stop()
+                if proc is not None:
+                    proc._transport.close()
+            await asyncio.gather(cleanup_task, return_exceptions=True)
             if proc is not None and not force_kill:
-                await kill_group(proc)  # Cancellation arrived during graceful cleanup.
+                await kill_group(proc)
             raise
         finally:
             ACTIVE_CONNECTIONS[run.connection["id"]] -= 1

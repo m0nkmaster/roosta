@@ -33,8 +33,9 @@ class FakeActivity:
     def set_session(self, eid: str, session_id: str) -> None:
         self.events.append({"event": "session", "id": eid, "session_id": session_id})
 
-    def finish(self, eid: str, status: str = "success", summary: str = "") -> None:
+    def finish(self, eid: str, status: str = "success", summary: str = "") -> bool:
         self.events.append({"event": "finish", "id": eid, "status": status, "summary": summary})
+        return True
 
 
 async def wait_until(predicate, timeout: float = 1.0) -> None:
@@ -1576,7 +1577,8 @@ def test_cancel_active_writer_targets_one_run_and_preserves_schedule(tmp_path, m
 
 
 @pytest.mark.parametrize("leader_exits", [False, True])
-def test_cancel_writer_reaps_child_that_ignores_term(tmp_path, monkeypatch, leader_exits):
+@pytest.mark.parametrize("detached", [False, True])
+def test_cancel_writer_reaps_child_that_ignores_term(tmp_path, monkeypatch, leader_exits, detached):
     import signal
     import sys
 
@@ -1593,12 +1595,13 @@ time.sleep(30)
 import subprocess, sys, time
 leader_exits = sys.argv[1] == "True"
 output = None if leader_exits else subprocess.DEVNULL
-subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=output, stderr=output)
+subprocess.Popen(sys.argv[3:], start_new_session=sys.argv[2] == "True",
+                 stdin=subprocess.DEVNULL, stdout=output, stderr=output)
 if not leader_exits:
     time.sleep(30)
 """
     run = ai_backend.ConnectionRun({"id": "test", "provider": "anthropic"}, ai_backend.CLAUDE,
-        [sys.executable, "-c", leader_code, str(leader_exits), sys.executable, "-c", child_code, str(marker)],
+        [sys.executable, "-c", leader_code, str(leader_exits), str(detached), sys.executable, "-c", child_code, str(marker)],
         {}, str(tmp_path))
     monkeypatch.setattr(ai_backend.connections, "get", lambda *args, **kwargs: run.connection)
 
@@ -1607,23 +1610,65 @@ if not leader_exits:
             pass
 
     def child_gone():
+        pid = int(marker.read_text())
         try:
-            os.kill(int(marker.read_text()), 0)
+            if sys.platform == "linux":
+                return Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].startswith(b"Z ")
+            os.kill(pid, 0)
+        except FileNotFoundError:
+            return True
         except ProcessLookupError:
             return True
         return False
 
     async def scenario():
-        runner = make_runner(tmp_path, [task_config.TaskConfig(id="w", skill="w", interval=3600,
-                                                               writer=True, connection="test")], execute)
+        import subprocess
+        from roosta import worker_processes
+
+        next_started = asyncio.Event()
+
+        async def run_writer(task):
+            if task.id == "w":
+                return await execute(task)
+            next_started.set()
+            return "success", {}, "", ""
+
+        runner = make_runner(tmp_path, [
+            task_config.TaskConfig(id=name, skill=name, interval=3600, writer=True, connection="test")
+            for name in ("w", "next")
+        ], run_writer)
         runner.start()
         try:
             await wait_until(lambda: marker.exists() and marker.read_text(), timeout=5)
             if leader_exits:
                 await wait_until(lambda: any(p.returncode == 0 for p in ai_backend.LIVE_PROCESSES))
-            assert await runner.cancel_run("w", runner.get_state("w")["run_id"]) is None
-            assert not runner._writer_lock.locked()
-            await wait_until(child_gone)
+            kill = worker_processes._kill
+            attempted = threading.Event()
+            allow = threading.Event()
+
+            def hold_child(process):
+                if process.pid == int(marker.read_text()) and not allow.is_set():
+                    attempted.set()
+                    return
+                kill(process)
+
+            monkeypatch.setattr(worker_processes, "_kill", hold_child)
+            sibling = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                                       start_new_session=True)
+            try:
+                cancel = asyncio.create_task(runner.cancel_run("w", runner.get_state("w")["run_id"]))
+                assert await asyncio.to_thread(attempted.wait, 2)
+                assert not cancel.done() and runner._writer_lock.locked()
+                assert not next_started.is_set()
+                allow.set()
+                assert await asyncio.wait_for(cancel, 3) is None
+                assert child_gone()
+                await asyncio.wait_for(next_started.wait(), 1)
+                assert sibling.poll() is None
+            finally:
+                allow.set()
+                sibling.kill()
+                sibling.wait(timeout=2)
         finally:
             await runner.stop()
             if marker.exists() and not child_gone():
@@ -1697,6 +1742,87 @@ def test_cancel_reports_interrupted_cache_write_failure(tmp_path, monkeypatch, f
             else:
                 assert cached["status"] == "running"  # last successful atomic write
             assert [e["status"] for e in runner._activity().events if e["event"] == "finish"] == ["error"]
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+def test_worker_cleanup_preserves_reused_pid_and_holds_for_unidentified_orphan(monkeypatch):
+    from roosta import worker_processes as processes
+
+    monkeypatch.setattr(processes, "sys", types.SimpleNamespace(platform="darwin"))
+    before = processes.Process(10, 100, 1, 10, 1)
+    recycled = processes.Process(20, 201, before.birth, 20, 3)
+    orphan = processes.Process(30, 300, 299, 30, 4)
+    table = [before, recycled, orphan]
+    monkeypatch.setattr(processes, "_snapshot", lambda: table)
+    monkeypatch.setattr(processes, "_kill", lambda p: pytest.fail(f"Signalled unrelated process {p}"))
+    owner = processes.WorkerProcesses()
+    owner.before = {(before.pid, before.birth)}
+    owner.owned.add((recycled.pid, 200))
+    assert owner._sweep()
+    table.remove(orphan)
+    assert not owner._sweep()
+
+
+def test_cancel_reports_terminal_activity_append_failure(tmp_path, monkeypatch, isolated_activity_log):
+    async def execute(task):
+        await asyncio.Future()
+
+    runner = make_runner(tmp_path, [task_config.TaskConfig(id="w", skill="w", interval=3600)], execute)
+    runner._activity_log = ActivityLog()
+    monkeypatch.setattr(appmod, "runner", runner)
+
+    async def scenario():
+        runner.start()
+        try:
+            await wait_until(lambda: runner.get_state("w")["run_id"])
+            run_id = runner.get_state("w")["run_id"]
+            # The start record succeeded. Only the terminal append fails.
+            monkeypatch.setattr("roosta.activity_log.ACTIVITY_FILE", tmp_path)
+            response = await appmod.api_cancel_worker_run("w", run_id)
+            assert response.status_code == 500
+            assert "activity" in json.loads(response.body)["error"]
+            assert json.loads((runner._cache_dir / "w.json").read_text())["status"] == "interrupted"
+            assert runner._activity().get(run_id)["status"] == "interrupted"
+            assert json.loads(isolated_activity_log.read_text())["status"] == "running"
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+def test_interrupted_worker_transcript_uses_allocated_provider_session(tmp_path, monkeypatch):
+    session = "01234567-abcd-4321-8765-123456789abc"
+    entered = asyncio.Event()
+    fake_connection_run(monkeypatch, "")
+
+    async def stream(run, *args, **kwargs):
+        run.session_id = session  # Cursor allocates its ID inside stream.
+        entered.set()
+        await asyncio.Future()
+        yield ""
+
+    task = task_config.TaskConfig(id="w", skill="w", interval=3600, connection="test", dir=str(tmp_path))
+    runner = make_runner(tmp_path, [task], None)
+    runner._activity_log = ActivityLog()
+    monkeypatch.setattr(scheduler.ai_backend, "stream", stream)
+    monkeypatch.setattr(scheduler.ai_backend, "transcript", lambda *args: [{"text": args[2]}])
+
+    async def scenario():
+        runner.start()
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            run_id = runner.get_state("w")["run_id"]
+            assert await runner.cancel_run("w", run_id) is None
+            restored = ActivityLog()
+            restored.hydrate()
+            monkeypatch.setattr(appmod, "activity", restored)
+            assert restored.get(run_id)["status"] == "interrupted"
+            response = await appmod.api_activity_transcript(run_id)
+            assert response.status_code == 200
+            assert json.loads(response.body)["turns"] == [{"text": session}]
         finally:
             await runner.stop()
 

@@ -132,15 +132,15 @@ class ActivityLog:
         entry["session_id"] = session_id
         self._record(entry)
 
-    def finish(self, eid: str, status: str = "success", summary: str = "") -> None:
+    def finish(self, eid: str, status: str = "success", summary: str = "") -> bool:
         entry = self._entries.get(eid)
         if entry is None:
-            return
+            return False
         entry["status"] = status
         entry["summary"] = " ".join(str(summary or "").split())[: self.SUMMARY_CHARS]
         entry["finished"] = datetime.now(timezone.utc).isoformat()
         entry["duration"] = round(time.monotonic() - entry.pop("_t0", time.monotonic()), 1)
-        self._record(entry)
+        return self._record(entry)
 
     def session_ids(self) -> set[str]:
         """AI sessions the feed still links to, so their stores are kept."""
@@ -179,14 +179,19 @@ class ActivityLog:
             old = self._order.pop(0)
             self._entries.pop(old, None)
 
-    def _record(self, entry: dict) -> None:
+    def _record(self, entry: dict) -> bool:
         """Append the entry to the log, then publish it to live subscribers."""
         public = self._public(entry)
         try:
             ACTIVITY_FILE.parent.mkdir(parents=True, exist_ok=True)
             with ACTIVITY_FILE.open("a") as f:
                 f.write(json.dumps(public) + "\n")
+                if entry["kind"] == "skill" and entry["status"] == "interrupted":
+                    f.flush()
+                    os.fsync(f.fileno())
+            recorded = True
         except OSError:
-            pass  # durability is best-effort; never crash a run over a log line
+            recorded = False
         for q in list(self._subs):
             q.put_nowait(dict(entry))
+        return recorded
