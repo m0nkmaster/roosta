@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import shutil
@@ -19,6 +20,7 @@ from roosta import ai_settings
 from roosta import board
 from roosta import task_config
 from roosta import ai_backend, ai_connections as connections, ai_runtime, app, chat, pi_agent
+from roosta import claude_code, permissions
 
 
 @pytest.fixture
@@ -119,18 +121,20 @@ def test_claude_accounts_have_separate_auth_and_sessions(accounts, tmp_path):
 
 @pytest.mark.parametrize('profile', ['safe', 'unrestricted'])
 def test_claude_package_and_private_permissions(accounts, tmp_path, monkeypatch, profile):
+    office = tmp_path / 'line\nbreak'
+    monkeypatch.setattr(connections, 'CONNECTIONS_DIR', office / '.roosta/accounts')
+    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', office / '.roosta/runtimes')
     account = accounts[0]('anthropic', auth='cli')
     package = tmp_path / 'checkout/src/roosta'
     package.mkdir(parents=True)
     alias = tmp_path / 'installed'
     alias.symlink_to(package)
     monkeypatch.setattr(paths, 'APP_ROOT', alias)
-    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', tmp_path / 'checkout/.roosta/runtimes')
     projects = connections.directory(account['id']) / 'claude/projects/test'
     projects.mkdir(parents=True)
     settings = {}
     for editable in (False, True):
-        workspace = package.parents[1] if editable else tmp_path / 'office'
+        workspace = package.parents[1] if editable else office
         sid = ''
         for flag in ('--session-id', '--resume'):
             run = ai_backend.prepare(account['id'], str(workspace), profile=profile, session_id=sid)
@@ -146,6 +150,51 @@ def test_claude_package_and_private_permissions(accounts, tmp_path, monkeypatch,
                 for root in (connections.CONNECTIONS_DIR, ai_runtime.RUNTIME_ROOT):
                     assert f'{tool}(/{root.resolve()}/**)' in permissions['deny']
     assert settings[False] != settings[True]
+
+
+@pytest.mark.parametrize('profile', ['safe', 'unrestricted'])
+@pytest.mark.parametrize('editable', [False, True])
+def test_run_policy_protects_private_roots_and_installed_package(accounts, tmp_path, monkeypatch, profile, editable):
+    package = tmp_path / 'checkout/src/roosta'
+    package.mkdir(parents=True)
+    (tmp_path / 'installed').symlink_to(package)
+    monkeypatch.setattr(paths, 'APP_ROOT', tmp_path / 'installed')
+    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', tmp_path / 'runtimes')
+    workspace = package.parents[1] if editable else tmp_path / 'office'
+    policy = permissions.for_run(profile, workspace)
+    roots = [str(connections.CONNECTIONS_DIR.resolve()), str((tmp_path / 'runtimes').resolve())]
+    assert policy['protected'] == roots and policy['unrestricted'] == (profile == 'unrestricted')
+    assert {f'{tool}({root}/**)' for root in roots for tool in ('Read', 'Write')} <= set(policy['deny'])
+    assert (f'Write({package.resolve()}/**)' in policy['deny']) == (not editable)
+    assert policy.get('readOnlyRoot') == (None if editable else str(package.resolve()))
+    assert ('Shell(git:push*)' in policy['deny']) == (profile == 'safe')
+    with pytest.raises(ValueError, match='permission profile'):
+        permissions.for_run('git-push', workspace)
+
+
+@pytest.mark.parametrize('provider', ['anthropic', 'cursor', 'openai'])
+@pytest.mark.parametrize('profile', ['safe', 'unrestricted'])
+def test_every_runtime_enforces_the_same_run_policy(accounts, tmp_path, monkeypatch, provider, profile):
+    connectors = tmp_path / 'connectors.yaml'
+    connectors.write_text('connectors:\n  - id: chat\n    deny: ["chat publish"]\n')
+    monkeypatch.setattr(paths, 'CONNECTORS_FILE', connectors)
+    account = accounts[0](provider, **({'auth': 'cli'} if provider == 'anthropic' else {}))
+    workspace = tmp_path / 'office'
+    run = ai_backend.prepare(account['id'], str(workspace), profile=profile)
+    policy = permissions.for_run(profile, workspace)
+    assert ('Shell(chat:publish*)' in policy['deny']) == (profile == 'safe')
+    if run.backend == 'claude':
+        allow, deny, keywords = claude_code.translate_permissions(policy)
+        settings = json.loads(Path(run.args[run.args.index('--settings') + 1]).read_text())
+        assert settings['permissions'] == {'allow': claude_code.BASE_ALLOW + allow, 'deny': deny}
+        assert shlex.split(settings['hooks']['PreToolUse'][0]['hooks'][0]['command'])[2:] == keywords
+    elif run.backend == 'cursor':
+        config = json.loads((Path(run.env['CURSOR_CONFIG_DIR']) / 'cli-config.json').read_text())
+        assert config['permissions'] == {'allow': policy['allow'], 'deny': policy['deny']}
+    else:
+        assert json.loads(run.env['ROOSTA_PI_POLICY']) == policy
+    with pytest.raises(ValueError, match='permission profile'):  # Cursor and Pi used to fall back to safe
+        ai_backend.prepare(account['id'], str(workspace), profile='git-push')
 
 
 def test_untested_default_works_and_disconnect_never_falls_back(accounts):
@@ -243,11 +292,15 @@ def test_pi_package_and_private_permissions(accounts, tmp_path, monkeypatch, pro
     helper.touch()
     (package / 'pi_guard.mjs').symlink_to(paths.APP_ROOT / 'pi_guard.mjs')
     monkeypatch.setattr(paths, 'APP_ROOT', package)
-    runtime = checkout / '.roosta/runtimes'
-    runtime.mkdir(parents=True)
-    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', runtime)
     workspace = checkout if editable else tmp_path / 'office'
-    workspace.mkdir(exist_ok=True)
+    runtime = workspace / '.roosta/runtimes*'
+    runtime.mkdir(parents=True)
+    sibling = runtime.with_name('runtimes-local')
+    sibling.mkdir()
+    (sibling / 'data').touch()
+    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', runtime)
+    (workspace / 'notes.md').touch()
+    (package / 'office').symlink_to(workspace, target_is_directory=True)
     (workspace / 'core').symlink_to(package)
     (package / 'runtime').symlink_to(runtime)
     (runtime / 'data').touch()
@@ -267,10 +320,12 @@ for (const name of ['skills/setup/SKILL.md', 'skills/setup/references/starter-ta
 }
 for (const tool of ['read', 'edit', 'write']) {
   for (const root of [accounts, runtime, 'core/runtime']) assert(blocked(tool, root + '/data'));
+  assert.equal(blocked(tool, '.roosta/runtimes-local/data'), false);
   for (const target of [pkg, 'core/skills/setup/SKILL.md', 'new-file']) {
     assert.equal(blocked(tool, target), tool !== 'read' && editable === 'False');
   }
   assert.equal(blocked(tool, pkg + '-sibling/file'), false);
+  assert.equal(blocked(tool, pkg + '/office/notes.md'), false);
 }
 for (const root of [accounts, runtime]) assert(blocked('bash', 'cat ' + root + '/data'));
 assert.equal(blocked('bash', 'ls -l ' + pkg + '/skills && python3 -B ' + pkg + '/skills/workspace-learner/sessions.py status'), false);
@@ -488,7 +543,7 @@ def test_cursor_worker_keeps_allocated_session_when_stream_fails(accounts, tmp_p
     connection = accounts[0]('cursor')
     task = task_config.TaskConfig(id='x', skill='skill', dir=str(tmp_path), connection=connection['id'])
 
-    async def create_chat(*args):
+    async def create_chat(*args, **kwargs):
         return 'chat-9'
 
     async def failed_spawn(*args, **kwargs):
@@ -1203,7 +1258,7 @@ def test_cursor_cancel_during_create_chat_cleans_only_its_run(accounts, tmp_path
     cursor = accounts[0]('cursor')
     started = asyncio.Event()
 
-    async def create_chat(binary, env, workspace):
+    async def create_chat(binary, env, workspace, *, probe=False):
         started.set()
         await asyncio.Future()
 
@@ -1750,7 +1805,7 @@ def test_cursor_turn_creates_its_chat_and_takes_the_prompt_as_an_argument(accoun
     store = (config / 'chats').resolve()
     (store / 'existing-chat').touch()
     run.args = [sys.executable, '-c', 'import sys,json; print(json.dumps({"type":"result","result":sys.argv[1:]}))']
-    async def create_chat(binary, env, workspace): return 'chat-9'
+    async def create_chat(binary, env, workspace, *, probe=False): return 'chat-9'
     monkeypatch.setattr(ai_backend.cursor_agent, 'create_chat', create_chat)
     async def consume(): return ''.join([line async for line in ai_backend.stream(run, 'the prompt', maximum=5)])
     assert json.loads(asyncio.run(consume()))['result'] == ['--resume', 'chat-9', 'the prompt']
@@ -1888,3 +1943,120 @@ def test_board_recognises_saved_account_and_pending_browser_signin(accounts, mon
     auth.parent.mkdir(parents=True)
     auth.write_text(json.dumps({'openai': {'refresh': 'fixture-only'}}))
     assert board.setup_item()['id'] == board.SETUP_ITEM_ID
+
+
+def test_owned_timeout_reaps_helper_spawned_by_term_handler(accounts, tmp_path):
+    from roosta import worker_processes
+
+    run = ai_backend.prepare(accounts[0]()["id"], str(tmp_path))
+    marker = tmp_path / "helper"
+    leader = """
+import os, pathlib, signal, subprocess, sys
+def stop(*args):
+    helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+    pathlib.Path(sys.argv[1]).write_text(str(helper.pid))
+    os._exit(0)
+signal.signal(signal.SIGTERM, stop)
+print("ready", flush=True)
+signal.pause()
+"""
+    run.backend = ai_backend.CLAUDE
+    run.args = [sys.executable, "-c", leader, str(marker)]
+
+    async def scenario():
+        owner = worker_processes.WorkerProcesses()
+        owner.activate()
+        try:
+            stream = ai_backend.stream(run, "test", idle=.5)
+            assert await anext(stream) == "ready\n"
+            with pytest.raises(ValueError, match="stopped responding"):
+                await anext(stream)
+            inspect = (worker_processes._darwin_process if sys.platform == "darwin"
+                       else worker_processes._linux_process)
+            assert inspect(int(marker.read_text())) is None
+        finally:
+            owner.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("during_grace", [False, True])
+def test_shutdown_of_approved_sender_bounds_exited_leaders_pipes(accounts, tmp_path, monkeypatch, during_grace):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    key = accounts[0]("anthropic", auth="system")["id"]
+    router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    router._paused["draft"] = {"item_id": "item", "connection": key, "action": {
+        "kind": "message", "target": "outbox", "draft": "Hello"}}
+    run = ai_backend.ConnectionRun({"id": key}, ai_backend.CLAUDE, ["fixture"], {}, str(tmp_path))
+    monkeypatch.setattr(ai_backend, "prepare", lambda *args, **kwargs: run)
+    monkeypatch.setattr(app, "chat_router", router)
+    monkeypatch.setattr(app, "shutting_down", False)
+    monkeypatch.setattr(app, "telegram_task", None)
+
+    async def scenario():
+        ready, exit_leader, pipe = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def readline():
+            if during_grace:
+                raise ValueError("early stream failure")
+            ready.set()
+            await pipe.wait()
+            return b""
+
+        async def wait():
+            ready.set()
+            await exit_leader.wait()
+            raise asyncio.TimeoutError  # An existing waiter's pipes are still open.
+
+        class Process:
+            pid = 1234
+            returncode = None if during_grace else 0
+            stdin = SimpleNamespace(write=Mock(), drain=AsyncMock(), close=Mock())
+            stdout = SimpleNamespace(readline=readline)
+            stderr = asyncio.StreamReader()
+            _transport = SimpleNamespace(close=Mock())
+
+            async def communicate(self):
+                await pipe.wait()
+
+        proc = Process()
+        proc.wait = wait
+        signals = []
+        monkeypatch.setattr(os, "killpg", lambda pid, sig: signals.append((sig, proc.returncode)))
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
+        approval = asyncio.create_task(router.approve("draft", True, None))
+        try:
+            await asyncio.wait_for(ready.wait(), 2)
+            proc.returncode = 0
+            sender, = app.begin_shutdown()
+            exit_leader.set()
+            done, _ = await asyncio.wait({sender}, timeout=2)
+            assert done and sender.cancelled()
+            assert await approval == {"ok": False, "delivery": "unknown"}
+            assert all(code is None for _, code in signals)
+            proc._transport.close.assert_called_once()
+            assert proc not in ai_backend.LIVE_PROCESSES and not ai_backend.ACTIVE_CONNECTIONS[key]
+        finally:
+            pipe.set()
+            exit_leader.set()
+            await asyncio.gather(approval, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_exited_probe_still_signals_its_group(accounts, tmp_path, monkeypatch):
+    import signal
+
+    run = ai_backend.prepare(accounts[0]()["id"], str(tmp_path), probe=True)
+    run.backend = ai_backend.CLAUDE
+    run.args = [sys.executable, "-c", "import os; print(os.getpid())"]
+    signals = []
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: signals.append((pid, sig)))
+
+    async def scenario():
+        pid, = [int(line) async for line in ai_backend.stream(run, "test")]
+        assert signals == [(pid, signal.SIGKILL)]
+
+    asyncio.run(scenario())

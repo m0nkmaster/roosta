@@ -102,8 +102,15 @@ messages are checked even on exit 0. The Pi extension translates the existing pe
 and connector denials; these shell/MCP rules are guardrails, not an OS sandbox. Only an explicitly
 approved sender or an existing privileged task uses the unrestricted profile.
 
-Named Claude and Pi connections deny file-tool reads and writes in the connection and
-managed-runtime directories under every profile. File tools can read installed skills, their
+Worker and chat cancellation check descendants across process groups and sessions before releasing the writer slot or starting the next reply. Chat ownership starts before provider session creation. After the owned tree exits, pipe draining has a one-second deadline.
+macOS uses kernel process identities and versioned signals. Linux uses procfs and pidfds, with an inherited run ID to identify reparented children.
+Each run remembers verified roots of overlapping runs so cleanup can exclude their descendants even after a macOS leader exits.
+If an orphan in a newly created session cannot be attributed, cleanup leaves it alone and keeps the slot until its exit or a subsequent check resolves ownership. The cancellation endpoint waits at most ten seconds per request.
+
+`permissions.for_run(profile, workspace)` resolves each run's whole policy once, and the Claude,
+Cursor and Pi adapters only render it; an unknown profile fails closed on every runtime. Every
+connection denies file-tool reads and writes in the connection and managed-runtime directories
+under every profile. File tools can read installed skills, their
 references and the operating model under `paths.APP_ROOT`. Edits and writes to that package
 are denied unless its resolved path is inside the selected workspace (an editable checkout).
 Workers on every backend use the serving CLI: `roosta sessions` reads history and
@@ -150,15 +157,16 @@ engine picker, per-task `harness:`/`claude_model:` keys and the OpenCode runtime
   by a signal before any output reports that cause rather than a generic failure.
 
 - **Claude permissions.** Claude runs `claude --print --output-format stream-json --verbose
-  --permission-mode dontAsk --settings <profile>`: `dontAsk` refuses anything not on the allow list,
-  so no bypass mode is involved. The `safe` settings are generated from `permissions.safe()`
-  (`permissions.json` plus connector denials, in Cursor rule syntax). Shell rules become
+  --permission-mode dontAsk --settings <settings-file>`: `dontAsk` refuses anything not on the allow list,
+  so no bypass mode is involved. The settings are generated from `permissions.for_run`
+  (for `safe`, `permissions.json` plus connector denials, in Cursor rule syntax; absolute paths become `//path`). Shell rules become
   `Bash(... :*)` denials, Write rules become Edit and Write denials, and the `Mcp(*:*keyword*)` denials become a `claude_guard.py` hook, because Claude permission rules cannot
   wildcard inside MCP tool names. The guard ignores case, so it is stricter than Cursor
   (`get_comments` is blocked too). The `unrestricted` profile, used by the approved sender and by
-  tasks marked `unrestricted: true`, has no denials. General-purpose commands such as `curl`,
-  `wget`, `rm`, `git reset` and `git clean` are not denied in any profile; `safe` denies only
-  external writes and secrets (see the autonomy rule in [AGENTS.md](../../AGENTS.md)). Workers
+  tasks marked `unrestricted: true`, retains only the file-tool denials for private roots and
+  the installed package described above. General-purpose commands such as `curl`,
+  `wget`, `rm`, `git reset` and `git clean` are available in both profiles. The `safe` profile
+  also guards external writes and secrets (see the autonomy rule in [AGENTS.md](../../AGENTS.md)). Workers
   should still prefer `roosta snapshot board|tasks` for the local board and task status.
 
 - **Claude models.** `is_claude_model` is an argv-safety format check only; a new choice is
@@ -179,8 +187,8 @@ engine picker, per-task `harness:`/`claude_model:` keys and the OpenCode runtime
   uses it as `CURSOR_CONFIG_DIR`. Concurrent runs on the same account cannot overwrite each
   other’s settings. Each directory links to the account’s persistent `cursor/chats/` store so
   sessions can resume after the temporary config is removed.
-  The `safe` profile is `permissions.json` plus connector denials; `unrestricted` allows
-  everything. Both deny the connection and managed-runtime roots, and writes to an installed
+  The `safe` profile adds the shipped rules and connector denials.
+  Both profiles deny the connection and managed-runtime roots, and writes to an installed
   package outside the workspace. Turns run `agent --print --trust --force --approve-mcps
   --output-format stream-json --stream-partial-output`; Cursor's own default model applies when
   none is chosen. Roosta does not install or update the CLI; Settings links to cursor.com/cli.

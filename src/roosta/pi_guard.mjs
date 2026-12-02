@@ -46,6 +46,9 @@ export function denied(event, policy, cwd = process.cwd()) {
   if (fileTool) {
     const kind = tool === 'read' ? 'Read' : 'Write';
     for (const rule of policy.deny) {
+      // Generated root rules were already checked against the resolved target.
+      if (policy.readOnlyRoot && rule === `Write(${policy.readOnlyRoot}/**)`) continue;
+      if (policy.protected?.some(root => rule === `${kind}(${root}/**)`)) continue;
       const match = /^(Read|Write)\((.*)\)$/.exec(rule);
       if (match?.[1] === kind && [input.path, path.relative(cwd, file), file, path.basename(file)].some(p => glob(match[2], p || ''))) return 'File is protected by the Roosta policy';
     }

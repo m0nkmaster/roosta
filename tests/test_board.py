@@ -1,6 +1,7 @@
 import asyncio, json, os, re, shutil, subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import signal
 import pytest
 import yaml
 from roosta import scheduler
@@ -86,7 +87,7 @@ def test_connector_write_commands_join_every_policy(tmp_path, monkeypatch):
     merged = policies.safe()
     assert merged["deny"] == ["Shell(rm)", "Shell(chat:post*)", "Shell(msteams:teams_send_message*)"]
 
-    settings = json.loads(claude_code.claude_settings("safe", tmp_path / "claude").read_text())
+    settings = json.loads(claude_code.claude_settings(policies.for_run("safe", tmp_path), tmp_path / "c.json").read_text())
     assert "Bash(msteams teams_send_message:*)" in settings["permissions"]["deny"]
 
 
@@ -123,6 +124,48 @@ def test_cursor_create_chat_drops_the_custom_config_dir(tmp_path, monkeypatch):
     assert captured["args"] == ("/x/agent", "create-chat")
     assert captured["kwargs"]["stdin"] == asyncio.subprocess.DEVNULL
     assert captured["kwargs"]["env"] == {"CURSOR_API_KEY": "key"}
+
+
+@pytest.mark.parametrize("phase", ["spawn", "communicate"])
+def test_cursor_create_chat_cancellation_reaps_helper(tmp_path, monkeypatch, phase):
+    async def run():
+        reached = asyncio.Event()
+        release_spawn = asyncio.Event()
+        killed = asyncio.Event()
+
+        class Child:
+            pid = 12345
+            returncode = None
+
+            async def communicate(self):
+                reached.set()
+                await killed.wait()
+                self.returncode = -signal.SIGKILL
+                return b"", b""
+
+        child = Child()
+
+        async def spawn(*args, **kwargs):
+            if phase == "spawn":
+                reached.set()
+                await release_spawn.wait()
+            return child
+
+        def killpg(pid, sig):
+            assert (pid, sig) == (child.pid, signal.SIGKILL)
+            killed.set()
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+        monkeypatch.setattr(os, "killpg", killpg)
+        task = asyncio.create_task(camod.create_chat("/x/agent", {}, str(tmp_path)))
+        await asyncio.wait_for(reached.wait(), 1)
+        task.cancel()
+        release_spawn.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 1)
+        assert child.returncode == -signal.SIGKILL
+
+    asyncio.run(run())
 
 
 from roosta import chat as cmod
@@ -280,18 +323,44 @@ def test_conversation_history_persists_until_cleared(tmp_path):
     assert history.read("chat:0123456789ab")
 
 
-def test_conversation_history_hides_control_markers_from_old_replies(tmp_path):
+@pytest.mark.parametrize("marker", ["STATE", "PAUSE", "DEFER", "REMIND", "DONE", "ERROR"])
+def test_conversation_history_hides_control_markers_from_old_replies(tmp_path, marker):
     path = tmp_path / "chat-history.json"
     path.write_text(json.dumps({
         "item-a": [{
             "role": "assistant",
-            "text": 'Draft ready.\n<<<PAUSE>>>{"kind":"message","draft":"Hi","target":"A"}>>>',
+            "text": f'Draft ready.\n<<<{marker}>>>{{"kind":"message","draft":"Hi","target":"A"}}>>>',
         }],
     }))
 
-    assert cmod.ConversationHistoryStore(path).read("item-a") == [
+    original = json.loads(path.read_text())["item-a"]
+    history = cmod.ConversationHistoryStore(path)
+    assert history.read("item-a") == [{"role": "assistant", "text": "Draft ready."}]
+    with pytest.raises(ValueError, match="Invalid conversation history"):
+        history.append("item-a", "user", "Telegram recovery", telegram_message_key="a" * 64)
+    history.append("item-a", "user", "Please revise it.")
+    assert json.loads(path.read_text())["item-a"][:-1] == original
+    assert _texts(history.read("item-a")) == [
         {"role": "assistant", "text": "Draft ready."},
+        {"role": "user", "text": "Please revise it."},
     ]
+
+
+@pytest.mark.parametrize("row", [
+    {"role": "assistant", "text": "Done.\n<<<DONE>>>{bad}"},
+    {"role": [], "text": "keep me"},
+    {"role": "user", "text": "  earlier  ", "extra": True},
+    None,
+])
+def test_desktop_append_preserves_raw_rows(tmp_path, row):
+    path = tmp_path / "chat-history.json"
+    path.write_text(json.dumps({"item": [row]}))
+    store = cmod.ConversationHistoryStore(path)
+    store.append("item", "user", "Next")
+    saved, appended = json.loads(path.read_text())["item"]
+    assert saved == row and appended["text"] == "Next"
+    with pytest.raises(ValueError, match="Invalid conversation history"):
+        store.append("item", "user", "Telegram recovery", telegram_message_key="a" * 64)
 
 
 def test_topic_store_tracks_item_continuity_and_rotates_bounded_sessions(tmp_path):
@@ -651,6 +720,15 @@ def test_history_mutations_preserve_unreadable_file(tmp_path, operation):
         else:
             store.clear("prior")
     assert path.read_text() == '{"prior":'
+
+
+def test_history_append_rejects_non_list_target(tmp_path):
+    path = tmp_path / "history.json"
+    path.write_text('{"chat":{"role":"user","text":"keep me"}}')
+    original = path.read_bytes()
+    with pytest.raises(ValueError, match="Invalid conversation history"):
+        cmod.ConversationHistoryStore(path).append("chat", "user", "follow-up")
+    assert path.read_bytes() == original
 
 
 def test_history_failure_before_replace_preserves_prior_messages(tmp_path, monkeypatch):
@@ -3829,3 +3907,267 @@ def test_closing_and_snoozing_a_card_need_no_ai_connection(monkeypatch, app_boar
     assert app_board.handled()["item-1"]["item"]["title"] == "Review"
     assert asyncio.run(appmod.api_board_snooze({"item_id": "item-2", "preset": "one_hour"})).status_code == 200
     assert "item-2" in app_board.snoozed()
+
+
+def test_approval_interrupted_after_delivery(tmp_path, monkeypatch, fake_chat_connection):
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    router._paused["draft"] = {"item_id": "item", "action": {
+        "kind": "message", "target": "outbox", "draft": "Hello"}}
+    monkeypatch.setattr(appmod, "chat_router", router)
+    delivered = asyncio.Event()
+    outbox = []
+
+    async def stream(run, prompt):
+        outbox.append("Hello")
+        delivered.set()
+        await asyncio.Future()
+        yield ""
+
+    monkeypatch.setattr(appmod.ai_backend, "stream", stream)
+
+    async def run():
+        request = asyncio.create_task(appmod.api_board_approve("draft", {"approved": True}))
+        await asyncio.wait_for(delivered.wait(), 2)
+        sender, = router.begin_shutdown()
+        sender.cancel()
+        result = await request
+        assert json.loads(result.body) == {"ok": False, "delivery": "unknown"}
+        assert not router.pending_approvals() and outbox == ["Hello"]
+
+    asyncio.run(run())
+
+
+def test_approval_button_reports_unknown_and_lost_response():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    html = (STATIC / "assistant.html").read_text()
+    verbs = html[html.index("function approvalVerbs"):html.index("function renderApproval")]
+    resolve = html[html.index("async function resolve("):html.index("document.getElementById('rail').addEventListener",
+                                                                   html.index("async function resolve("))]
+    subprocess.run([node, "-e", verbs + resolve + """
+const assert = require('node:assert/strict');
+(async () => {
+  for(const respond of [() => ({json:async()=>({ok:false,delivery:'unknown'})}),
+                        () => { throw Error('connection lost'); }]){
+    const button = {};
+    let attempts = 0;
+    global.fetch = async () => { attempts++; return respond(); };
+    await resolve('item','run',true,null,{querySelector:()=>button},'message',null);
+    assert.equal(button.textContent,'Delivery unconfirmed. Check the destination before retrying.');
+    assert.equal(attempts,1);
+  }
+})();
+"""], check=True)
+
+
+def test_chat_admission_during_restart(tmp_path, monkeypatch):
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    monkeypatch.setattr(appmod, "chat_router", router)
+
+    def shutdown_during_readiness(board):
+        router.begin_shutdown()
+
+    monkeypatch.setattr(appmod, "setup_item", shutdown_during_readiness)
+    response = asyncio.run(appmod.api_board_chat({"item_id": "chat:123456789abc", "message": "first"}))
+    assert response.status_code == 503
+    error = json.loads(response.body)["error"]
+    assert "message was not started" in error and "Retry after restart" in error
+    assert not router.active_items() and not router.conversation_history("chat:123456789abc")
+
+
+@pytest.mark.parametrize("explicit_skill", [False, True])
+def test_cancel_chat_turn_saves_partial_and_keeps_following_approval(tmp_path, monkeypatch, fake_chat_connection, explicit_skill):
+    from httpx import ASGITransport, AsyncClient
+
+    history = cmod.ConversationHistoryStore(tmp_path / "history.json")
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions.json"), str(tmp_path), persistent_history=history)
+    monkeypatch.setattr(appmod, "chat_router", router)
+    partial = "The first step is complete. " * 8
+
+    async def stream(run, prompt):
+        if "second question" in prompt:
+            text = 'Review the draft.\n<<<PAUSE>>>{"kind":"message","draft":"Hello","target":"team"}'
+        else:
+            text = partial + '<<<DONE>>>{"acted":'
+        yield json.dumps({"type": "assistant", "timestamp_ms": 1, "message": {"content": [{"type": "text", "text": text}]}})
+        if text.startswith(partial):
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(cmod.ai_backend, "stream", stream)
+
+    async def scenario():
+        item_id = "chat:0123456789ab"
+        item = {}
+        if explicit_skill:
+            item = {"invoked_skill": {"name": "review", "path": "review/SKILL.md"}, "invocation_receipt": "test:receipt"}
+            history.append(item_id, "user", "From Telegram", telegram_message_key="a" * 64)
+        events = router.start_turn(item_id, item, "first question").events
+        while (event := await asyncio.wait_for(events.get(), 1))["kind"] != "text":
+            assert event["kind"] in ("progress", "invocation_accepted")
+        url = f"/api/board/chat/{event['run_id']}/cancel"
+        assert router.start_turn(item_id, {}, "second question").queued
+        async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url="http://localhost") as client:
+            assert (await client.post(url, json={"item_id": "other"})).status_code == 409
+            assert (await client.post(url, json={"item_id": item_id})).json() == {"cancelled": True}
+            terminal = await events.get()
+            assert terminal["kind"] == "error" and terminal["payload"]["interrupted"]
+            assert (await events.get())["kind"] == "_close"
+            assert (await client.post(url, json={"item_id": item_id})).status_code == 409
+            rows = history.read(item_id)
+            if explicit_skill:
+                assert not history.append(item_id, "user", "From Telegram", telegram_message_key="a" * 64)
+                assert rows[1]["invocation_failure"] == terminal["invocation_failure"] == {"error": terminal["payload"]["reason"]}
+                assert "invocation_pending" not in rows[1]
+                rows = rows[1:]
+            assert [row["text"] for row in rows] == [
+                "first question", partial.strip() + "\n\n" + terminal["payload"]["reason"],
+                "second question", "Review the draft.",
+            ]
+            held = router.pending_approvals()[item_id][0]["run_id"]
+            assert (await client.post(f"/api/board/chat/{held}/cancel", json={"item_id": item_id})).status_code == 409
+            assert router.pending_approvals()[item_id][0]["run_id"] == held
+
+    asyncio.run(scenario())
+
+
+def test_chat_completion_wins_cancel_race(tmp_path):
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions.json"), str(tmp_path))
+
+    async def completing(item_id, item, message, run_id):
+        yield {"kind": "progress", "label": "Writing reply"}
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            yield {"kind": "reply_end"}
+
+    router.run_turn = completing
+
+    async def scenario():
+        events = router.start_turn("a", {}, "question").events
+        run_id = (await events.get())["run_id"]
+        assert await router.cancel_turn("a", run_id) == "This reply has already ended."
+        assert [events.get_nowait()["kind"] for _ in range(events.qsize())] == ["progress", "reply_end", "_close"]
+        assert not router.active_items()
+
+    asyncio.run(scenario())
+
+
+def test_actor_cancel_does_not_signal_recycled_group_and_bounds_pipe_drain(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from roosta import ai_backend, worker_processes as processes
+
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    started, closed = asyncio.Event(), asyncio.Event()
+    leader = processes.Process(20, 200, 100, 20, 1)
+    runner = processes.Process(os.getpid(), 100, 1, 10, 1)
+    launchd = processes.Process(1, 51, 0, 1, 1)
+    service = processes.Process(30, 310, launchd.birth, 30, 1)
+    table = [runner]
+
+    async def communicate():
+        await asyncio.Future()  # An unrelated process still holds a pipe.
+
+    proc = SimpleNamespace(pid=20, returncode=None, communicate=communicate, wait=lambda: asyncio.sleep(0),
+                           _transport=SimpleNamespace(close=closed.set))
+
+    async def spawn(*args, **kwargs):
+        table.extend([service, leader])  # A new launchd service outlives the actor.
+        return proc
+
+    async def actor(*args):
+        process = await ai_backend.spawn_group("fixture")
+        table[-1] = leader._replace(birth=201, version=2)
+        await ai_backend.terminate(process)  # Exit notification has not reached the event loop yet.
+        process.returncode = 0
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            await ai_backend.kill_group(process)
+        yield {}
+
+    monkeypatch.setattr(processes, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(processes, "_snapshot", lambda *args: list(table))
+    monkeypatch.setattr(processes, "_darwin_process", lambda pid: next(p for p in [launchd, *table] if p.pid == pid))
+    monkeypatch.setattr(processes, "_signal", lambda p, sig: pytest.fail(f"Signalled unrelated {p}"))
+    monkeypatch.setattr(os, "killpg", lambda *args: pytest.fail(f"Signalled recycled group {args}"))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(router, "run_turn", actor)
+
+    async def scenario():
+        events = router.start_turn("a", {}, "first").events
+        run_id = (await events.get())["run_id"]
+        await asyncio.wait_for(started.wait(), 1)
+        assert await asyncio.wait_for(router.cancel_turn("a", run_id), 3) is None
+        assert closed.is_set() and service in table
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("inherit_pipes", [True, False])
+def test_cancel_actor_joins_detached_session_helper_before_next_turn(
+        tmp_path, monkeypatch, fake_chat_connection, inherit_pipes):
+    import sys
+    from roosta import ai_backend
+
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    marker = tmp_path / "helper"
+    # Cursor session allocation exits after forking a helper in its own session.
+    binary = tmp_path / "create-chat"
+    binary.write_text(f"""#!{sys.executable}
+import pathlib, subprocess, sys
+output = None if {inherit_pipes} else subprocess.DEVNULL
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"],
+                         start_new_session=True, stdout=output, stderr=output)
+pathlib.Path({str(marker)!r}).write_text(str(child.pid))
+print("12345678-1234-1234-1234-123456789abc")
+""")
+    binary.chmod(0o700)
+    next_turn = asyncio.Event()
+    actor_started = asyncio.Event()
+
+    def helper_alive():
+        pid = int(marker.read_text())
+        try:
+            if sys.platform == "linux":
+                return not Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].startswith(b"Z ")
+            os.kill(pid, 0)
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+        return True
+
+    async def new_session(*args):
+        if marker.exists():
+            return "next-session"
+        return await camod.create_chat(str(binary), {}, str(tmp_path))
+
+    async def stream(run, prompt):
+        if "second question" in prompt:
+            assert not helper_alive()
+            next_turn.set()
+        else:
+            actor_started.set()
+            await asyncio.Future()
+        yield ""
+
+    monkeypatch.setattr(ai_backend, "new_session", new_session)
+    monkeypatch.setattr(ai_backend, "stream", stream)
+
+    async def scenario():
+        events = router.start_turn("a", {}, "first question").events
+        run_id = (await events.get())["run_id"]
+        try:
+            async with asyncio.timeout(3):
+                while not marker.exists() or not marker.read_text():
+                    await asyncio.sleep(.01)
+                if not inherit_pipes:
+                    await actor_started.wait()
+            assert router.start_turn("a", {}, "second question").queued
+            assert await asyncio.wait_for(router.cancel_turn("a", run_id), 4) is None
+            await asyncio.wait_for(next_turn.wait(), 1)
+        finally:
+            if marker.exists() and helper_alive():
+                os.kill(int(marker.read_text()), signal.SIGKILL)
+
+    asyncio.run(scenario())

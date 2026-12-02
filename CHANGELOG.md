@@ -2,81 +2,23 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
-## 0.26.13 - 2026-12-02
+## 0.27.0 - 2026-12-02
 
-- After browser storage fills up, Send keeps both conflicting rail drafts for review before opening a chat.
-- A task restored after the new-chat rail opens waits for its saved skill to be recovered or explicitly removed.
+- Open Commands from the header or press / outside editable text to start a chat, run a worker, refresh the board or a project, and open pages and documents.
+- Type / at the start of a chat message to choose an installed, workspace or user skill by source. Send runs it for one turn with the task, files and document context. External actions still require approval.
+- Chats restores unsent drafts across navigation and preserves competing edits across tabs. Retrying an identical skill or project submission recovers its recorded result, including failures, without running it twice.
 
-## 0.26.12 - 2026-12-02
+## 0.26.0 - 2026-12-02
 
-- Assistant preserves a newer draft saved in another tab and shows the unsaved local edit. A restored task waits for its saved skill to be recovered or explicitly removed.
-- Retrying a completed skill invocation in a removed worker’s 1:1 recovers the recorded outcome.
-- A delayed command tab preserves edits to a rejected draft. After a lost response, Send can retry the identical submission even if the board still shows it running.
-- Clearing a draft frees browser storage before pending writes retry. The Open command keeps its search and selected page when workspace destinations arrive.
+- Cancel a running reply from the Assistant’s More menu or a running worker from Workers. Interrupted replies keep their visible text in Chats and Telegram. Workers keep their schedules, and cancelling a sensor retry keeps its last failure visible on the board. Completed actions still apply.
 
-## 0.26.11 - 2026-12-02
+## 0.25.1 - 2026-12-01
 
-- Duplicating a command’s destination tab keeps one chat and one submission. If the POST response is lost, Retry can resend that submission while the board is offline.
-- Assistant retains actor-reported errors when board history is unavailable. Explicit skill and project requests report success only after dispatch starts, including requests without a draft token.
+- Interrupted approvals now ask you to check the destination before retrying. Chats caught by a restart tell you when to resend, and Telegram releases its AI readiness checks during shutdown.
 
-## 0.26.10 - 2026-12-02
+## 0.25.0 - 2026-11-28
 
-- Two tabs sending the same rail skill share a conversation. A stale Remove button shows the current selection.
-- Rejected skill sends can retry while the board is offline. Recorded errors survive reload, and edited project retries open a fresh draft with its context and files.
-
-## 0.26.9 - 2026-12-02
-
-- Retrying a skill through a changed document link recovers the original result. Edited failed tasks keep their files and can start a fresh invocation.
-- Chats preserves newer rail drafts across tabs and shows recorded failures even when board history is unavailable.
-
-## 0.26.8 - 2026-12-02
-
-- The new-chat rail restores its selected skill and task after navigation. Archived chats keep their document context without reappearing as unsent drafts.
-- Retrying a recorded skill failure shows the existing error once.
-
-## 0.26.7 - 2026-12-02
-
-- Chats can reopen unsent files, document context and selected skills after a command starts a new chat from another page.
-- Open conversations show a recorded skill failure on the next poll, even when the transcript gains no new message.
-
-## 0.26.6 - 2026-12-02
-
-- Failed skill invocations report their outcome on replay. Unverified outcomes keep the draft available.
-- Chats keeps file, document and skill drafts reachable when switching conversations. Ordinary messages can be sent while browser storage is unavailable.
-
-## 0.26.5 - 2026-12-02
-
-- Retrying a recorded skill draft opens its result without running the skill twice. Project refresh can retry when its first message failed to save.
-- Chats keeps displaced unsent drafts accessible. Confirmed commands wait for the board to load successfully before opening their chat.
-
-## 0.26.4 - 2026-12-02
-
-- Assistant keeps explicit drafts and uploads when an account is disconnected. Fresh tabs restore the selected skill or project, and confirmed handoffs work even when the Commands menu fails to load.
-
-## 0.26.3 - 2026-12-02
-
-- Retry rejected rail skills and project refreshes in their original conversation with the task, files and context intact.
-- Assistant preserves an open skill picker when a previous send succeeds and waits for a restored draft’s binding before sending. Busy document chats reject explicit invocations through equivalent paths.
-
-## 0.26.2 - 2026-12-02
-
-- Assistant keeps rejected skill tasks and uploads for retry, preserves edits made during Send, and supports consecutive skill selections and dotted names.
-- Commands retries unavailable targets and keeps the current catalogue when an earlier request finishes late.
-
-## 0.26.1 - 2026-12-02
-
-- Assistant keeps the selected skill when attaching Workspace files and preserves worker and hiring instructions for that turn. Ordinary Send works over plain HTTP.
-- Commands check skill discovery roots and project refresh destinations, count the README within attachment limits, and keep late worker responses out of reopened dialogs.
-
-## 0.26.0 - 2026-12-01
-
-- Chat composers now suggest skills inline after a leading `/`, with descriptions and exact source labels. Choose with arrows and Enter/Tab without sending, keep your task, files and context, and remove the skill binding at any time. Normal Send runs the selected skill for one turn, including in an existing chat, with the same approval boundaries.
-- Global `/` still opens Commands immediately outside editable content. Escape keeps slash-prefixed chat messages literal; paths, URLs, code and IME input are not commands.
-
-## 0.25.0 - 2026-12-01
-
-- Open Commands from the shared header, / outside editable content or a leading / in chat. Start distinct chats, run named workers, refresh the board or a selected project, open local pages and documents, and discover help with keyboard navigation.
-- Invoke an installed, workspace or user skill once with an explicit task and source preview, including skills without workers. Project refresh names its owning skill and keeps derived updates separate from authored notes. Existing permissions and external-action approvals still apply.
+- Connect a Telegram bot to chat privately with your Roosta workspace. Conversations also appear in Chats, where you can review and approve actions.
 
 ## 0.24.0 - 2026-11-28
 

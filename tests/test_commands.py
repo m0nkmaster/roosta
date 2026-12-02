@@ -323,14 +323,18 @@ def test_recorded_draft_retry(catalogue, monkeypatch, fake_chat_connection, proj
 
             if project:
                 with monkeypatch.context() as patch:
-                    def disk_full(*args):
+                    def disk_full(*args, **kwargs):
                         raise OSError('disk full')
                     patch.setattr(router._persistent_history, 'append', disk_full)
                     assert (await post()).status_code == 503
                 assert router.sessions.binding(item) and not router.sessions.get(item)
                 assert not router.conversation_history(item) and not calls
             # Two destination tabs consumed copies of the same confirmed handoff.
-            statuses = sorted(response.status_code for response in await asyncio.gather(post(), post()))
+            responses = await asyncio.gather(post(), post())
+            statuses = sorted(response.status_code for response in responses)
+            accepted = next(response for response in responses if response.status_code == 200)
+            progress = json.loads(accepted.text.splitlines()[0].removeprefix('data: '))
+            assert progress['kind'] == 'progress' and progress['item_id'] == item and progress['run_id']
             assert statuses in ([200, 409], [200, 204])  # Still active or already recorded.
             # The browser loses the response. A new router sees only durable state.
             restored = router_at(workspace)

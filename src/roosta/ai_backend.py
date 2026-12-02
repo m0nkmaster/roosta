@@ -14,7 +14,7 @@ import json
 import os
 from pathlib import Path
 
-from roosta import claude_code
+from roosta import claude_code, worker_processes
 from roosta import cursor_agent, cursor_sessions
 
 from roosta import paths, permissions as policies, ai_connections as connections, ai_runtime, pi_agent
@@ -302,39 +302,21 @@ def prepare(connection_id: str, workspace: str, *, model: str = "", session_id: 
     directory = connections.directory(connection["id"])
     sid = session_id or ("" if backend == CURSOR else str(uuid.uuid4()))  # Cursor mints its own chat ids
     mcp = {"mcpServers": {}} if probe else mcp_config(workspace)
-    workspace_root = Path(workspace).resolve()
-    workspace_key = hashlib.sha256(str(workspace_root).encode()).hexdigest()[:16]
-    private_roots = (connections.CONNECTIONS_DIR.resolve(), ai_runtime.RUNTIME_ROOT.resolve())
-    package = paths.APP_ROOT.resolve()
-    external_package = not package.is_relative_to(workspace_root)
+    workspace_key = hashlib.sha256(str(Path(workspace).resolve()).encode()).hexdigest()[:16]
+    policy = policies.for_run(profile, workspace)
     cursor_config = None
     if backend == CLAUDE:
         mcp_path = directory / f"mcp-{workspace_key}.json"
         paths.write_json(mcp_path, mcp)
-        args = claude_code.claude_args(binary=binary, model=model or None, profile=profile,
+        settings = claude_code.claude_settings(policy, directory / f"permissions-{profile}-{workspace_key}.json")
+        args = claude_code.claude_args(binary=binary, model=model or None, settings=settings,
                                       session_id=sid, partial=True, projects=claude_projects(connection))
-        settings_index = args.index("--settings") + 1
-        settings = json.loads(Path(args[settings_index]).read_text())
-        permissions = settings["permissions"]
-        for protected in private_roots:
-            for tool in ("Read", "Edit", "Write"):
-                permissions["deny"].append(f"{tool}(/{protected}/**)")
-        if external_package:
-            for tool in ("Edit", "Write"):
-                permissions["deny"].append(f"{tool}(/{package}/**)")
-        settings_path = directory / f"permissions-{profile}-{workspace_key}.json"
-        paths.write_json(settings_path, settings)
-        args[settings_index] = str(settings_path)
         args.extend(["--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(mcp_path)])
         if probe:
             args.extend(["--tools", "Read", "--allowedTools", "Read"])
     elif backend == CURSOR:
-        permissions = ({"allow": ["Read(**)", "Write(**)"], "deny": []} if profile == "unrestricted" else
-                       policies.safe())
-        permissions["deny"] += [f"{tool}({root}/**)" for root in private_roots for tool in ("Read", "Write")]
-        if external_package:
-            permissions["deny"].append(f"Write({package}/**)")
-        cursor_config = cursor_agent.run_config(directory / "cursor", permissions, mcp)
+        rules = {"allow": policy["allow"], "deny": policy["deny"]}
+        cursor_config = cursor_agent.run_config(directory / "cursor", rules, mcp)
         env["CURSOR_CONFIG_DIR"] = cursor_config.name
         args = cursor_agent.cursor_args(workspace=workspace, session_id=sid, model=model, binary=binary)
     else:
@@ -362,12 +344,6 @@ def prepare(connection_id: str, workspace: str, *, model: str = "", session_id: 
                             "input": ["text"], "contextWindow": 32768, "maxTokens": 8192,
                             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}],
             }}})
-        policy = policies.safe()
-        if profile == "unrestricted":
-            policy = {"allow": [], "deny": [], "unrestricted": True}
-        policy["protected"] = [str(p) for p in private_roots]
-        if external_package:
-            policy["readOnlyRoot"] = str(package)
         env["ROOSTA_PI_POLICY"] = json.dumps(policy)
         args = pi_agent.pi_args(binary, connection, model, pi_dir, sid, workspace)
         if effort:
@@ -377,18 +353,50 @@ def prepare(connection_id: str, workspace: str, *, model: str = "", session_id: 
     return ConnectionRun(connection, backend, args, env, workspace, sid, secret, model, probe, cursor_config)
 
 
-async def kill_group(proc) -> None:
-    # The leader can exit while a descendant still holds the output pipes.
+async def _drain_pipes(proc):
+    # A detached or unrelated process can outlive the leader with a copy of its pipes.
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    await proc.communicate()  # Drain any buffered pipes before waiting for transport shutdown.
+        await asyncio.wait_for(proc.communicate(), timeout=1)
+    except asyncio.TimeoutError:
+        proc._transport.close()
+        if proc.returncode is None:
+            await proc.wait()
 
 
-async def spawn_group(*args, **kwargs):
+async def kill_group(proc) -> None:
+    probe = getattr(proc, "_roosta_probe", False)
+    if owner := getattr(proc, "_roosta_owner", None):
+        await owner.stop()
+    elif proc.returncode is None or probe:
+        # Probes clean their group even when a descendant outlives the leader.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        if probe:
+            await proc.communicate()
+            return
+    await _drain_pipes(proc)
+
+
+async def spawn_group(*args, probe=False, **kwargs):
     # Keep ownership if cancellation arrives between fork and transport creation.
-    spawning = asyncio.create_task(asyncio.create_subprocess_exec(*args, start_new_session=True, **kwargs))
+    owner = worker_processes.current.get()
+    if owner:
+        await asyncio.to_thread(owner.before_spawn)
+        if sys.platform == "linux":
+            kwargs["env"] = {**kwargs.get("env", os.environ), "ROOSTA_WORKER_RUN": owner.marker}
+
+    async def spawn():
+        proc = await asyncio.create_subprocess_exec(*args, start_new_session=True, **kwargs)
+        if probe:
+            proc._roosta_probe = True
+        if owner:
+            owner.spawned(proc)
+            proc._roosta_owner = owner
+        return proc
+
+    spawning = asyncio.create_task(spawn())
     try:
         return await asyncio.shield(spawning)
     except asyncio.CancelledError:
@@ -406,18 +414,40 @@ async def kill(proc) -> None:
         await proc.wait()
 
 
-async def terminate(proc) -> None:
-    if proc is None or proc.returncode is not None:
+async def _stop_stderr(task):
+    if task is not None and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def terminate(proc, *, stderr_task=None) -> None:
+    if proc is None:
         return
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-        await asyncio.wait_for(proc.wait(), 3)
-    except (ProcessLookupError, asyncio.TimeoutError):
+    if owner := getattr(proc, "_roosta_owner", None):
+        if proc.returncode is None:
+            try:
+                owner.signal_session(proc, signal.SIGTERM)
+                await asyncio.wait_for(proc.wait(), 3)
+            except (OSError, asyncio.TimeoutError):
+                await _stop_stderr(stderr_task)
+                await kill_group(proc)
+        return
+
+    if proc.returncode is None:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        await proc.wait()
+            os.killpg(proc.pid, signal.SIGTERM)
+            await asyncio.wait_for(proc.wait(), 3)
+        except (ProcessLookupError, asyncio.TimeoutError):
+            if proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                if stderr_task is None:
+                    await proc.wait()
+    if stderr_task is not None:
+        await _stop_stderr(stderr_task)
+        await _drain_pipes(proc)
 
 
 # Observed runtime diagnostics for a lost network; the runner retries these runs soon.
@@ -469,10 +499,10 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
         args = run.args
         if run.backend == CURSOR:
             if not run.session_id:
-                run.session_id = await cursor_agent.create_chat(run.args[0], run.env, run.workspace)
+                run.session_id = await cursor_agent.create_chat(run.args[0], run.env, run.workspace, probe=run.probe)
                 run.args = [*run.args, "--resume", run.session_id]
             args = [*run.args, prompt]  # Cursor takes the prompt as its last argument
-        proc = await spawn_group(*args, cwd=run.workspace, env=run.env,
+        proc = await spawn_group(*args, probe=run.probe, cwd=run.workspace, env=run.env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             limit=16 * 1024 * 1024)
         run.prompt_dispatched = run.backend == CURSOR
@@ -550,19 +580,28 @@ async def stream(run: ConnectionRun, prompt: str, *, idle: float = 300, maximum:
                 raise ValueError(OFFLINE_MESSAGE)
             raise ValueError(repair_message(run.redact(failure or stderr or stdout)))
     finally:
+        owner = getattr(proc, "_roosta_owner", None)
+        force_kill = run.probe or (owner and asyncio.current_task().cancelling())
+
         async def cleanup():
-            if run.probe and proc is not None:
-                if stderr_task is not None:
-                    stderr_task.cancel()
-                    await asyncio.gather(stderr_task, return_exceptions=True)
+            if force_kill and proc is not None:
+                await _stop_stderr(stderr_task)
                 await kill_group(proc)
             else:
-                await terminate(proc)
-                if stderr_task is not None and not stderr_task.done():
-                    stderr_task.cancel()
-                    await asyncio.gather(stderr_task, return_exceptions=True)
+                await terminate(proc, stderr_task=stderr_task)
+                await _stop_stderr(stderr_task)
+        cleanup_task = asyncio.create_task(cleanup())
         try:
-            await _join_on_cancel(cleanup())
+            await asyncio.shield(cleanup_task)
+        except asyncio.CancelledError:
+            # A detached pipe holder can keep graceful cleanup waiting for the leader.
+            if owner and not force_kill:
+                await owner.stop()
+                proc._transport.close()
+            await asyncio.gather(cleanup_task, return_exceptions=True)
+            if owner and not force_kill:
+                await kill_group(proc)
+            raise
         finally:
             ACTIVE_CONNECTIONS[run.connection["id"]] -= 1
             LIVE_PROCESSES.discard(proc)
@@ -583,7 +622,7 @@ async def _join_on_cancel(work):
 async def _first_model(provider: str) -> str:
     """A model to probe with when the harness reports no default: the first one it lists."""
     if provider == "ollama":
-        proc = await spawn_group(ai_runtime.OLLAMA, "list", env={**os.environ, "PATH": ai_runtime.agent_path()},
+        proc = await spawn_group(ai_runtime.OLLAMA, "list", probe=True, env={**os.environ, "PATH": ai_runtime.agent_path()},
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         try:
             stdout, _ = await asyncio.wait_for(proc.communicate(), 20)

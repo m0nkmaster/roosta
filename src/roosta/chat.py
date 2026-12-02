@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from roosta import attachments, paths, profile, skills
-from roosta import ai_backend, ai_connections
+from roosta import ai_backend, ai_connections, worker_processes
 
 if TYPE_CHECKING:
     from roosta.board_state import BoardState
@@ -435,12 +435,17 @@ class TopicStore:
 class ConversationHistoryStore:
     """Durable visible transcripts keyed by stable conversation item id."""
 
-    _ROLES = {"user", "assistant"}
+    _ROLES = ("user", "assistant")
 
-    def __init__(self, path: Path) -> None:
-        self._path = Path(path)
+    def __init__(self, path: Path | str, *, workspace: Path | None = None) -> None:
+        self._file = Path(path)
+        self._workspace = workspace
 
-    def _normalise_history(self, data, include_receipts=False) -> list[dict[str, str]]:
+    @property
+    def _path(self) -> Path:
+        return skills.local(self._workspace, self._file) if self._workspace is not None else self._file
+
+    def _normalise_history(self, data, *, include_replay_key=False, include_receipts=False) -> list[dict[str, str]]:
         if not isinstance(data, list):
             return []
         history = []
@@ -455,13 +460,17 @@ class ConversationHistoryStore:
                 or not isinstance(entry.get("text"), str)
             ):
                 continue
-            text = entry["text"]
+            text = entry["text"].strip()
             if entry["role"] == "assistant":
-                text, _ = extract_marker(text)
-            text = text.strip()
+                prose, _ = extract_marker(text)
+                text = prose.strip()
             files = self._normalise_attachments(entry.get("attachments")) if entry["role"] == "user" else []
             if text or files:
                 item = {"role": entry["role"], "text": text}
+                key = entry.get("telegram_message_key")
+                if (include_replay_key and entry["role"] == "user" and isinstance(key, str)
+                        and re.fullmatch(r"[0-9a-f]{64}", key)):
+                    item["telegram_message_key"] = key
                 if files:
                     item["attachments"] = files
                 if isinstance(entry.get("at"), str) and entry["at"]:
@@ -497,7 +506,7 @@ class ConversationHistoryStore:
                 })
         return files
 
-    def _read_all(self, *, strict=False, include_receipts=False) -> dict[str, list[dict[str, str]]]:
+    def _read_raw(self, *, strict=False) -> dict:
         try:
             data = json.loads(self._path.read_text())
         except FileNotFoundError:
@@ -508,29 +517,56 @@ class ConversationHistoryStore:
             return {}
         if strict and not isinstance(data, dict):
             raise ValueError("Invalid conversation history")
-        if isinstance(data, dict):
-            return {
-                str(item_id): history
-                for item_id, raw_history in data.items()
-                if (history := self._normalise_history(raw_history, include_receipts))
-            }
-        return {}
+        return data if isinstance(data, dict) else {}
 
-    def read(self, item_id: str, *, strict=False, include_receipts=False) -> list[dict[str, str]]:
-        return self._read_all(strict=strict, include_receipts=include_receipts).get(item_id, [])
+    def _read_all(self, *, strict=False) -> dict[str, list[dict[str, str]]]:
+        return {
+            item_id: history
+            for item_id, raw_history in self._read_raw(strict=strict).items()
+            if (history := self._normalise_history(raw_history))
+        }
+
+    def _item_history(self, histories, item_id: str, *, strict: bool) -> list[dict[str, str]]:
+        raw = histories.get(item_id, [])
+        history = self._normalise_history(raw, include_replay_key=strict)
+        # Compare JSON types too: Python considers False equal to an attachment size of 0.
+        if strict and json.dumps(history, sort_keys=True) != json.dumps(raw, sort_keys=True):
+            raise ValueError("Invalid conversation history")
+        return history
+
+    def read(self, item_id: str, *, strict: bool = False, include_receipts=False) -> list[dict[str, str]]:
+        histories = self._read_raw(strict=strict)
+        if include_receipts:
+            return self._normalise_history(histories.get(item_id, []), include_receipts=True)
+        return self._item_history(histories, item_id, strict=strict)
 
     def read_all(self) -> dict[str, list[dict[str, str]]]:
         return self._read_all()
 
     def append(self, item_id: str, role: str, text: str, attachments: list[dict] | None = None,
-               invocation_receipt: str | None = None, invocation_document: str | None = None) -> None:
+               *, invocation_receipt: str | None = None, invocation_document: str | None = None,
+               telegram_message_key: str | None = None, require_empty: bool = False) -> bool:
         clean = str(text).strip()
         files = self._normalise_attachments(attachments) if role == "user" else []
         if not item_id or role not in self._ROLES or not (clean or files):
-            return
-        histories = self._read_all(strict=True, include_receipts=True)
-        history = histories.get(item_id, [])
+            return False
+        histories = self._read_raw(strict=True)
+        if telegram_message_key is not None or require_empty:
+            history = self._item_history(histories, item_id, strict=True)
+        else:
+            history = histories.get(item_id, [])
+            if not isinstance(history, list):
+                raise ValueError("Invalid conversation history")
+        if require_empty and history:
+            raise ValueError("Proposed Telegram chat changed before opening")
         entry = {"role": role, "text": clean, "at": datetime.now(timezone.utc).isoformat()}
+        if telegram_message_key is not None:
+            matches = [row for row in history if row.get("telegram_message_key") == telegram_message_key]
+            if any(row["role"] != "user" or row["text"] != clean for row in matches):
+                raise ValueError("Telegram message key has conflicting transcript text")
+            if matches:
+                return False
+            entry["telegram_message_key"] = telegram_message_key
         if files:
             entry["attachments"] = files
         if invocation_receipt:
@@ -541,21 +577,25 @@ class ConversationHistoryStore:
         history.append(entry)
         histories[item_id] = history
         paths.write_json(self._path, histories)
+        return True
 
     def finish_invocation(self, item_id: str, receipt: str, failure: dict | None = None) -> None:
-        histories = self._read_all(strict=True, include_receipts=True)
-        entry = next(row for row in reversed(histories[item_id]) if row.get("invocation_receipt") == receipt)
+        histories = self._read_raw(strict=True)
+        entry = next((row for row in reversed(histories.get(item_id, []))
+                      if isinstance(row, dict) and row.get("invocation_receipt") == receipt), None)
+        if entry is None:
+            raise ValueError("Invocation receipt missing from history")
         entry.pop("invocation_pending", None)
         if failure is not None:
             entry["invocation_failure"] = failure
         paths.write_json(self._path, histories)
 
     def clear(self, item_id: str, *, keep_receipts=False) -> None:
-        histories = self._read_all(strict=True, include_receipts=True)
+        histories = self._read_raw(strict=True)
         removed = histories.pop(item_id, [])
         if keep_receipts:
             receipts = [{key: row[key] for key in ("invocation_receipt", "invocation_pending", "invocation_failure")
-                         if key in row} for row in removed if "invocation_receipt" in row]
+                         if key in row} for row in removed if isinstance(row, dict) and isinstance(row.get("invocation_receipt"), str)]
             if receipts:
                 histories[item_id] = receipts
         paths.write_json(self._path, histories)
@@ -804,6 +844,10 @@ class TurnHandle:
     position: int = 0
 
 
+class ChatShuttingDown(RuntimeError):
+    pass
+
+
 class ChatRouter:
     """Isolated per-item conversations, each resumed through its own AI session."""
 
@@ -823,6 +867,8 @@ class ChatRouter:
         self.active_progress: dict[str, dict] = {}
         self._active_runs: dict[str, asyncio.Task] = {}
         self.active_invocation_documents: set[str] = set()
+        self._stopping_turns: set[str] = set()
+        self.shutdown_requested = False
         self._message_queues: dict[str, deque[tuple[dict, str]]] = {}
 
     def forget(self, item_id: str) -> None:
@@ -946,11 +992,34 @@ class ChatRouter:
         self._topics.write(topics)
         return {"boundaries": topics[item_id]["boundaries"], "history": history}
 
+    async def cancel_turn(self, item_id: str, run_id: str) -> str | None:
+        task = self._active_runs.get(item_id)
+        if not task or task.done() or self.active_progress.get(item_id, {}).get("run_id") != run_id:
+            return "This reply is no longer running."
+        if not task.cancelling():
+            self._stopping_turns.add(run_id)
+            self.active_progress[item_id]["label"] = "Cancelling reply"
+            task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=10)
+        if not done:
+            return "The reply is still running."
+        if task.cancelled() or task.exception() is not None:
+            return "Could not confirm cancellation. Check the conversation."
+        return None if task.result() is True else "This reply has already ended."
+
     def active_items(self) -> list[str]:
         return sorted(self._active_runs)
 
+    def begin_shutdown(self) -> list[asyncio.Task]:
+        """Close admission before the server cancels and joins router-owned tasks."""
+        self.shutdown_requested = True
+        self._message_queues.clear()
+        return [*self._active_runs.values(), *self._sending]
+
     def start_turn(self, item_id: str, item: dict, message: str) -> TurnHandle:
         """Start a turn immediately, or queue it until the current turn finishes."""
+        if self.shutdown_requested:
+            raise ChatShuttingDown("Chat router is shutting down. Your message was not started. Retry after restart.")
         active = self._active_runs.get(item_id)
         if active is not None:
             queue = self._message_queues.setdefault(item_id, deque())
@@ -975,23 +1044,52 @@ class ChatRouter:
             self.active_progress[item_id] = snapshot
             publish({"kind": "progress", "label": label})
 
-        async def produce() -> None:
+        async def produce() -> bool | None:
+            owner = worker_processes.WorkerProcesses()
+            owner.activate()  # Includes provider session creation.
+            partial = []
             try:
+                if self.shutdown_requested:
+                    return
+                progress("Reply running")
                 async for event in self.run_turn(item_id, item, message, run_id):
                     if event["kind"] == "progress":
                         progress(event["label"])
                     else:
                         if event["kind"] == "text":
+                            partial.append(event["text"])
                             self.active_progress[item_id] = {"run_id": run_id, "label": "Writing reply"}
                         elif event["kind"] != "invocation_accepted":
                             self.active_progress.pop(item_id, None)
                         publish(event)
+            except asyncio.CancelledError:
+                await owner.stop()
+                if run_id not in self._stopping_turns:
+                    raise
+                reason = "Reply interrupted. Completed actions still apply."
+                event = {"kind": "error", "payload": {"reason": reason, "interrupted": True}}
+                if self._persistent_history:
+                    prose = re.split(r"<<<(?:STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>", "".join(partial), 1)[0]
+                    self._persistent_history.append(item_id, "assistant", (prose.rstrip() + "\n\n" + reason).strip())
+                    receipt = item.get("invocation_receipt")
+                    if receipt and any(row.get("invocation_receipt") == receipt and row.get("invocation_pending")
+                                       for row in self.conversation_history(item_id)):
+                        failure = {"error": reason}
+                        self._persistent_history.finish_invocation(item_id, receipt, failure)
+                        event["invocation_failure"] = failure
+                publish(event)
+                return True
             except Exception:
                 publish({"kind": "error", "payload": {"reason": "The Assistant could not finish this reply."}})
+            finally:
+                owner.close()
 
         def finished(task: asyncio.Task) -> None:
+            self._stopping_turns.discard(run_id)
             if task.cancelled():
                 publish({"kind": "error", "payload": {"reason": "Reply stopped."}})
+            elif task.exception() is not None:
+                publish({"kind": "error", "payload": {"reason": "Could not save the interrupted reply."}})
             publish({"kind": "_close"})
             if self._active_runs.get(item_id) is not task:
                 return
@@ -1000,7 +1098,7 @@ class ChatRouter:
                 self.active_invocation_documents.discard(submitted_document)
             self.active_progress.pop(item_id, None)
             queue = self._message_queues.get(item_id)
-            if queue:
+            if queue and not self.shutdown_requested:
                 next_item, next_message = queue.popleft()
                 if not queue:
                     self._message_queues.pop(item_id)
@@ -1009,7 +1107,6 @@ class ChatRouter:
         submitted_document = item.get("invocation_document")
         if submitted_document:
             self.active_invocation_documents.add(submitted_document)
-        progress("Reply running")
         task = asyncio.create_task(produce(), name=f"chat-{item_id[:80]}")
         self._active_runs[item_id] = task
         task.add_done_callback(finished)
@@ -1070,12 +1167,19 @@ class ChatRouter:
                         summary += "\n\nRecent messages\n" + recent
                 uploads = item.get("uploaded_files") or []
                 if (message or uploads) and self._persistent_history:
-                    self._persistent_history.append(item_id, "user", message, [
+                    message_key = item.get("telegram_message_key") if is_general_chat_id(item_id) else None
+                    appended = self._persistent_history.append(item_id, "user", message, [
                         {key: upload.get(key) for key in ("id", "name", "size", "image")}
-                        for upload in uploads], receipt, item.get("invocation_document"))
+                        for upload in uploads], invocation_receipt=receipt, invocation_document=item.get("invocation_document"),
+                        telegram_message_key=message_key)
+                    if message_key is not None and not appended:
+                        yield {"kind": "reply_end", "run_id": run_id}
+                        return
                     receipt_recorded = bool(receipt)
                 awaiting_dispatch = bool(item.get("invoked_skill"))
                 sid = await self._ensure_session(item_id, item, record, connection_id)
+                if self.shutdown_requested:
+                    raise asyncio.CancelledError
                 now = datetime.now(timezone.utc)
                 me = profile.load()
                 routing = skills.instructions("actor", self._workspace, Path(self._workspace))
@@ -1088,7 +1192,7 @@ class ChatRouter:
                 prompt = routing + CHAT_PROMPT.format(
                     user=me.user,
                     style=me.style(),
-                    item=json.dumps(item),
+                    item=json.dumps({key: value for key, value in item.items() if key != "telegram_message_key"}),
                     message=message or "",
                     now=now.isoformat(),
                     summary=summary,
@@ -1104,6 +1208,8 @@ class ChatRouter:
             assembled, visible_text = "", ""
             visible, hold = VisibleReplyFilter(), ToolRoundHold()
             try:
+                if self.shutdown_requested:
+                    raise asyncio.CancelledError
                 async for line in ai_backend.stream(connection_run, prompt):
                     if awaiting_dispatch:
                         if connection_run.backend == "pi" and not connection_run.prompt_dispatched:
@@ -1177,6 +1283,8 @@ class ChatRouter:
             yield term
 
     async def approve(self, run_id: str, approved: bool, edit: str | None):
+        if self.shutdown_requested:
+            return {"ok": False, "reason": "Chat router is shutting down"}
         paused = self._paused.pop(run_id, None)
         if paused is None:
             return {"ok": False, "reason": "no paused run"}
@@ -1190,7 +1298,12 @@ class ChatRouter:
         task = asyncio.create_task(self._send_approved(run_id, paused, sender_action))
         self._sending[task] = item_id
         task.add_done_callback(self._sending.pop)
-        return await asyncio.shield(task)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if task.cancelled() and self.shutdown_requested:
+                return {"ok": False, "delivery": "unknown"}
+            raise
 
     async def _send_approved(self, run_id: str, paused: dict, sender_action: dict):
         action, item_id = paused["action"], paused["item_id"]

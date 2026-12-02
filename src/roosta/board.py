@@ -268,7 +268,7 @@ def merge_board_feed_items(assistant_items: list[dict], states: list[dict],
     a duplicate's later returns add to the kept card instead of reappearing.
     """
     aliases = aliases or {}
-    run_at = {state.get("id"): str(state.get("last_run") or "") for state in states}
+    run_at = {state.get("id"): str(state.get("output_at") or state.get("last_run") or "") for state in states}
     merged = []
     by_id = {}
     updated = {}
@@ -285,13 +285,13 @@ def merge_board_feed_items(assistant_items: list[dict], states: list[dict],
         merged.append(item)
 
     feeds = [state for state in states if state.get("id") != "assistant"]
-    for state in sorted(feeds, key=lambda state: str(state.get("last_run") or "")):
+    for state in sorted(feeds, key=lambda state: run_at[state.get("id")]):
         state_id = state.get("id")
         output = state.get("last_output")
         details = output.get("details", {}) if isinstance(output, dict) else {}
         if not isinstance(details, dict):
             continue
-        stamp = str(state.get("last_run") or "")
+        stamp = run_at[state_id]
         feed_documents = _normalise_documents(details.get("documents"))
         draft = _normalise_documents([
             {"label": "Open draft", "path": details.get("draft", "")}
@@ -508,11 +508,7 @@ SETUP_ITEM_ID = "roosta-setup"
 AI_SETUP_ITEM_ID = "roosta-ai-setup"
 
 
-def setup_item(board: BoardState | None = None) -> dict | None:
-    """The AI card while no AI connection can run; otherwise the first-run card, shown until
-    PROFILE.md names the user and kept once a setup conversation has started, because setup
-    writes the name in its first step. The card goes when setup ends with DONE (or the user
-    closes it), through the usual handled store."""
+def ai_setup_item() -> dict | None:
     title = situation = ""
     try:
         selected = ai_connections.get()
@@ -551,6 +547,16 @@ def setup_item(board: BoardState | None = None) -> dict | None:
             "action_type": "task", "action_owner": "user", "action_label": "Open AI settings",
             "links": [], "documents": [], "new": True,
         }
+    return None
+
+
+def setup_item(board: BoardState | None = None) -> dict | None:
+    """The AI card while no AI connection can run; otherwise the first-run card, shown until
+    PROFILE.md names the user and kept once a setup conversation has started, because setup
+    writes the name in its first step. The card goes when setup ends with DONE (or the user
+    closes it), through the usual handled store."""
+    if card := ai_setup_item():
+        return card
     if profile.load().name:
         if not (board and board.talked_on(SETUP_ITEM_ID)):
             return None
@@ -674,27 +680,31 @@ def board_health(states: list[dict], now: datetime | None = None) -> dict:
         current = current.replace(tzinfo=timezone.utc)
     degraded = []
     automation_failures = []
+    errors = []
     for s in states:
         sid = s.get("id", "")
-        if sid not in BOARD_SENSOR_IDS and not s.get("sensor"):
-            if (s.get("status") == "error" and sid != "roosta-engineer"
-                    and sid):
-                automation_failures.append({
-                    "id": sid,
-                    "nickname": str(s.get("nickname") or "").strip(),
-                    "reason": str(s.get("last_error", "")).strip()[:160]
-                    or "last run failed",
-                })
-            continue
+        sensor = sid in BOARD_SENSOR_IDS or s.get("sensor")
+        reason = s.get("last_completed_error") if sensor else ""
         if s.get("status") == "error":
-            degraded.append({"id": sid, "nickname": str(s.get("nickname") or "").strip(),
-                             "reason": "last run failed"})
+            reason = s.get("last_error") or reason or "last run failed"
+        if reason:
+            errors.append(str(reason))
+            failure = {"id": sid, "nickname": str(s.get("nickname") or "").strip(),
+                       "reason": str(reason).strip()[:160] or "last run failed"}
+            if sensor:
+                degraded.append(failure)
+            elif sid and sid != "roosta-engineer":
+                automation_failures.append(failure)
+            continue
+        if not sensor:
             continue
         interval = s.get("interval") or 0
-        last_run = s.get("last_run") or ""
-        if interval and last_run:
+        verified_at = s.get("verified_at", s.get("last_run"))
+        if interval and s.get("last_run") and not verified_at:
+            degraded.append({"id": sid, "nickname": str(s.get("nickname") or "").strip(), "reason": "stale"})
+        if interval and verified_at:
             try:
-                last = datetime.fromisoformat(last_run)
+                last = datetime.fromisoformat(verified_at)
                 if last.tzinfo is None:
                     last = last.replace(tzinfo=timezone.utc)
                 if (current - last).total_seconds() > interval * BOARD_STALE_FACTOR:
@@ -708,13 +718,11 @@ def board_health(states: list[dict], now: datetime | None = None) -> dict:
         "automation_failures": automation_failures,
         # One expired sign-in fails every scheduled run; name the cause once.
         "claude_signin_expired": any(
-            str(s.get("last_error", "")).startswith(CLAUDE_SIGNIN_MESSAGE)
-            for s in states if s.get("status") == "error"
+            reason.startswith(CLAUDE_SIGNIN_MESSAGE) for reason in errors
         ),
         # Skills word it differently; a network blip without an auth word stays out.
         "github_signin_expired": any(
-            GITHUB_SIGNIN_LOST.search(str(s.get("last_error", "")))
-            for s in states if s.get("status") == "error"
+            GITHUB_SIGNIN_LOST.search(reason) for reason in errors
         ),
     }
 

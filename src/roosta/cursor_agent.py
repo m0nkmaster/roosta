@@ -66,18 +66,21 @@ def cursor_args(*, workspace: str, session_id: str = "", model: str = "", binary
     return args
 
 
-async def create_chat(binary: str, env: dict, workspace: str) -> str:
+async def create_chat(binary: str, env: dict, workspace: str, *, probe: bool = False) -> str:
     """Create an empty Cursor chat so its id is known before the turn runs."""
+    from roosta.ai_backend import kill_group, spawn_group
+
     # `create-chat` runs no tools; Cursor prints the id but does not exit under a custom config dir.
     env = {key: value for key, value in env.items() if key != "CURSOR_CONFIG_DIR"}
-    proc = await asyncio.create_subprocess_exec(binary, "create-chat", cwd=workspace, env=env,
+    proc = await spawn_group(binary, "create-chat", probe=probe, cwd=workspace, env=env,
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
         raw, error = await asyncio.wait_for(proc.communicate(), timeout=20)
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise ValueError("Cursor did not create a chat within 20 seconds")
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        await kill_group(proc)
+        if isinstance(exc, asyncio.TimeoutError):
+            raise ValueError("Cursor did not create a chat within 20 seconds") from exc
+        raise
     session_id = raw.decode(errors="replace").strip()
     if proc.returncode != 0 or not re.fullmatch(r"[0-9a-fA-F-]{20,}", session_id):
         raise ValueError(error.decode(errors="replace").strip()[:300] or "Cursor could not create a chat")

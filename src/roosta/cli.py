@@ -191,9 +191,18 @@ def start(workspace: Path, host: str, port: int) -> int:
     os.environ["ROOSTA_HOST"] = host
     os.chdir(workspace)
     import uvicorn
+    from roosta.app import RoostaServer, app
 
     print(f"Roosta {__version__}: http://{host}:{port}/assistant  (workspace {workspace})")
-    uvicorn.run("roosta.app:app", host=host, port=port, log_level="info")
+    # Leave lifespan cleanup time before the desktop kills its child at five seconds.
+    config = uvicorn.Config(app, host=host, port=port, log_level="info", timeout_graceful_shutdown=1)
+    server = RoostaServer(config)
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    if not server.started:
+        return 3  # Uvicorn startup failure
     return 0
 
 
@@ -348,6 +357,14 @@ def main(argv: list[str] | None = None) -> int:
     p_start.add_argument("--host", default=None, help="default: the saved address, else 127.0.0.1")
     p_start.add_argument("--port", type=int, default=None, help=f"default: the saved port, else {DEFAULT_PORT}")
 
+    telegram = sub.add_parser("telegram", help="manage private Telegram chat")
+    actions = telegram.add_subparsers(dest="action", required=True)
+    for action in ("configure", "status", "disconnect"):
+        command = actions.add_parser(action)
+        command.add_argument("--workspace", type=Path)
+        if action == "configure":
+            command.add_argument("--user-id", type=int, required=True)
+
     p_service = sub.add_parser("service", help="run the assistant as a background service")
     service_sub = p_service.add_subparsers(dest="action", required=True)
     p_install = service_sub.add_parser("install")
@@ -412,6 +429,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "start":
         saved_host, saved_port = default_address()
         return start(Path(args.workspace or default_workspace()), args.host or saved_host, args.port or saved_port)
+    if args.command == "telegram":
+        workspace = Path(args.workspace or default_workspace()).expanduser().resolve()
+        os.environ["ROOSTA_WORKSPACE"] = str(workspace)
+        from roosta.telegram import command
+        return command(args.action, workspace, getattr(args, "user_id", None))
     if args.command == "service":
         return service_install(Path(args.workspace), args.port)
     if args.command == "snapshot":

@@ -24,6 +24,8 @@ files without replacing existing configuration.
   and can run whenever their own schedule fires, including alongside a writer. `is_queued()`
   reports true for a task whose trigger fired but is still waiting on the writer lock.
 
+Workers can cancel the current execution using its activity ID. A stale ID cannot cancel a later run. A confirmed stop records `interrupted` in the cache and activity feed, releases the writer lock and leaves the poll loop on its normal schedule. Carried output keeps its board ordering time in `output_at` while `last_run` records the interruption. Sensor health retains the last completed failure reason across retries, interruptions and cache reloads. A successful run or unchanged-input check clears that reason and advances `verified_at`. If saving the interruption fails, the endpoint returns HTTP 500, Activity reports an error, and the runner attempts to cache that error. If the cache save succeeds but the terminal activity append fails, the endpoint returns HTTP 500 and keeps the saved interruption. Interrupted activity retains the allocated provider session ID for transcript lookup. Queued manual triggers still have their own cancellation endpoint.
+
 - **Every worker runs on an AI connection.** A task's `connection:` names one; unset follows the
   default chosen in Settings, bound once after the writer queue. On upgrade, check each worker’s
   connection before enabling its schedule. Pin local-only Ollama workers to Local (Ollama) and
@@ -227,7 +229,7 @@ here.
 
 - **kind:** `skill`; `chat`, `action` and `send` are reserved for board spawns, which are not
   logged. **source:** `scheduled` or `manual` (Run now).
-- **Storage:** last 200 entries in memory; each start+finish also appends to `cache/activity.jsonl`
+- **Storage:** all running entries and the latest 200 completed entries by start time in memory; each start+finish also appends to `cache/activity.jsonl`
   (gitignored, trimmed at server start - see retention below).
 - **The feed survives a restart.** `ActivityLog.hydrate()` rebuilds history from the tail of
   `activity.jsonl`, collapsing each id to its last write. An entry still marked `running` belonged
