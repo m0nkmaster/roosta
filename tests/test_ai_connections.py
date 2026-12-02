@@ -570,14 +570,23 @@ def test_parallel_runs_keep_credentials_and_session_directories(accounts, tmp_pa
     assert outputs[0]['dir'] != outputs[1]['dir']
 
 
-def test_timeout_reaps_child_and_clears_active_account(accounts, tmp_path):
+@pytest.mark.parametrize("prompt_size", [4, 2 * 1024 * 1024], ids=["reading-stdout", "writing-stdin"])
+def test_timeout_reaps_child_and_clears_active_account(accounts, tmp_path, prompt_size):
+    from unittest.mock import Mock
+
     create, _ = accounts
     c = create()
     run = ai_backend.prepare(c['id'],str(tmp_path))
+    run.on_dispatch = Mock()
     run.backend = 'claude'
     run.args = [sys.executable,'-c','import time; time.sleep(30)']
-    async def consume(): return [line async for line in ai_backend.stream(run,'test',idle=.1,maximum=.2)]
-    with pytest.raises(ValueError,match='stopped responding'): asyncio.run(consume())
+    async def consume():
+        async with asyncio.timeout(3):
+            return [line async for line in ai_backend.stream(run, "x" * prompt_size, idle=.1, maximum=2)]
+    with pytest.raises(ai_backend.DispatchedTurnTimeout, match='stopped responding'):
+        asyncio.run(consume())
+    run.on_dispatch.assert_called_once_with()
+    assert run.prompt_dispatched
     assert not ai_backend.ACTIVE_CONNECTIONS[c['id']]
 
 
@@ -658,13 +667,19 @@ sys.stdin.read()
     assert 'must never' not in received.read_text()
 
 
-def test_pi_missing_policy_never_receives_prompt(accounts, tmp_path):
+@pytest.mark.parametrize("script, reason", [
+    ('print("extension failed to load")', "policy did not load"),
+    ('import time; time.sleep(10)', "did not confirm its permission policy"),
+])
+def test_pi_missing_policy_never_receives_prompt(accounts, tmp_path, script, reason):
     create, _ = accounts
     c=create()
     run=ai_backend.prepare(c['id'],str(tmp_path))
-    run.args=[sys.executable,'-c','print("extension failed to load")']
-    async def consume(): return [line async for line in ai_backend.stream(run,'private prompt',maximum=2)]
-    with pytest.raises(ValueError,match='policy did not load'): asyncio.run(consume())
+    run.args = [sys.executable, "-c", script]
+    async def consume(): return [line async for line in ai_backend.stream(run,'private prompt',maximum=.5)]
+    with pytest.raises(ValueError, match=reason) as error:
+        asyncio.run(consume())
+    assert not isinstance(error.value, ai_backend.DispatchedTurnTimeout)
 
 
 def test_worker_dispatch_uses_connection_and_retains_legacy_model(accounts, tmp_path, monkeypatch):
@@ -1767,7 +1782,11 @@ def test_detecting_claude_during_explicit_default_choice(accounts, monkeypatch):
     asyncio.run(exercise())
 
 
-def test_cancel_while_subprocess_transport_is_starting(monkeypatch):
+@pytest.mark.parametrize("owned", [False, True])
+def test_cancel_while_subprocess_transport_is_starting(monkeypatch, owned):
+    from unittest.mock import Mock
+    from roosta import worker_processes
+
     created, deliver = asyncio.Event(), asyncio.Event()
     spawn = asyncio.create_subprocess_exec
     children = []
@@ -1779,6 +1798,10 @@ def test_cancel_while_subprocess_transport_is_starting(monkeypatch):
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', slow_spawn)
     async def exercise():
         run = ai_backend.ConnectionRun({}, ai_backend.CURSOR, [], {})
+        run.on_dispatch = Mock()
+        owner = worker_processes.WorkerProcesses()
+        if owned:
+            owner.activate()
         task = asyncio.create_task(ai_backend.spawn_group(sys.executable, '-c', 'import time; time.sleep(30)', cursor_run=run))
         try:
             await asyncio.wait_for(created.wait(), 3)
@@ -1788,6 +1811,9 @@ def test_cancel_while_subprocess_transport_is_starting(monkeypatch):
             deliver.set()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, 3)
+            run.on_dispatch.assert_called_once_with()
+            if owned:
+                assert children[0]._roosta_owner is owner
             assert run.prompt_dispatched
             assert children[0].returncode is not None
             with pytest.raises(ProcessLookupError):
@@ -1797,6 +1823,8 @@ def test_cancel_while_subprocess_transport_is_starting(monkeypatch):
             for child in children:
                 if child.returncode is None:
                     await ai_backend.kill_group(child)
+            if owned:
+                owner.close()
     asyncio.run(exercise())
 
 
@@ -1947,7 +1975,8 @@ def test_board_recognises_saved_account_and_pending_browser_signin(accounts, mon
     assert board.setup_item()['id'] == board.SETUP_ITEM_ID
 
 
-def test_owned_timeout_reaps_helper_spawned_by_term_handler(accounts, tmp_path):
+@pytest.mark.parametrize("exit_before_timeout", [False, True])
+def test_owned_timeout_reaps_helper_after_leader_exits(accounts, tmp_path, exit_before_timeout):
     from roosta import worker_processes
 
     run = ai_backend.prepare(accounts[0]()["id"], str(tmp_path))
@@ -1960,10 +1989,12 @@ def stop(*args):
     os._exit(0)
 signal.signal(signal.SIGTERM, stop)
 print("ready", flush=True)
+if sys.argv[2] == "True":
+    stop()
 signal.pause()
 """
     run.backend = ai_backend.CLAUDE
-    run.args = [sys.executable, "-c", leader, str(marker)]
+    run.args = [sys.executable, "-c", leader, str(marker), str(exit_before_timeout)]
 
     async def scenario():
         owner = worker_processes.WorkerProcesses()
@@ -1982,10 +2013,165 @@ signal.pause()
     asyncio.run(scenario())
 
 
+def test_approved_sender_prepare_failure_restores_draft(accounts, tmp_path, monkeypatch):
+    key = accounts[0]("anthropic", auth="system")["id"]
+    router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    draft = {"item_id": "item", "connection": key, "action": {
+        "kind": "message", "target": "outbox", "draft": "Hello"}}
+    router._paused["draft"] = draft
+
+    def prepare(*args, **kwargs):
+        raise TimeoutError("preparation timed out")
+
+    monkeypatch.setattr(ai_backend, "prepare", prepare)
+    result = asyncio.run(router.approve("draft", True, None))
+    assert result == {"ok": False, "sent": False, "pending": draft["action"], "reason": "preparation timed out"}
+    assert router._paused["draft"] == draft
+
+
+def test_approved_sender_snapshot_failure_restores_original_draft(accounts, tmp_path, monkeypatch):
+    from roosta import worker_processes
+
+    key = accounts[0]("anthropic", auth="system")["id"]
+    router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    draft = {"item_id": "item", "connection": key, "action": {
+        "kind": "message", "target": "outbox", "draft": "Original"}}
+    router._paused["draft"] = draft
+
+    def denied():
+        raise PermissionError("snapshot denied")
+
+    monkeypatch.setattr(worker_processes, "_snapshot", denied)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", lambda *a, **kw: pytest.fail("unexpected spawn"))
+    result = asyncio.run(router.approve("draft", True, "Edited"))
+    assert result == {"ok": False, "sent": False, "pending": draft["action"], "reason": "snapshot denied"}
+    assert router._paused["draft"] is draft
+    assert draft["action"]["draft"] == "Original"
+
+
+@pytest.mark.parametrize("backend,reason", [
+    ("cursor", "could not create a chat"), ("pi", "policy did not load"),
+])
+def test_sender_setup_process_exit_restores_original_draft(accounts, tmp_path, monkeypatch, backend, reason):
+    key = accounts[0]()["id"]
+    router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    draft = {"item_id": "item", "connection": key, "action": {
+        "kind": "message", "target": "outbox", "draft": "Original"}}
+    router._paused["draft"] = draft
+    run = ai_backend.ConnectionRun({"id": key}, backend, ["/usr/bin/false"], {}, workspace=str(tmp_path))
+    monkeypatch.setattr(ai_backend, "prepare", lambda *args, **kwargs: run)
+
+    result = asyncio.run(router.approve("draft", True, "Edited"))
+    assert reason in result["reason"]
+    assert result["sent"] is False and result["pending"]["draft"] == "Original"
+    assert router._paused["draft"] is draft
+
+
+@pytest.mark.parametrize("backend,exit_code", [("claude", 1), ("cursor", 1), ("pi", 1), ("claude", 0)])
+def test_sender_without_verdict_after_receipt_is_terminal(accounts, tmp_path, monkeypatch, backend, exit_code):
+    key = accounts[0]()["id"]
+    router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    router._paused["draft"] = {"item_id": "item", "connection": key, "action": {
+        "kind": "message", "target": "outbox", "draft": "Original"}}
+    receipt = tmp_path / "receipt"
+    script = """
+import json, pathlib, sys
+if sys.argv[3] == "pi":
+    print(json.dumps({"type":"extension_ui_request","method":"notify","message":"roosta-policy-ready"}), flush=True)
+    assert json.loads(sys.stdin.readline())["type"] == "get_state"
+    print(json.dumps({"type":"response","id":"roosta-state","success":True,
+                      "data":{"model":{"provider":"openai","id":"fixture"}}}), flush=True)
+    prompt = json.loads(sys.stdin.readline())["message"]
+else:
+    prompt = sys.argv[4] if sys.argv[3] == "cursor" else sys.stdin.read()
+pathlib.Path(sys.argv[1]).write_text(prompt)
+sys.exit(int(sys.argv[2]))
+"""
+    run = ai_backend.ConnectionRun({"id": key, "provider": "openai"}, backend,
+        [sys.executable, "-c", script, str(receipt), str(exit_code), backend], {}, str(tmp_path),
+        session_id="test", model="fixture")
+    monkeypatch.setattr(ai_backend, "prepare", lambda *args, **kwargs: run)
+
+    result = asyncio.run(router.approve("draft", True, "Edited"))
+    assert '"text": "Edited"' in receipt.read_text()
+    assert result == {"ok": False, "delivery": "unknown"}
+    assert not router.pending_approvals()
+
+
+@pytest.mark.parametrize("shutdown, stderr_only, idle, maximum", [
+    (True, False, 10, 10), (False, False, .5, 10),
+    (True, True, 10, 10), (False, True, .5, 10), (False, True, 10, .65),
+])
+def test_approved_sender_with_exited_leader_and_live_helper(accounts, tmp_path, monkeypatch,
+                                                          shutdown, stderr_only, idle, maximum):
+    from functools import partial
+    import signal
+    from roosta import worker_processes
+
+    key = accounts[0]("anthropic", auth="system")["id"]
+    router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path))
+    router._paused["draft"] = {"item_id": "item", "connection": key, "action": {
+        "kind": "message", "target": "outbox", "draft": "Hello"}}
+    marker = tmp_path / "helper"
+    # The receipt stands in for delivery before the sender stops responding.
+    script = """
+import os, pathlib, signal, sys, time
+sys.stdin.read()
+if os.fork() == 0:
+    if sys.argv[2] == "True":
+        os.close(1)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))
+time.sleep(20)
+"""
+    run = ai_backend.ConnectionRun({"id": key}, ai_backend.CLAUDE,
+        [sys.executable, "-c", script, str(marker), str(stderr_only)], {}, str(tmp_path))
+    monkeypatch.setattr(ai_backend, "prepare", lambda *args, **kwargs: run)
+    monkeypatch.setattr(ai_backend, "stream", partial(ai_backend.stream, idle=idle, maximum=maximum))
+    inspect = worker_processes._darwin_process if sys.platform == "darwin" else worker_processes._linux_process
+
+    async def scenario():
+        approval = asyncio.create_task(router.approve("draft", True, None))
+        helper = None
+        try:
+            async with asyncio.timeout(5):
+                while not marker.exists() or not marker.read_text():
+                    await asyncio.sleep(.01)
+                helper = inspect(int(marker.read_text()))
+                assert helper
+                proc, = ai_backend.LIVE_PROCESSES
+                os.killpg(proc.pid, signal.SIGTERM)
+                while proc.returncode is None:
+                    await asyncio.sleep(.01)
+                assert proc.returncode == -signal.SIGTERM
+                if shutdown:
+                    sender, = router.begin_shutdown()
+                    sender.cancel()
+                    assert await approval == {"ok": False, "delivery": "unknown"}
+                else:
+                    result = await approval
+                    assert result == {"ok": False, "delivery": "unknown"}
+                    assert "draft" not in router._paused
+                    assert all(proc._transport.get_pipe_transport(fd).is_closing() for fd in (1, 2))
+                assert inspect(helper.pid) is None
+        finally:
+            if helper:
+                current = inspect(helper.pid)
+                if current and current.birth == helper.birth:
+                    worker_processes._signal(current, signal.SIGKILL)
+            if not approval.done():
+                for sender in router.begin_shutdown():
+                    sender.cancel()
+                await asyncio.gather(approval, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("during_grace", [False, True])
 def test_shutdown_of_approved_sender_bounds_exited_leaders_pipes(accounts, tmp_path, monkeypatch, during_grace):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
+    from roosta import worker_processes as processes
 
     key = accounts[0]("anthropic", auth="system")["id"]
     router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path))
@@ -2018,7 +2204,7 @@ def test_shutdown_of_approved_sender_bounds_exited_leaders_pipes(accounts, tmp_p
             stdin = SimpleNamespace(write=Mock(), drain=AsyncMock(), close=Mock())
             stdout = SimpleNamespace(readline=readline)
             stderr = asyncio.StreamReader()
-            _transport = SimpleNamespace(close=Mock())
+            _transport = SimpleNamespace(close=Mock(side_effect=pipe.set))
 
             async def communicate(self):
                 await pipe.wait()
@@ -2027,10 +2213,24 @@ def test_shutdown_of_approved_sender_bounds_exited_leaders_pipes(accounts, tmp_p
         proc.wait = wait
         signals = []
         monkeypatch.setattr(os, "killpg", lambda pid, sig: signals.append((sig, proc.returncode)))
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
+        runner = processes.Process(os.getpid(), 100, 1, 10, 1)
+        leader = processes.Process(proc.pid, 200, runner.birth, proc.pid, 1)
+        recycled = leader._replace(birth=201, version=2)
+        table = {runner.pid: runner}
+
+        async def spawn(*args, **kwargs):
+            table[proc.pid] = leader if during_grace else recycled
+            return proc
+
+        monkeypatch.setattr(processes, "sys", SimpleNamespace(platform="darwin"))
+        monkeypatch.setattr(processes, "_snapshot", lambda *_: list(table.values()))
+        monkeypatch.setattr(processes, "_darwin_process", table.get)
+        monkeypatch.setattr(processes, "_signal", lambda p, sig: signals.append((sig, proc.returncode)))
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
         approval = asyncio.create_task(router.approve("draft", True, None))
         try:
             await asyncio.wait_for(ready.wait(), 2)
+            table[proc.pid] = recycled
             proc.returncode = 0
             sender, = app.begin_shutdown()
             exit_leader.set()

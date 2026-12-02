@@ -775,6 +775,8 @@ class TaskRunner:
             session_id = exc.session_id if isinstance(exc, WorkerInterrupted) else ""
             output = {**state.last_output, "status": status,
                       "summary": "Run interrupted. Completed actions still apply."}
+            if task.id == "roosta-engineer" and state.last_output.get("status") not in ("interrupted", "error"):
+                output["delivery_summary"] = state.last_output.get("summary", "")
             details = output.get("details")
             if isinstance(details, dict):
                 output["details"] = {k: v for k, v in details.items() if k != "error"}

@@ -341,7 +341,10 @@ def roosta_engineer_item(states: list[dict]) -> dict | None:
     output = state.get("last_output", {})
     details = output.get("details", {}) if isinstance(output, dict) else {}
     details = details if isinstance(details, dict) else {}
-    stamp = re.sub(r"[^0-9]", "", str(state["last_run"]))[:12] or "latest"
+    timestamp = state["last_run"]
+    if state.get("status") in {"success", "interrupted"}:
+        timestamp = state.get("output_at") or timestamp
+    stamp = re.sub(r"[^0-9]", "", str(timestamp))[:12] or "latest"
 
     if state.get("status") == "error":
         summary = str(output.get("summary", "") if isinstance(output, dict) else "").strip()
@@ -363,10 +366,17 @@ def roosta_engineer_item(states: list[dict]) -> dict | None:
         }
 
     built = details.get("built", [])
-    if state.get("status") != "success" or not isinstance(built, list) or not built:
+    if not isinstance(built, list) or not built:
+        return None
+    if state.get("status") == "success":
+        summary = str(output.get("summary", "")).strip()
+    elif (state.get("status") == "interrupted" and not state.get("last_completed_error")
+          and "delivery_summary" in output):
+        summary = str(output["delivery_summary"]).strip()
+    else:
         return None
     first = built[0] if isinstance(built[0], dict) else {}
-    what = str(first.get("what", "")).strip() or str(output.get("summary", "")).strip()
+    what = str(first.get("what", "")).strip() or summary
     why = str(first.get("why", "")).strip()
     commit = str(first.get("commit", "")).strip()
     identity = re.sub(r"[^a-zA-Z0-9]", "", commit)[:12] or stamp
@@ -375,7 +385,7 @@ def roosta_engineer_item(states: list[dict]) -> dict | None:
         "project_ref": None,
         "title": f"Assistant improved: {what[:90]}" if what else "Assistant improved",
         "why": why[:240] or "The dashboard engineer shipped a new improvement.",
-        "situation": str(output.get("summary", "")).strip()[:240],
+        "situation": summary[:240],
         "opening_move": "Review what changed and leave feedback if it missed the mark.",
         "action_owner": "user",
         "action_label": "Review improvement",

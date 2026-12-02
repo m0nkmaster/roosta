@@ -1329,23 +1329,33 @@ class ChatRouter:
     async def _send_approved(self, run_id: str, paused: dict, sender_action: dict):
         action, item_id = paused["action"], paused["item_id"]
         connection = paused.get("connection", "")
-        prompt = sender_prompt(sender_action, self._workspace)
+        owner = worker_processes.WorkerProcesses()
+        owner.activate()
+        run = None
         try:
+            prompt = sender_prompt(sender_action, self._workspace)
             model = self._sessions.model(item_id)
             try:
                 ai_connections.runtime(ai_connections.get(connection, connected=False)["provider"], model)
             except ValueError:
                 model = ""
             run = ai_backend.prepare(connection, self._workspace, profile="unrestricted", model=model)
-        except (ValueError, OSError) as exc:
-            self._paused[run_id] = paused
-            return {"ok": False, "sent": False, "reason": str(exc)}
-        try:
             output = "".join([line async for line in ai_backend.stream(run, prompt)])
-        except (ValueError, OSError) as exc:
-            return {"ok": False, "sent": False, "reason": str(exc)}
-        outcome = sender_outcome(run.text(output))
-        sent = outcome.get("status") == "success"
+            outcome = sender_outcome(run.text(output))
+        except asyncio.CancelledError:
+            await owner.stop()
+            raise
+        except Exception as exc:
+            await ai_backend._join_on_cancel(owner.stop())
+            if run is not None and run.prompt_dispatched:
+                return {"ok": False, "delivery": "unknown"}
+            self._paused[run_id] = paused
+            return {"ok": False, "sent": False, "pending": action, "reason": str(exc)}
+        finally:
+            owner.close()
+        if outcome.get("status") not in ("success", "error"):
+            return {"ok": False, "delivery": "unknown"}
+        sent = outcome["status"] == "success"
         summary = str(outcome.get("summary", ""))
         if sent and not paused.get("persistent"):
             self.board.mark_handled(item_id, summary or action.get("summary", "Sent"))

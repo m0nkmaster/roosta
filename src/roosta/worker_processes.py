@@ -51,6 +51,18 @@ def _runner_adopts_orphans():
     return os.getpid() == 1 or result != 0 or bool(subreaper.value)
 
 
+def _linux_may_be_namespace_init(pid):
+    try:
+        lines = Path(f"/proc/{pid}/status").read_bytes().splitlines()
+    except OSError:
+        return True
+    for line in lines:
+        if line.startswith(b"NSpid:"):
+            pids = line.split()[1:]
+            return not pids or pids[-1] == b"1"
+    return True
+
+
 def _linux_process(pid):
     try:
         directory = Path(f"/proc/{pid}")
@@ -119,6 +131,7 @@ class WorkerProcesses:
     def __init__(self):
         self.owned = set()
         self.before = None
+        self.linux_ancestors = None
         self.unidentified = []
         self.other_markers = frozenset()
         self.other_roots = frozenset()
@@ -141,7 +154,22 @@ class WorkerProcesses:
 
     def before_spawn(self):
         if self.before is None:
-            before = {(p.pid, p.birth) for p in _snapshot()}
+            processes = _snapshot()
+            before = {(p.pid, p.birth) for p in processes}
+            if sys.platform == "linux":
+                # Only an ancestor subreaper or init can adopt a worker orphan.
+                by_pid = {p.pid: p for p in processes}
+                ancestors = set()
+                p = by_pid.get(os.getpid())
+                while p and (p.pid, p.birth) not in ancestors:
+                    ancestors.add((p.pid, p.birth))
+                    if p.parent == 1 or p.pid == 1:
+                        self.linux_ancestors = ancestors
+                        break
+                    parent = by_pid.get(p.parent)
+                    if parent and parent.birth > p.birth:
+                        break
+                    p = parent
             # Root-owned launchd is outside the user PID list, but can fork new services.
             if sys.platform == "darwin" and (launchd := _darwin_process(1)):
                 before.add((launchd.pid, launchd.birth))
@@ -203,15 +231,26 @@ class WorkerProcesses:
             while p and p not in chain:
                 if (p.pid, p.birth) in self.owned or p.session in own_sessions or (darwin and p.parent in owned_births):
                     return True
+                # Namespace init can adopt a helper even if init joined after our snapshot.
+                if not darwin and chain and _linux_may_be_namespace_init(p.pid):
+                    return None
                 if (p.pid, p.birth) in other_roots or (darwin and p.parent in outside_births):
                     return False
                 if p.session in outside_sessions:
-                    if not darwin and chain:
-                        # Linux reparents orphans to a subreaper (or PID 1). A new session
-                        # can therefore appear to descend from an unrelated old process.
-                        if p.pid != os.getpid() or _runner_adopts_orphans():
+                    if darwin or not chain:
+                        return False
+                    # A pre-existing ancestor (or init) may have adopted this job.
+                    if p.pid == 1:
+                        return None
+                    if p.pid == os.getpid():
+                        return None if _runner_adopts_orphans() else False
+                    if (p.pid, p.birth) in self.before:
+                        if self.linux_ancestors is None or (p.pid, p.birth) in self.linux_ancestors:
                             return None
-                    return False
+                        return False
+                    # A new wrapper in an old session needs a live parent chain of its own.
+                    if _linux_process(p.pid) != p:
+                        return None
                 chain.add(p)
                 if not darwin and p.parent == 1:
                     break

@@ -1719,6 +1719,72 @@ def test_interrupted_output_keeps_board_precedence(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("commit,identity", [("abc1234", "abc1234"), ("", "202401010000")])
+@pytest.mark.parametrize("fail_first_save", [False, True])
+def test_engineer_delivery_survives_cancel_and_reload(tmp_path, monkeypatch, commit, identity, fail_first_save):
+    from roosta.board import roosta_engineer_item
+
+    task = task_config.TaskConfig(id="roosta-engineer", skill="roosta-engineer", interval=3600)
+
+    async def execute(_task):
+        await asyncio.Future()
+
+    runner = make_runner(tmp_path, [task], execute)
+    delivered = "2024-01-01T00:00:00+00:00"
+    summary = "Shipped attention history"
+    runner._cache_dir.mkdir()
+    (runner._cache_dir / f"{task.id}.json").write_text(json.dumps({
+        "status": "success", "last_run": delivered, "output_at": delivered,
+        "last_output": {"status": "success", "summary": summary,
+                        "details": {"built": [{"what": "attention history", "commit": commit}]}},
+    }))
+
+    async def scenario():
+        runner.start()
+        try:
+            card = roosta_engineer_item(runner.get_states())
+            assert card["id"] == f"dashboard-improvement-{identity}"
+            assert card["situation"] == summary
+            save = runner._save_state
+
+            def fail_once(state):
+                if state.status == "interrupted":
+                    monkeypatch.setattr(runner, "_save_state", save)
+                    raise OSError("disk full")
+                save(state)
+
+            if fail_first_save:
+                monkeypatch.setattr(runner, "_save_state", fail_once)
+            for attempt in range(2):
+                runner.trigger(task.id)
+                await wait_until(lambda: runner.get_state(task.id)["run_id"])
+                cancel = runner.cancel_run(task.id, runner.get_state(task.id)["run_id"])
+                if fail_first_save and attempt == 0:
+                    with pytest.raises(OSError, match="could not be saved"):
+                        await cancel
+                    failure = roosta_engineer_item(runner.get_states())
+                    assert failure["title"] == "Dashboard engineer needs attention"
+                    assert "disk full" in failure["situation"]
+                    continue
+                assert await cancel is None
+                state = runner.get_state(task.id)
+                assert state["status"] == "interrupted"
+                assert state["last_output"]["summary"] == "Run interrupted. Completed actions still apply."
+                assert state["output_at"] == delivered < state["last_run"]
+                assert roosta_engineer_item([state]) == card
+        finally:
+            await runner.stop()
+
+        reloaded = make_runner(tmp_path, [task], execute)
+        reloaded.start()
+        try:
+            assert roosta_engineer_item(reloaded.get_states()) == card
+        finally:
+            await reloaded.stop()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("fallback_writable", [True, False])
 def test_cancel_reports_interrupted_cache_write_failure(tmp_path, monkeypatch, fallback_writable):
     from httpx import ASGITransport, AsyncClient
@@ -1839,6 +1905,73 @@ def test_interrupted_worker_transcript_uses_allocated_provider_session(tmp_path,
             await runner.stop()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("runner_parent, ambiguous", [(1, False), (20, True), (99, True)])
+def test_linux_worker_cleanup_with_live_shell(tmp_path, monkeypatch, runner_parent, ambiguous):
+    from roosta import worker_processes as processes
+
+    runner = processes.Process(os.getpid(), 250, runner_parent, 10, 0)
+    shell = processes.Process(20, 200, 1, 20, 0)
+    job = processes.Process(30, 300, shell.pid, 30, 0)
+    table = [runner, shell]
+    monkeypatch.setattr(processes, "sys", types.SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(processes, "_snapshot", lambda *_: table)
+    monkeypatch.setattr(processes, "_linux_process", lambda pid: next((p for p in table if p.pid == pid), None))
+    monkeypatch.setattr(processes, "_signal", lambda *args: pytest.fail("Signalled unrelated job"))
+    monkeypatch.setattr(processes, "Path", lambda path: tmp_path / Path(path).name)
+    (tmp_path / "status").write_bytes(b"NSpid:\t20\n")
+    owner = processes.WorkerProcesses()
+    owner.before_spawn()
+    table[:] = [shell, job]
+    # An ancestor could be a subreaper. An incomplete ancestry snapshot cannot exclude it.
+    assert owner._sweep() is ambiguous
+    wrapper = processes.Process(25, 275, shell.pid, shell.session, 0)
+    table[:] = [shell, wrapper, job._replace(parent=wrapper.pid)]
+    assert owner._sweep() is ambiguous
+    with monkeypatch.context() as changed:
+        changed.setattr(processes, "_linux_process", lambda pid: None)
+        assert owner._sweep()
+    for uncertain_parent in (1, 99, wrapper.pid):
+        table[1] = wrapper._replace(parent=uncertain_parent)
+        assert owner._sweep()
+    table[1] = wrapper._replace(birth=job.birth + 1)
+    assert owner._sweep()
+    # Once reparented to init, this unmarked process really is ambiguous.
+    table[-1] = job._replace(parent=1)
+    assert owner._sweep()
+
+
+@pytest.mark.parametrize("preexisting, session", [(True, 20), (False, 15), (False, 20)])
+def test_linux_worker_cleanup_marks_orphan_adopted_by_namespace_init(tmp_path, monkeypatch, preexisting, session):
+    from roosta import worker_processes as processes
+
+    runner = processes.Process(os.getpid(), 250, 1, 10, 0)
+    shell = processes.Process(15, 150, 1, 15, 0)
+    init = processes.Process(20, 200, shell.pid, session, 0)
+    orphan = processes.Process(30, 300, init.pid, 30, 0)
+    table = [runner, shell, init] if preexisting else [runner, shell]
+    signals = []
+    monkeypatch.setattr(processes, "sys", types.SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(processes, "_snapshot", lambda *_: table)
+    monkeypatch.setattr(processes, "_signal", lambda p, sig: signals.append((p, sig)))
+    monkeypatch.setattr(processes, "Path", lambda path: tmp_path / Path(path).relative_to("/proc"))
+    monkeypatch.setattr(processes, "_linux_process", lambda pid: next((p for p in table if p.pid == pid), None))
+    (tmp_path / "15").mkdir()
+    (tmp_path / "15/status").write_bytes(b"NSpid:\t15\n")
+    (tmp_path / "20").mkdir()
+    (tmp_path / "20/status").write_bytes(b"NSpid:\t20\t1\n")
+    (tmp_path / "30").mkdir()
+    owner = processes.WorkerProcesses()
+    owner.before_spawn()
+    if not preexisting:
+        table.append(init)
+    table.append(orphan)
+    assert owner._sweep()
+    assert not signals
+    (tmp_path / "30/environ").write_bytes(f"ROOSTA_WORKER_RUN={owner.marker}\0".encode())
+    assert owner._sweep()
+    assert signals == [(orphan, processes.signal.SIGKILL)]
 
 
 def test_linux_snapshot_skips_denied_outsider_but_checks_owned_pid(monkeypatch):
