@@ -234,9 +234,9 @@ def valid_purpose(text):
     return isinstance(text, str) and 0 < len(text) <= 500 and text.isprintable() and bool(text.strip())
 
 
-def execution_task(task: TaskConfig) -> TaskConfig:
+def execution_task(task: TaskConfig, *, require_settings: bool = False) -> TaskConfig:
     try:
-        account = ai_connections.get(connection_id=task.connection, connected=False)
+        account = ai_connections.get(connection_id=task.connection, connected=False, require_settings=require_settings)
     except ai_connections.MissingConnection:
         return task  # run_task reports the missing connection
     return replace(task, configured_connection=task.connection, connection=account["id"],
@@ -459,7 +459,7 @@ class TaskRunner:
                     if revoke_mismatch and not offer.get("granted"):
                         self._revoke_offer(state)
                     return None
-                task = execution_task(task)
+                task = execution_task(task, require_settings=True)
                 matches = command_matches(offer, task)
             except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError, yaml.YAMLError):
                 return None
@@ -703,8 +703,7 @@ class TaskRunner:
         try:
             with worker_cache.directory(self._cache_dir) as parent, os.scandir(parent) as entries:
                 for entry in entries:
-                    if (entry.name.endswith(".json") and entry.name[:-5] not in configured
-                            and (entry.is_symlink() or entry.is_file(follow_symlinks=False))):
+                    if entry.name.endswith(".json") and entry.name[:-5] not in configured:
                         self._reconcile_absent_cache(parent, entry.name[:-5])
         except OSError as exc:
             log.warning("Cannot reconcile the worker cache directory: %s", exc)
@@ -871,8 +870,8 @@ class TaskRunner:
     def _restore_offer(self, task, state, saved):
         cwd = command_directory(task.dir)
         try:
-            binding = command_binding(execution_task(task))
-        except (ValueError, TypeError):
+            binding = command_binding(execution_task(task, require_settings=True))
+        except (OSError, ValueError, TypeError):
             binding = None  # Review and polling will recheck the saved binding.
         if (saved.get("skill") == task.skill and (binding is None or saved["binding"] == binding)
                 and (cwd is None or (saved.get("cwd") == cwd and saved.get("description") == task.description))):
@@ -950,7 +949,7 @@ class TaskRunner:
             apply_config(state, task)
 
             if state.unblock and not state.unblock.get("granted"):
-                bound = execution_task(task)
+                bound = execution_task(task, require_settings=True)
                 if not command_matches(state.unblock, bound):
                     self._withdraw_offer(state, bound)
             elif task_id in self._dormant_offers:

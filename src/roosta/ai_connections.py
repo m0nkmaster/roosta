@@ -53,11 +53,13 @@ def default_model(provider: str, *, general: bool = False) -> str:
     return ai_runtime.default_model(provider)
 
 
-def _read_settings() -> dict:
+def _read_settings(*, missing_ok: bool = True) -> dict:
     try:
         data = json.loads(CONNECTIONS_FILE.read_text())
     except FileNotFoundError:
-        return {"default": "", "connections": []}
+        if missing_ok:
+            return {"default": "", "connections": []}
+        raise
     except (OSError, ValueError) as exc:
         raise ValueError("AI connection settings cannot be read; restore the file before changing accounts") from exc
     if not isinstance(data, dict) or not isinstance(data.get("connections"), list):
@@ -74,7 +76,10 @@ def _validate_account(connection):
 
 
 def load() -> dict:
-    data = _read_settings()
+    return _validate_settings(_read_settings())
+
+
+def _validate_settings(data: dict) -> dict:
     default = data.get("default", "")
     if not isinstance(default, str) or (default and not CONNECTION_ID.fullmatch(default)):
         raise ValueError("Invalid AI connection settings")
@@ -102,9 +107,14 @@ class MissingConnection(ValueError):
     """The selected account has no record in Settings."""
 
 
-def get(connection_id: str = "", *, connected: bool = True) -> dict:
+def get(connection_id: str = "", *, connected: bool = True, require_settings: bool = False) -> dict:
     follows_default = connection_id in ("", "default")
-    data = load() if follows_default else _read_settings()
+    if require_settings:
+        data = _read_settings(missing_ok=False)
+        if follows_default:
+            _validate_settings(data)
+    else:
+        data = load() if follows_default else _read_settings()
     selected = data.get("default", "") if follows_default else connection_id
     connection = next((c for c in data["connections"] if isinstance(c, dict) and c.get("id") == selected), None)
     if connection is None:

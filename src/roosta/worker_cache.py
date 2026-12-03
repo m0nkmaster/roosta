@@ -48,14 +48,19 @@ def check_depth(value, depth=0):
 
 
 def read(parent, task_id):
-    fd = os.open(filename(task_id, ".json"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-    with os.fdopen(fd, encoding="utf-8") as stream:
+    name = filename(task_id, ".json")
+    if not stat.S_ISREG(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
+        raise ValueError("Invalid worker cache file")
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("Invalid worker cache file")
-        try:
+        with os.fdopen(fd, encoding="utf-8", closefd=False) as stream:
             data = json.load(stream)
-        except RecursionError as exc:
-            raise ValueError("Worker cache JSON is too deeply nested") from exc
+    except RecursionError as exc:
+        raise ValueError("Worker cache JSON is too deeply nested") from exc
+    finally:
+        os.close(fd)
     check_depth(data)
     offer = data.get("unblock", {}) if isinstance(data, dict) else None
     if (not isinstance(offer, dict) or not isinstance(offer.get("granted", False), bool)

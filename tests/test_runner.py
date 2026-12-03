@@ -2771,13 +2771,16 @@ def test_successful_command_consumed_if_final_match_unavailable(tmp_path, monkey
 
 
 @pytest.mark.parametrize("malformed", [
+    "missing",
+    "missing-pinned",
     None,
     {"default": []},
     {"connections": [None]},
     {"connections": [{"id": "a" * 32}]},
-], ids=["invalid-json", "default-list", "null-account", "missing-provider"])
-def test_default_connection_read_error_preserves_command_review(tmp_path, monkeypatch, malformed):
-    worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path))
+], ids=["missing-file", "missing-pinned-file", "invalid-json", "default-list", "null-account", "missing-provider"])
+def test_connection_read_error_preserves_command_review(tmp_path, monkeypatch, malformed):
+    worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path),
+                                    connection="a" * 32 if malformed == "missing-pinned" else "")
     settings = tmp_path / "connections.json"
     account = {"id": "a" * 32, "provider": "anthropic"}
     original = json.dumps({"default": account["id"], "connections": [account]})
@@ -2797,10 +2800,13 @@ def test_default_connection_read_error_preserves_command_review(tmp_path, monkey
         return None
 
     monkeypatch.setattr(scheduler.worker_terminal, "review", cancel)
-    settings.write_text("{" if malformed is None else json.dumps(json.loads(original) | malformed))
-    with pytest.raises(ValueError, match="AI connection settings") as exc:
-        scheduler.ai_connections.get(connected=False)
-    assert not isinstance(exc.value, scheduler.ai_connections.MissingConnection)
+    if malformed in ("missing", "missing-pinned"):
+        settings.unlink()
+    else:
+        settings.write_text("{" if malformed is None else json.dumps(json.loads(original) | malformed))
+        with pytest.raises(ValueError, match="AI connection settings") as exc:
+            scheduler.ai_connections.get(connected=False)
+        assert not isinstance(exc.value, scheduler.ai_connections.MissingConnection)
     with pytest.raises(ValueError, match="no longer available"):
         asyncio.run(runner.review_command(worker.id, proposal))
     assert state.unblock.get("id") == proposal
@@ -2823,7 +2829,8 @@ def test_default_connection_read_error_preserves_command_review(tmp_path, monkey
     assert runner._load_state(worker).unblock["purpose"] == "Read YAML"
     assert "cancelled" in asyncio.run(runner.review_command(worker.id, proposal))
 
-    settings.write_text(json.dumps({"default": "b" * 32, "connections": [account]}))
+    remaining = [] if malformed in ("missing", "missing-pinned") else [account]
+    settings.write_text(json.dumps({"default": "b" * 32, "connections": remaining}))
     with pytest.raises(scheduler.ai_connections.MissingConnection):
         scheduler.ai_connections.get(connected=False)
     assert not runner._load_state(worker).unblock
@@ -3481,6 +3488,54 @@ def test_unreadable_cache_waits_for_reconciliation(tmp_path, monkeypatch, fault)
             await runner.stop()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("special", ["directory", "fifo"])
+def test_removed_worker_special_cache_revokes_after_repair(tmp_path, monkeypatch, special):
+    worker = task_config.TaskConfig(id="reader", skill="read")
+    runner = make_runner(tmp_path, [], None)
+    cache = runner._cache_dir
+    cache.mkdir()
+    path = cache / "reader.json"
+    if special == "directory":
+        path.mkdir()
+    else:
+        os.mkfifo(path)
+    original_open = os.open
+
+    def checked_open(name, *args, **kwargs):
+        assert name != path.name, "special cache file must stay unopened"
+        return original_open(name, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", checked_open)
+        runner._revoke_absent_offers([])
+    assert (cache / "reader.revoke").is_file()
+    if special == "directory":
+        path.rmdir()
+    else:
+        path.unlink()
+    path.write_text('{"run_count":3,"unblock":{"purpose":"old proposal"}}')
+    restarted = make_runner(tmp_path, [worker], None)
+    assert restarted._load_state(worker).run_count == 3
+    assert json.loads(path.read_text())["unblock"] == {}
+    assert not (cache / "reader.revoke").exists()
+
+
+def test_cache_read_closes_descriptor_when_fdopen_fails(tmp_path, monkeypatch):
+    (tmp_path / "reader.json").write_text("{}")
+    descriptors = []
+
+    def fail(fd, **kwargs):
+        descriptors.append(fd)
+        raise OSError("stream unavailable")
+
+    monkeypatch.setattr(os, "fdopen", fail)
+    with scheduler.worker_cache.directory(tmp_path) as parent:
+        with pytest.raises(OSError, match="stream unavailable"):
+            scheduler.worker_cache.read(parent, "reader")
+        with pytest.raises(OSError):
+            os.fstat(descriptors[0])
 
 
 @pytest.mark.parametrize("linked", [".roosta", "state", "cache"])

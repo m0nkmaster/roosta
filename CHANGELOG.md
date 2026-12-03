@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.29.8 - 2026-12-03
+
+- Pending worker command reviews survive a missing AI settings file. Removing the account from readable settings withdraws the offer.
+- Removed workers’ pending proposals stay revoked after special cache entries are repaired. Failed cache reads release their file descriptors.
+
 ## 0.29.7 - 2026-12-03
 
 - Workers wait for another sign-in check when theirs is superseded. A failed proposal revocation is marked for recovery after restart.
