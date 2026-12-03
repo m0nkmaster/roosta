@@ -581,7 +581,21 @@ async function fetch(url,options){
   return {ok:true};
 }
 """ + click + """
+const [item,progress]=Object.entries(chatProgress)[0];
+const {submission_id,...legacy}=progress; // PR #95 runner snapshot during provider setup.
+chatProgress[item]=legacy;
 stream._attemptId='other'; stream._submissionId='b'.repeat(32);
+refreshCancelTurn(); assert.ok(hidden);
+stream._attemptId='first-tab';
+chatProgress[item]={...legacy,submitted_item_id:'doc:elsewhere.md'};
+refreshCancelTurn(); assert.ok(hidden);
+chatProgress[item]=legacy;
+expanded=true;
+refreshCancelTurn(); assert.equal(hidden,false);
+assert.equal(cancel.dataset.itemId,item); assert.equal(cancel.dataset.run,progress.run_id);
+expanded=false;
+chatProgress[item]=progress;
+stream._attemptId='other';
 refreshCancelTurn(); assert.ok(hidden);
 stream._attemptId='first-tab'; refreshCancelTurn(); assert.ok(hidden);
 expanded=true;

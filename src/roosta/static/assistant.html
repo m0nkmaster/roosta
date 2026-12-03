@@ -1041,13 +1041,12 @@ function refreshCancelTurn(){
     return;
   }
   const stream=convos[activeId]?.stream;
-  const [item,progress]=stream?._submissionId
-    ? Object.entries(chatProgress).find(([key,p])=>p.submission_id===stream._submissionId &&
-        (p.submitted_item_id||key)===activeId) || [activeId]
+  const [item,progress]=stream
+    ? Object.entries(chatProgress).find(([key,p])=>stream._attemptId && p.attempt_id===stream._attemptId &&
+        (p.submitted_item_id||key)===activeId &&
+        (p.submission_id===undefined || p.submission_id===stream._submissionId)) || [activeId]
     : [activeId,chatProgress[activeId]];
-  const ownProgress=stream?._attemptId && stream._attemptId===progress?.attempt_id &&
-    (!progress.submitted_item_id || progress.submitted_item_id===activeId);
-  const run=stream ? !stream._terminal && (stream._run || (ownProgress && progress.run_id)) : progress?.run_id;
+  const run=stream ? !stream._terminal && (stream._run || progress?.run_id) : progress?.run_id;
   // Keep an open menu tied to the reply the user saw when opening it.
   const open=toggle.getAttribute('aria-expanded')==='true';
   if(!open) cancel.dataset.attempt=stream?._attemptId||'';
