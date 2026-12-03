@@ -354,11 +354,18 @@ class TaskRunner:
                 log.exception("Task %s: poll loop crashed, restarting", task_id)
                 state = self._states.get(task_id)
                 if state is not None:
-                    state.status = "error"
-                    state.last_error = f"Scheduler loop crashed and restarted: {type(exc).__name__}: {exc}"
-                    if state.last_completed_error != state.last_error or not state.last_failure_at:
+                    prefix = "Scheduler loop crashed and restarted: "
+                    error = f"{prefix}{type(exc).__name__}: {exc}"
+                    if state.last_failure_at:
+                        repeated = state.last_completed_error == error
+                    else:
+                        # Older supervisors saved repr(exc) in last_error and used last_run for the card ID.
+                        repeated = (state.status == "error" and state.last_run
+                                    and state.last_error in (error, f"{prefix}{exc!r}"))
+                    if not repeated:
                         state.last_failure_at = datetime.now(timezone.utc).isoformat()
-                    state.last_completed_error = state.last_error
+                    state.status = "error"
+                    state.last_error = state.last_completed_error = error
                     self._save_state(state)
                 await asyncio.sleep(self._poll_interval)
 

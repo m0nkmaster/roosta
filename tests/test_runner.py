@@ -2193,6 +2193,46 @@ def test_repeated_supervisor_error_keeps_engineer_card_dismissed(tmp_path, monke
     asyncio.run(scenario())
 
 
+def test_legacy_supervisor_failure_stays_closed_until_diagnostic_changes(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from roosta import board
+
+    task = task_config.TaskConfig(id="roosta-engineer", skill="roosta-engineer", run_at="25:00")
+    execute = AsyncMock()
+    runner = make_runner(tmp_path, [task], execute)
+    runner._cache_dir.mkdir()
+    (runner._cache_dir / f"{task.id}.json").write_text(json.dumps({
+        "status": "error", "last_run": "2024-01-01T12:34:56+00:00", "run_count": 1,
+        "last_error": "Scheduler loop crashed and restarted: ValueError('hour must be in 0..23')",
+        "last_completed_error": "",
+    }))
+    closed = board.BoardState(tmp_path / "board")
+    monkeypatch.setattr(board, "setup_item", lambda _: None)
+
+    async def scenario():
+        runner.start()
+        try:
+            (card,), _ = board.board_lanes([], runner.get_states(), closed)
+            assert card["id"] == "roosta-engineer-failed-202401011234"
+            closed.mark_handled(card["id"], "Closed", card)
+            await wait_until(lambda: runner.get_state(task.id)["last_completed_error"])
+            state = vars(runner._load_state(task))
+            assert not state["last_failure_at"]
+            assert board.board_lanes([], [state], closed) == ([], [])
+
+            task.run_at = "12:60"
+            await wait_until(lambda: "minute" in runner.get_state(task.id)["last_error"])
+            state = vars(runner._load_state(task))
+            assert state["last_failure_at"] > state["last_run"]
+            (changed,), _ = board.board_lanes([], [state], closed)
+            assert changed["id"] != card["id"]
+            execute.assert_not_awaited()
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("elapsed_us", [0, 1])
 def test_engineer_run_failure_after_dismissed_supervisor_error(tmp_path, monkeypatch, elapsed_us):
     from unittest.mock import AsyncMock, Mock
