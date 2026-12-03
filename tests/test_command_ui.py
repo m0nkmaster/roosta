@@ -1242,29 +1242,54 @@ const json=()=>new Promise(resolve=>{release=resolve;}),highlight=()=>{},go=url=
 
 def test_document_chat_opens_browser_draft_before_following_alias():
     html = (STATIC / 'assistant.html').read_text()
-    start = re.search(r'async function startAssistant\(\).*?\n\}', html, re.S)[0]
-    subprocess.run(['node', '-e', start + """
+    workspace = (STATIC / 'workspace.js').read_text()
+    chat_url = workspace[workspace.index('function chatUrl('):workspace.index('function renderSelection(')]
+    startup = re.search(r'async function startAssistant\(\).*?\n\}', html, re.S)[0]
+    path_check = re.search(r'function workspaceMarkdownPath\(.*?\n\}', html, re.S)[0]
+    request = html[html.index('let requestedItem=new URLSearchParams'):html.index('function contextLabel(')]
+    files = html[html.index('  if(!requestedFilesUsed'):html.index('  const contextToggle=', html.index('  if(!requestedFilesUsed'))]
+    draft = html[html.index("  const draftKey='assistant-draft:'+id;", html.index('function openItem(')):
+                 html.index('  window.roostaSkillComposers.attach(input,id);')]
+    subprocess.run(['node', '-e', chat_url + path_check + """
 const assert=require('node:assert/strict');
-const alias='doc:original.md', target='doc:new.md', location={href:'http://localhost/assistant?item='+alias};
+const alias='doc:original.md', target='doc:new.md', params=new URLSearchParams({item:alias});
 const isDocId=id=>id.startsWith('doc:'), activeId=null;
-let requestedItem, requestedAskUsed, requestedFilesUsed, loaded;
 const values=new Map(), readPreference=(key,fallback)=>values.get(key)??fallback;
-const load=()=>{loaded=requestedItem;}, setInterval=()=>{};
-const fetch=async(url,opts)=>{
-  assert.equal(url,location.href);assert.equal(opts.method,'HEAD');
-  return {ok:true,headers:new Headers({'Content-Location':'/assistant?item=doc%3Anew.md'})};
-};
+const writeDraftPart=(part,id,value)=>values.set('assistant-'+part+':'+id,value);
+const setInterval=()=>{}, autosizeComposer=()=>{};
+async function open(files, picker=false){
+  const location=new URL(chatUrl(files,'Suggested question',picker?undefined:alias),'http://localhost');
+  const fetch=async(url,opts)=>{
+    assert.equal(url,location.href);assert.equal(opts.method,'HEAD');
+    return {ok:true,headers:new Headers({'Content-Location':'/assistant?item=doc%3Anew.md'})};
+  };
+  const input={addEventListener(){},focus(){}};
+  let requestedAskUsed=false;
+""" + request + startup + """
+  const load=()=>{
+    const id=requestedItem;
+""" + files + draft + """
+  };
+  await startAssistant();
+  return [requestedItem,input.value,contextFor(requestedItem)];
+}
 (async()=>{
   for(const [part,value] of [['draft','Unsent'],['context',['notes.md']],['uploads',[{id:'proof'}]],
-                             ['skill',{id:'research'}],[null,null]]){
-    requestedItem=alias;values.clear();
-    if(part)values.set('assistant-'+part+':'+alias,value);
-    await startAssistant();
-    assert.equal(loaded,part?alias:target);
-    if(part)assert.deepEqual(values.get('assistant-'+part+':'+loaded),value);
-    if(part==='draft')assert.equal(requestedAskUsed,true);
-    if(part==='context')assert.equal(requestedFilesUsed,true);
+                             ['skill',{id:'research'}]]){
+    values.clear();writeDraftPart(part,alias,value);
+    assert.deepEqual(await open(['linked.md']),[alias,part==='draft'?value:'Suggested question',
+                                                part==='context'?value:['linked.md']]);
+    assert.deepEqual(readPreference('assistant-'+part+':'+alias),value);
   }
+  values.clear();writeDraftPart('context',alias,[]);
+  writeDraftPart('draft',target,'Original text');writeDraftPart('context',target,['kept.md']);
+  assert.deepEqual(await open(['linked.md']),[target,'Original text',['kept.md']]);
+  assert.equal(readPreference('assistant-draft:'+target),'Original text');
+  writeDraftPart('draft',alias,'Alias draft');writeDraftPart('context',alias,['old.md']);
+  assert.deepEqual(await open(['new.md'],true),[alias,'Alias draft',['new.md']]);
+  assert.deepEqual(await open([],true),[alias,'Alias draft',[]]);
+  values.clear();
+  assert.deepEqual(await open(['linked.md']),[target,'Suggested question',['linked.md']]);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """], check=True)
 

@@ -2009,6 +2009,16 @@ def test_document_pane_stays_with_canonical_chat_after_alias_retargets(tmp_path,
             original = await client.get(link)
             assert original.status_code == 200 and "Content-Location" not in original.headers
             alias.unlink()
+            (tmp_path / "plain.txt").write_text("private contents")
+            alias.symlink_to("plain.txt")
+            recovery = await client.get(link)
+            assert recovery.status_code == 200 and recovery.url == original.url
+            assert "startAssistant()" in recovery.text and "Content-Location" not in recovery.headers
+            assert "Content-Location" not in (await client.head(link)).headers
+            refused = await client.post("/api/board/chat", json={
+                "item_id": "doc:current.md", "message": "Unsent draft", "canonical_document": True})
+            assert refused.status_code == 404
+            alias.unlink()
             alias.symlink_to("monday.md")
             pane = await client.get(link)
             assert pane.status_code == 200 and pane.url.params.get_list("file") == ["a.md", "b.md"]
@@ -2062,6 +2072,25 @@ def test_document_pane_stays_with_canonical_chat_after_alias_retargets(tmp_path,
             assert refused.status_code == 409
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stored", ["{", "[]", '{"doc:current.md":[{}]}', None])
+def test_document_alias_keeps_submitted_id_on_history_read_failure(tmp_path, monkeypatch, stored):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
+    history = tmp_path / "history.json"
+    monkeypatch.setattr(appmod, "CHAT_HISTORY_FILE", history)
+    if stored is None:
+        history.mkdir()  # A real read error, independent of file permissions.
+    else:
+        history.write_text(stored)
+    (tmp_path / "current.md").symlink_to("target.md")
+    (tmp_path / "target.md").write_text("target")
+    client = TestClient(appmod.app, base_url="http://localhost")
+    for method in (client.get, client.head):
+        response = method("/assistant?item=doc:current.md", follow_redirects=False)
+        assert response.status_code == 200 and "Content-Location" not in response.headers
 
 
 def test_chat_progress_js_rejects_stale_events_and_clears_on_terminal(monkeypatch, tmp_path):

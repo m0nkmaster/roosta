@@ -1628,19 +1628,14 @@ async def assistant_page(request: Request):
         path = item[len(DOCUMENT_CHAT_PREFIX):]
         if len(path) > MAX_DOCUMENT_PATH:
             raise HTTPException(404, "document not found")
-        if ConversationHistoryStore(CHAT_HISTORY_FILE).read(item):
-            return FileResponse(pages.page_file("assistant"))
         try:
             target = resolve_workspace_markdown(path)
-        except FileNotFoundError:
-            pass  # A removed document can still have a conversation to read.
-        except (ValueError, OSError, RuntimeError):
-            raise HTTPException(404, "document not found")
-        else:
             canonical = DOCUMENT_CHAT_PREFIX + target.relative_to(paths.WORKSPACE.resolve()).as_posix()
-            if canonical != item:
+            if canonical != item and not ConversationHistoryStore(CHAT_HISTORY_FILE).read(item, strict=True):
                 query = request.url.include_query_params(item=canonical).query
                 headers = {"Content-Location": f"/assistant?{query}", "Cache-Control": "no-store"}
+        except (ValueError, OSError, RuntimeError):
+            pass  # Keep the submitted ID available for draft recovery.
     return FileResponse(pages.page_file("assistant"), headers=headers)
 
 

@@ -140,8 +140,9 @@ async function previewFile(path){
     $('open-document').hidden=false;$('chat-document').hidden=false;$('copy-document').hidden=false;
   }catch(error){if(request===state.request) $('preview').textContent=error.message;}
 }
-function chatUrl(paths,question,item=params.get('item')||'new'){
-  const query=new URLSearchParams({item,from:'workspace'});
+function chatUrl(paths,question,documentItem){
+  const pickerItem=params.get('item');
+  const query=new URLSearchParams({item:documentItem||pickerItem||'new',from:pickerItem&&!documentItem?'workspace-picker':'workspace'});
   paths.forEach(path=>query.append('file',path));
   if(question.trim()) query.set('ask',question.trim());
   return '/assistant?'+query;

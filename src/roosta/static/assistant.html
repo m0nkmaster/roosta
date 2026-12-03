@@ -849,7 +849,7 @@ function syncItemUrl(id){
   // A prefilled question is consumed once; a reload must not re-seed it.
   url.searchParams.delete('ask');
   url.searchParams.delete('file');
-  if(url.searchParams.get('from')==='workspace') url.searchParams.delete('from');
+  if(['workspace','workspace-picker'].includes(url.searchParams.get('from'))) url.searchParams.delete('from');
   history.replaceState(null,'',url);
   const ret=new URLSearchParams();if(id) ret.set('item',id);
   window.setAssistantReturn?.(id?'?'+ret:'');
@@ -915,7 +915,7 @@ let requestedItem=new URLSearchParams(location.search).get('item');
 // composer, never auto-sent, so the user always sees the request before a turn runs.
 const requestedAsk=new URLSearchParams(location.search).get('ask');
 const requestedFiles=[...new Set(new URLSearchParams(location.search).getAll('file').map(workspaceMarkdownPath).filter(Boolean))].slice(0,8);
-const requestedContext=new URLSearchParams(location.search).get('from')==='workspace';
+const pickerReturn=new URLSearchParams(location.search).get('from')==='workspace-picker';
 let requestedFilesUsed=false;
 function contextFor(id,strict=false){
   const paths=readPreference('assistant-context:'+id,[],strict);
@@ -1608,7 +1608,10 @@ function openItem(id){
       </div></div>`;
   if(!requestedFilesUsed&&id===requestedItem){
     requestedFilesUsed=true;
-    if(requestedContext||requestedFiles.length) writeDraftPart('context',id,requestedFiles.length?requestedFiles:null);
+    try{
+      if(pickerReturn || (requestedFiles.length && !contextFor(id,true).length))
+        writeDraftPart('context',id,requestedFiles.length?requestedFiles:null);
+    }catch{ storageNotice(); }
   }
   const contextToggle=document.getElementById('context-toggle');
   if(contextToggle) contextToggle.onclick=()=>setContextMenu(contextToggle.getAttribute('aria-expanded')!=='true');
@@ -1715,10 +1718,14 @@ function openItem(id){
   });
   if(requestedAsk&&!requestedAskUsed&&id===requestedItem){
     requestedAskUsed=true;
-    input.value=requestedAsk;
-    writeDraftPart('draft',id,requestedAsk);
-    autosizeComposer(input);
-    input.focus();
+    try{
+      if(!readPreference(draftKey,'',true)){
+        input.value=requestedAsk;
+        writeDraftPart('draft',id,requestedAsk);
+        autosizeComposer(input);
+        input.focus();
+      }
+    }catch{ storageNotice(); }
   }
   window.roostaSkillComposers.attach(input,id);
   renderUploads(id);
@@ -2305,10 +2312,8 @@ async function startAssistant(){
       // Uploads and drafts belong to the submitted ID, even before its first server turn.
       if(canonical && !activeId){
         const saved=part=>readPreference('assistant-'+part+':'+requestedItem,null,true)!==null;
-        if(['draft','skill','context','uploads'].some(saved)){
-          requestedAskUsed=saved('draft');
-          requestedFilesUsed=saved('context');
-        }else requestedItem=new URL(canonical,location.href).searchParams.get('item');
+        if(!['draft','skill','uploads'].some(saved) && !contextFor(requestedItem,true).length)
+          requestedItem=new URL(canonical,location.href).searchParams.get('item');
       }
     }catch{} // Keep the submitted ID when the target or browser storage cannot be verified.
   }
