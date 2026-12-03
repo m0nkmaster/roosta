@@ -540,7 +540,10 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
             elif cancelled_during_setup:
                 submitting = asyncio.create_task(post())
                 await asyncio.wait_for(setting_up.wait(), 2)
-                run_id = appmod.chat_router.active_progress[item]['run_id']
+                board = (await client.get('/api/board')).json()
+                progress = board['chat_progress'][item]
+                assert progress['draft_token'] == body['draft_token'] and not submitting.done()
+                run_id = progress['run_id']
                 cancelled = await client.post(f'/api/board/chat/{run_id}/cancel', json={'item_id': item})
                 assert cancelled.json() == {'cancelled': True}
                 first = await submitting

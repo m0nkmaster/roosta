@@ -1030,9 +1030,11 @@ function refreshCancelTurn(){
   const cancel=document.getElementById('cancel-turn'), toggle=document.getElementById('context-toggle');
   if(!cancel||!toggle) return;
   const stream=convos[activeId]?.stream;
-  const run=stream ? (!stream._terminal && stream._run) : chatProgress[activeId]?.run_id;
+  const progress=chatProgress[activeId];
+  const ownProgress=stream?._draftToken && stream._draftToken===progress?.draft_token;
+  const run=stream ? !stream._terminal && (stream._run || (ownProgress && progress.run_id)) : progress?.run_id;
   // Keep an open menu tied to the reply the user saw when opening it.
-  if(toggle.getAttribute('aria-expanded')!=='true') cancel.dataset.run=run||'';
+  if(!cancel.dataset.run||toggle.getAttribute('aria-expanded')!=='true') cancel.dataset.run=run||'';
   cancel.classList.toggle('d-none',!run||cancel.dataset.run!==run);
   toggle.classList.toggle('d-none',isHireId(activeId)&&!run);
 }
@@ -1885,7 +1887,7 @@ function send(id,message,extra={}){
     c.log.querySelector('.server-progress')?.remove();
     ai=document.createElement('div'); ai.className='msg ai';
     ai.innerHTML='<div class="who">Assistant'+stamp(c.log,new Date())+'</div><div><div class="reply-progress" role="status">Sending…</div><div class="bubble"></div></div>';
-    ai._raw='';
+    ai._raw=''; ai._draftToken=extra.draft_token;
     c.stream=ai; c.sequence=sequence;
     c.log.appendChild(ai); scrollLog(c); c.busy=true; activeChats.add(id); renderRail();
   }

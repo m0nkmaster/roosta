@@ -879,7 +879,8 @@ def test_failed_replay_recovers_without_board_history():
     send = html[html.index('function send(id,message,extra='):html.index('function clearQueuedNotes(')]
     sync = re.search(r'function syncConversation\(.*?\n\}', html, re.S)[0]
     handle = re.search(r'function handle\(.*?\n\}', html, re.S)[0]
-    subprocess.run(['node', '-e', send + sync + handle + """
+    cancel_menu = re.search(r'function refreshCancelTurn\(.*?\n\}', html, re.S)[0]
+    subprocess.run(['node', '-e', send + sync + handle + cancel_menu + """
 const assert=require('node:assert/strict');
 let activeChats=new Set(); const activeId='chat', convo=()=>c;
 const uploads=[{id:'proof'}],context=['notes.md'];
@@ -895,7 +896,10 @@ const rows=[],createRow=()=>({
   bubble:{dataset:{},insertAdjacentHTML(){}},querySelector(sel){return sel==='.bubble'?this.bubble:null;},
   remove(){rows.splice(rows.indexOf(this),1);}
 });
-const document={createElement:createRow,getElementById:()=>null};
+const isHireId=()=>false, chatProgress={};
+const cancel={dataset:{},classList:{toggle(_,hidden){cancel.hidden=hidden;}}};
+const toggle={getAttribute:()=>'true',classList:{toggle(){}}};
+const document={createElement:createRow,getElementById:id=>({'cancel-turn':cancel,'context-toggle':toggle})[id]};
 const c={historyCount:0,seeded:true,log:{
   querySelectorAll:()=>[],querySelector(sel){
     if(sel==='.receipt-failure')return rows.find(r=>r.dataset);
@@ -919,6 +923,14 @@ const streamBody=(id,res,ai)=>handle(id,{kind:'error',item_id:id,run_id:'r',
   invocation_failure:{error:'Stream failed'},payload:{reason:'Stream failed'}},ai);
 const fetch=async(_,options)=>{
   calls++;
+  if(calls===1){
+    chatProgress.chat={run_id:'stale',draft_token:'older-draft'};
+    refreshCancelTurn();assert.ok(cancel.hidden);
+    chatProgress.chat={run_id:'current',draft_token:'draft'};
+    refreshCancelTurn();assert.equal(cancel.hidden,false);assert.equal(cancel.dataset.run,'current');
+    chatProgress.chat={run_id:'replacement',draft_token:'draft'};
+    refreshCancelTurn();assert.ok(cancel.hidden);assert.equal(cancel.dataset.run,'current');
+  }
   attempts.push(options.body);
   if(confirmed)activeChats=new Set(['chat']); // A newer board response identified another live turn.
   if(offline)throw Error('Network unavailable');

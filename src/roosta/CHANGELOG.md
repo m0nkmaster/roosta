@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.27.3 - 2026-12-03
+
+- Cancelling a worker records the interruption in Activity and keeps its next run on schedule, even if Roosta shuts down during cleanup.
+- The submitting Assistant tab can cancel a skill or project run while its AI session is starting.
+
 ## 0.27.2 - 2026-12-02
 
 - Sending a blank approval edit keeps the original draft available to correct and send.
