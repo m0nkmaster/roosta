@@ -1554,7 +1554,8 @@ def test_load_state_restores_run_fields_and_ends_a_running_run(tmp_path):
     assert (state.status, state.run_count, state.last_run, state.nickname) == ("idle", 4, "x", "Tess")
     assert state.days_of_week == ["monday"] and state.days_of_week is not task.days_of_week
     (tmp_path / "t.json").write_text("[1, 2")
-    assert scheduler.TaskRunner(cache_dir=tmp_path, watch_config=False)._load_state(task).run_count == 0
+    with pytest.raises(ValueError):
+        scheduler.TaskRunner(cache_dir=tmp_path, watch_config=False)._load_state(task)
 
 
 def test_cancel_active_writer_targets_one_run_and_preserves_schedule(tmp_path, monkeypatch):
@@ -3051,7 +3052,7 @@ def test_account_change_at_terminal_refuses_grant(tmp_path, monkeypatch, command
 
 
 @pytest.mark.parametrize("writer", [False, True])
-@pytest.mark.parametrize("change", ["definition", "signed out", "probe error", "removed during probe", "replaced during probe"])
+@pytest.mark.parametrize("change", ["definition", "signed out", "probe error", "removed during probe", "replaced during probe", "worker edited during probe"])
 def test_queued_login_retry_requires_current_connector(tmp_path, monkeypatch, command_account, change, writer):
     from dataclasses import replace
     from roosta import connectors
@@ -3061,6 +3062,9 @@ def test_queued_login_retry_requires_current_connector(tmp_path, monkeypatch, co
         connector = connectors.Connector("gh", ["probe"], login="gh auth login")
         async def checker(_connector):
             if status == "final probe":
+                if change == "worker edited during probe":
+                    worker.requires = []
+                    return "error", ""
                 if change == "removed during probe":
                     del registry.by_id["gh"]
                 else:
@@ -3108,6 +3112,12 @@ def test_queued_login_retry_requires_current_connector(tmp_path, monkeypatch, co
                 if writer:
                     await wait_until(lambda: runner.waiting_behind(worker.id) == "other")
                     change_connector()
+            if change == "worker edited during probe":
+                await wait_until(lambda: dispatched)
+                assert not runner._load_state(worker).command_needs_manual_run
+                assert not state.requires
+                assert [e["source"] for e in runner._activity().events if e["event"] == "start"] == ["scheduled"]
+                return
             await wait_until(lambda: dispatched or (state.status == "blocked" and not runner.is_queued(worker.id)))
             assert not dispatched
             assert "gh" in state.last_error and state.run_count == 0
@@ -3311,6 +3321,9 @@ def test_manual_run_during_grant_preserves_unknown_outcome(tmp_path, monkeypatch
 
     async def review(argv, purpose, cwd, grant):
         assert await grant()
+        worker.nickname = "Edited after approval"
+        with pytest.raises(ValueError):
+            await runner.review_command(worker.id, runner.get_state(worker.id)["unblock"]["id"])
         runner.trigger(worker.id)
         if poll_before_result:
             await wait_until(lambda: not runner.is_queued(worker.id))
@@ -3335,7 +3348,7 @@ def test_manual_run_during_grant_preserves_unknown_outcome(tmp_path, monkeypatch
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("initial", ["absent", "unreadable"])
+@pytest.mark.parametrize("initial", ["absent", "unreadable", "tasks: false", "tasks: null", "{}", "unreadable caches"])
 def test_absent_cached_workers_reconciled_only_after_schedule_read(tmp_path, monkeypatch, command_account, initial):
     tasks_file = tmp_path / "tasks.yaml"
     monkeypatch.setattr(scheduler.paths, "TASKS_FILE", tasks_file)
@@ -3356,21 +3369,75 @@ def test_absent_cached_workers_reconciled_only_after_schedule_read(tmp_path, mon
         runner._save_state(state)
 
     async def scenario():
-        if initial == "absent":
+        if initial == "unreadable caches":
             tasks_file.write_text("tasks: []")
-        runner.start()
+            with monkeypatch.context() as patch:
+                def fail_read(path):
+                    raise PermissionError("cache unavailable")
+                patch.setattr(runner, "_read_cache", fail_read)
+                runner.start()
+        else:
+            if initial != "unreadable":
+                tasks_file.write_text("tasks: []" if initial == "absent" else initial)
+            runner.start()
         try:
-            if initial == "unreadable":
+            if initial not in ("absent", "unreadable caches"):
                 assert runner._load_state(workers[0]).unblock
                 tasks_file.write_text("tasks: []")
                 runner._spawn_new_tasks()
-            assert not json.loads((runner._cache_dir / "pending.json").read_text())["unblock"]
+            if initial != "unreadable caches":
+                assert not json.loads((runner._cache_dir / "pending.json").read_text())["unblock"]
             tasks_file.write_text(schedule)
             runner._spawn_new_tasks()
             for worker in workers:
                 state = runner._states[worker.id]
                 assert not state.unblock and state.run_count == 3
                 assert state.command_needs_manual_run == (worker.id == "granted")
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fault", [
+    "permission", "truncated", "[]", '{"unblock":false}', '{"unblock":{"granted":null}}',
+    '{"command_needs_manual_run":0}',
+])
+def test_unreadable_cache_waits_for_reconciliation(tmp_path, monkeypatch, fault):
+    worker, peer = [task_config.TaskConfig(id=name, skill="read") for name in ("worker", "peer")]
+    ran = []
+
+    async def execute(task):
+        ran.append(task.id)
+        return "success", {}, "", ""
+
+    runner = make_runner(tmp_path, [worker, peer], execute)
+    cache = runner._cache_dir / "worker.json"
+    cache.parent.mkdir()
+    granted = '{"unblock":{"granted":true}}'
+    contents = granted if fault == "permission" else fault
+    cache.write_text(contents)
+    read = Path.read_text
+
+    def read_cache(path, *args, **kwargs):
+        if path == cache and fault == "permission":
+            raise PermissionError("temporarily unavailable")
+        return read(path, *args, **kwargs)
+
+    async def scenario():
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "read_text", read_cache)
+                runner.start()
+                runner._spawn_new_tasks()
+                await wait_until(lambda: "peer" in ran)
+                assert ran == ["peer"]
+                assert read(cache) == contents
+            cache.write_text(granted)
+            runner._spawn_new_tasks()
+            await asyncio.sleep(2 * runner._poll_interval)
+            assert runner.get_state(worker.id)["command_needs_manual_run"]
+            assert ran == ["peer"] and read(cache) == granted
         finally:
             await runner.stop()
 

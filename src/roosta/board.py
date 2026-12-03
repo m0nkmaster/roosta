@@ -705,7 +705,8 @@ def board_health(states: list[dict], now: datetime | None = None) -> dict:
         sid = s.get("id", "")
         sensor = sid in BOARD_SENSOR_IDS or s.get("sensor")
         reason = s.get("last_completed_error") if sensor else ""
-        if s.get("status") == "error" or pending_package(s) or s.get("package_directory_unavailable"):
+        if (s.get("status") == "error" or pending_package(s) or s.get("package_directory_unavailable")
+                or s.get("command_needs_manual_run")):
             reason = s.get("last_error") or reason or "last run failed"
         if reason:
             errors.append(str(reason))

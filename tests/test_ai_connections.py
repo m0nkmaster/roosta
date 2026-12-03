@@ -2280,7 +2280,8 @@ def test_pinned_worker_ignores_unrelated_malformed_account(accounts, tmp_path):
     assert accounts[1][account["credential_ref"]] == "first-test-key"
 
 
-def test_disconnect_persists_identity_before_retryable_key_cleanup(accounts, monkeypatch):
+@pytest.mark.parametrize("already_absent", [False, True])
+def test_disconnect_persists_identity_before_retryable_key_cleanup(accounts, monkeypatch, already_absent):
     create, secrets = accounts
     account = create()
     cid, ref = account["id"], account["credential_ref"]
@@ -2299,7 +2300,51 @@ def test_disconnect_persists_identity_before_retryable_key_cleanup(accounts, mon
         assert asyncio.run(app.api_ai_disconnect(cid)).status_code == 400
         saved = connections.get(cid, connected=False)
         assert not saved["connected"] and not saved["tested"] and ref in secrets
+        assert saved["credential_cleanup_pending"]
         revision = saved["identity_revision"]
         assert revision and revision != account.get("identity_revision")
+    if already_absent:
+        del secrets[ref]
+        store = connections._keyring()
+        monkeypatch.setattr(store, "delete_password", lambda *_: pytest.fail("key is already absent"))
+        monkeypatch.setattr(connections, "_keyring", lambda: store)
     assert asyncio.run(app.api_ai_disconnect(cid)).status_code == 200
+    assert not connections.get(cid, connected=False)["credential_cleanup_pending"]
     assert ref not in secrets and connections.get(cid, connected=False)["identity_revision"] == revision
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_account_edits_wait_for_cli_logout(accounts, monkeypatch, returncode):
+    cid = accounts[0](auth="cli")["id"]
+    monkeypatch.setattr(app, "connection_affected", lambda _: {"pending_approvals": []})
+    monkeypatch.setattr(ai_backend, "connection_env", lambda _: {"PI_CODING_AGENT_DIR": "/unused"})
+
+    async def scenario():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        class Logout:
+            async def wait(self):
+                started.set()
+                await release.wait()
+                self.returncode = returncode
+
+        async def spawn(*args, **kwargs):
+            return Logout()
+
+        async def terminate(proc):
+            pass
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+        monkeypatch.setattr(ai_backend, "terminate", terminate)
+        logout = asyncio.create_task(app.api_ai_disconnect(cid))
+        await asyncio.wait_for(started.wait(), 1)
+        try:
+            assert (await app.api_ai_change(cid, {})).status_code == 409
+            assert (await app.api_ai_disconnect(cid)).status_code == 409
+        finally:
+            release.set()
+        assert (await logout).status_code == (400 if returncode else 200)
+        assert not connections.get(cid, connected=False)["connected"]
+        assert (await app.api_ai_change(cid, {})).status_code == 200
+
+    asyncio.run(scenario())

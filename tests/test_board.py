@@ -4703,3 +4703,8 @@ def test_board_health_reports_package_waits_and_engineer_attention():
     attention = board.roosta_engineer_item([engineer])
     assert attention["situation"] == "Read YAML" and attention["action_label"] == "Review package"
     assert not board.roosta_engineer_item([{**login, "id": "roosta-engineer"}])
+
+    reason = "Check the gh connector and its sign-in before retrying."
+    held = {**login, "sensor": True, "command_needs_manual_run": True, "last_error": reason, "last_run": ""}
+    health = board.board_health([held], now=_NOW)
+    assert not health["ok"] and health["degraded"] == [{"id": "login", "nickname": "", "reason": reason}]

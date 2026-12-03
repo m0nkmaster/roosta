@@ -416,8 +416,10 @@ def load_tasks(*, missing_ok: bool = True) -> list[TaskConfig]:
         return []
     with open(paths.TASKS_FILE) as f:
         data = yaml.safe_load(f)
+    if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
+        raise ValueError("tasks.yaml must contain a list of tasks")
     tasks = []
-    for t in data.get("tasks") or []:
+    for t in data["tasks"]:
         if t.get("script"):
             log.warning("Task %s has a 'script:' key; script tasks are no longer supported", t.get("id"))
             continue

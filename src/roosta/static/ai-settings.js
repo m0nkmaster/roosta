@@ -146,7 +146,8 @@
       </div>
       ${job?.error || state.jobs[engine]?.error ? `<p class="text-danger mt-2 mb-0">${esc(job?.error || state.jobs[engine].error)}</p>` : ''}
       <div class="ai-account-actions">
-        ${!c.connected ? action('Reconnect', `data-change="${esc(c.id)}"`, true) :
+        ${c.credential_cleanup_pending ? action('Retry disconnect', `data-disconnect="${esc(c.id)}"`, true) :
+          !c.connected ? action('Reconnect', `data-change="${esc(c.id)}"`, true) :
           !installed && engine === 'cursor' ? '<a class="btn btn-sm btn-primary" href="https://cursor.com/cli" target="_blank" rel="noopener">Install Cursor Agent</a>' :
           !installed ? action(`Install ${software(c)}`, `data-op="install" data-id="${engine}"`, true) :
           c.auth === 'cli' && c.signed_in === false ? op('login', 'Sign in', true) :
@@ -333,7 +334,11 @@
         message('Disconnected. Choose a replacement explicitly for affected chats and workers.');
       }
       await pollStatus();
-    } catch (e) { message(e.message, true); button.disabled = false; }
+    } catch (e) {
+      message(e.message, true);
+      button.disabled = false;
+      if (button.dataset.disconnect) await pollStatus();
+    }
   });
   window.addEventListener('focus', pollStatus);
   load().catch(e => message(e.message, true));

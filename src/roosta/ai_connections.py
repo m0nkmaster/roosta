@@ -165,7 +165,9 @@ def credential(connection: dict) -> str:
 def forget_credential(connection: dict) -> None:
     """Remove an API-key account's secret from the OS credential store."""
     if connection["auth"] == "api_key":
-        _keyring().delete_password("Roosta AI", connection["credential_ref"])
+        store = _keyring()
+        if store.get_password("Roosta AI", connection["credential_ref"]) is not None:
+            store.delete_password("Roosta AI", connection["credential_ref"])
 
 
 def create(body: dict) -> dict:
@@ -237,6 +239,8 @@ def update(connection_id: str, **changes) -> dict:
         raise ValueError("Unknown connection")
     if changes.get("connected") is False and connection.get("connected"):
         connection["identity_revision"] = uuid.uuid4().hex
+    if changes.get("connected") is True:
+        connection.pop("credential_cleanup_pending", None)
     connection.update(changes)
     connection.pop("model", None)
     save(data)

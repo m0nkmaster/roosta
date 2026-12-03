@@ -2,6 +2,12 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.29.5 - 2026-12-03
+
+- Workers preserve Terminal grants across duplicate reviews and cache read failures. Removing a worker revokes pending proposals once its cache is readable and the schedule contains a valid task list.
+- Login retries discard probe results when the worker changes. The Assistant board shows the saved reason when a worker needs a manual run.
+- Settings holds account edits until CLI logout finishes and shows **Retry disconnect** when API-key removal needs another attempt.
+
 ## 0.29.4 - 2026-12-03
 
 - Run now preserves granted Terminal commands and their outcomes. Workers wait for manual recovery if a connector changes during the final sign-in check.

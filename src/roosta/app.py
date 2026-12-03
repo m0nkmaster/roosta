@@ -650,20 +650,27 @@ async def api_ai_disconnect(connection_id: str):
             binary = ai_runtime.find(ai_connections.engine(connection["provider"]))
             if not binary:
                 raise ValueError("Repair the runtime before signing this account out")
-        ai_connections.update(connection_id, connected=False, tested=False)
-        ai_connections.forget_credential(connection)
+        key_cleanup = connection["auth"] == "api_key"
+        ai_connections.update(connection_id, connected=False, tested=False, credential_cleanup_pending=key_cleanup)
+        if key_cleanup:
+            ai_connections.forget_credential(connection)
+            ai_connections.update(connection_id, credential_cleanup_pending=False)
+        ai_settings.jobs.pop(connection_id, None)
         if connection["auth"] == "cli":
             env = ai_backend.connection_env(connection)
             args = [binary, "auth", "logout"] + (["openai"] if connection["provider"] == "openai" else [])
-            proc = await asyncio.create_subprocess_exec(*args, env=env, cwd=env["PI_CODING_AGENT_DIR"],
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
+            ai_settings.jobs[connection_id] = {"operation": "disconnect", "status": "running"}
             try:
-                await asyncio.wait_for(proc.wait(), 20)
-                if proc.returncode:
-                    raise ValueError("The account could not sign out; retry")
+                proc = await asyncio.create_subprocess_exec(*args, env=env, cwd=env["PI_CODING_AGENT_DIR"],
+                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
+                try:
+                    await asyncio.wait_for(proc.wait(), 20)
+                    if proc.returncode:
+                        raise ValueError("The account could not sign out; retry")
+                finally:
+                    await ai_backend.terminate(proc)
             finally:
-                await ai_backend.terminate(proc)
-        ai_settings.jobs.pop(connection_id, None)
+                ai_settings.jobs.pop(connection_id, None)
         return ai_settings_result({"ok": True, "affected": affected})
     except ValueError as exc:
         return ai_settings_result({"error": str(exc)}, 400)
