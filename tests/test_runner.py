@@ -1680,7 +1680,20 @@ if not leader_exits:
     asyncio.run(scenario())
 
 
-def test_interrupted_output_keeps_board_precedence(tmp_path):
+def fail_next_interrupted_save(runner, monkeypatch):
+    save = runner._save_state
+
+    def fail_once(state):
+        if state.status == "interrupted":
+            monkeypatch.setattr(runner, "_save_state", save)
+            raise OSError("disk full")
+        save(state)
+
+    monkeypatch.setattr(runner, "_save_state", fail_once)
+
+
+@pytest.mark.parametrize("fail_first_save", [False, True])
+def test_interrupted_output_keeps_board_precedence(tmp_path, monkeypatch, fail_first_save):
     from roosta.board import board_health, merge_board_feed_items
 
     complete = asyncio.Event()
@@ -1698,17 +1711,28 @@ def test_interrupted_output_keeps_board_precedence(tmp_path):
     newer = {"id": "newer", "last_run": "2024-01-02T00:00:00+00:00",
              "last_output": {"details": {"items": [{"id": "card", "title": "Corrected"}]}}}
 
-    async def scenario():
+    async def scenario(runner):
         runner.start()
         try:
-            for _ in range(2):
+            if fail_first_save:
+                fail_next_interrupted_save(runner, monkeypatch)
+            for attempt in range(2):
                 runner.trigger("feed")
                 await wait_until(lambda: runner.get_state("feed")["run_id"])
-                assert await runner.cancel_run("feed", runner.get_state("feed")["run_id"]) is None
-                saved = json.loads((runner._cache_dir / "feed.json").read_text())
-                assert board_health([saved])["degraded"][0]["reason"] == "stale"
+                cancel = runner.cancel_run("feed", runner.get_state("feed")["run_id"])
+                if fail_first_save and attempt == 0:
+                    with pytest.raises(OSError, match="could not be saved"):
+                        await cancel
+                else:
+                    assert await cancel is None
+                await runner.stop()
+                runner = make_runner(tmp_path, [task], execute)
+                runner.start()
+                saved = runner.get_state("feed")
                 assert saved["last_run"] > newer["last_run"]
                 assert merge_board_feed_items([], [saved, newer])[0]["title"] == "Corrected"
+                reason = "Could not save interrupted worker state: disk full" if fail_first_save else "stale"
+                assert board_health([saved])["degraded"][0]["reason"] == reason
             complete.set()
             runner.trigger("feed")
             await wait_until(lambda: runner.get_state("feed")["status"] == "success")
@@ -1716,7 +1740,7 @@ def test_interrupted_output_keeps_board_precedence(tmp_path):
         finally:
             await runner.stop()
 
-    asyncio.run(scenario())
+    asyncio.run(scenario(runner))
 
 
 @pytest.mark.parametrize("commit,identity", [("abc1234", "abc1234"), ("", "202401010000")])
@@ -1745,17 +1769,8 @@ def test_engineer_delivery_survives_cancel_and_reload(tmp_path, monkeypatch, com
             card = roosta_engineer_item(runner.get_states())
             assert card["id"] == f"dashboard-improvement-{identity}"
             assert card["situation"] == summary
-            save = runner._save_state
-
-            def fail_once(state):
-                if state.status == "interrupted":
-                    monkeypatch.setattr(runner, "_save_state", save)
-                    raise OSError("disk full")
-                save(state)
-
             if fail_first_save:
-                monkeypatch.setattr(runner, "_save_state", fail_once)
-            expected_output_at = delivered
+                fail_next_interrupted_save(runner, monkeypatch)
             for attempt in range(2):
                 runner.trigger(task.id)
                 await wait_until(lambda: runner.get_state(task.id)["run_id"])
@@ -1766,19 +1781,18 @@ def test_engineer_delivery_survives_cancel_and_reload(tmp_path, monkeypatch, com
                     failure = roosta_engineer_item(runner.get_states())
                     assert failure["title"] == "Dashboard engineer needs attention"
                     state = runner.get_state(task.id)
-                    expected_output_at = state["last_run"]
-                    stamp = datetime.fromisoformat(expected_output_at).strftime("%Y%m%d%H%M")
+                    stamp = datetime.fromisoformat(state["last_run"]).strftime("%Y%m%d%H%M")
                     assert failure["id"] == f"roosta-engineer-failed-{stamp}"
                     assert failure["situation"] == "Could not save interrupted worker state: disk full"
                     assert state["last_completed_error"] == failure["situation"]
-                    assert state["output_at"] == expected_output_at
+                    assert state["output_at"] == delivered
                     card = failure
                     continue
                 assert await cancel is None
                 state = runner.get_state(task.id)
                 assert state["status"] == "interrupted"
                 assert state["last_output"]["summary"] == "Run interrupted. Completed actions still apply."
-                assert state["output_at"] == expected_output_at < state["last_run"]
+                assert state["output_at"] == delivered < state["last_run"]
                 assert roosta_engineer_item([state]) == card
         finally:
             await runner.stop()

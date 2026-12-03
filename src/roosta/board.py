@@ -344,9 +344,11 @@ def roosta_engineer_item(states: list[dict]) -> dict | None:
     timestamp = state["last_run"]
     if state.get("status") in {"success", "interrupted"}:
         timestamp = state.get("output_at") or timestamp
+    carried_error = state.get("status") == "interrupted" and state.get("last_completed_error")
+    if carried_error:
+        timestamp = state.get("last_failure_at") or timestamp
     stamp = re.sub(r"[^0-9]", "", str(timestamp))[:12] or "latest"
 
-    carried_error = state.get("status") == "interrupted" and state.get("last_completed_error")
     if state.get("status") == "error" or carried_error:
         summary = str(output.get("summary", "") if isinstance(output, dict) else "").strip()
         reason = str(carried_error or state.get("last_error", "")).strip() or summary or "The pass did not finish."

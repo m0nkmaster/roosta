@@ -214,7 +214,7 @@ TASK_STATUS_ALIASES = {
 
 # Settings a task's state mirrors from tasks.yaml, and what a run records in its cache file.
 CONFIG_FIELDS = tuple(f.name for f in fields(TaskState) if f.name in {c.name for c in fields(TaskConfig)})
-RUN_FIELDS = ("status", "last_run", "last_duration", "verified_at", "last_completed_error", "output_at", "last_output", "run_count", "last_error", "retry_at")
+RUN_FIELDS = ("status", "last_run", "last_duration", "verified_at", "last_completed_error", "last_failure_at", "output_at", "last_output", "run_count", "last_error", "retry_at")
 
 
 def apply_config(state: TaskState, task: TaskConfig) -> None:
@@ -793,6 +793,7 @@ class TaskRunner:
             state.verified_at = state.last_run
             state.last_completed_error = ""
         elif status == "error":
+            state.last_failure_at = state.last_run
             state.last_completed_error = error or "last run failed"
         state.output_at = previous_stamp if status == "interrupted" else state.last_run
         state.last_duration = round(duration, 1)
@@ -813,7 +814,7 @@ class TaskRunner:
             state.status = status = "error"
             state.last_error = error = f"Could not save interrupted worker state: {exc}"
             state.last_completed_error = error
-            state.output_at = state.last_run
+            state.last_failure_at = state.last_run
             state.last_output.update(status=status, summary=error)
             try:
                 self._save_state(state)
