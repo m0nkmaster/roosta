@@ -6,7 +6,7 @@ Record each release newest first. Bump minor for features and visible behaviour,
 
 - Quitting while a cancelled worker finishes cleanup saves its interruption in Activity and keeps its next run on schedule.
 - Cancel reply is available in the submitting tab while a skill or project refresh is still connecting.
-- Cancelling a retry keeps the previous maintenance failure visible on the board, including the original dashboard engineer card.
+- Cancelling a retry keeps the previous maintenance failure visible on the board, including the original dashboard engineer card. Closing or snoozing a scheduler error keeps repeated reports dismissed while a later engineer failure appears separately.
 
 ## 0.27.2 - 2026-12-02
 

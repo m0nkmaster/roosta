@@ -355,7 +355,7 @@ class TaskRunner:
                 state = self._states.get(task_id)
                 if state is not None:
                     state.status = "error"
-                    state.last_error = f"Scheduler loop crashed and restarted: {exc!r}"
+                    state.last_error = f"Scheduler loop crashed and restarted: {type(exc).__name__}: {exc}"
                     if state.last_completed_error != state.last_error or not state.last_failure_at:
                         state.last_failure_at = datetime.now(timezone.utc).isoformat()
                     state.last_completed_error = state.last_error

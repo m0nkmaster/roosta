@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -345,13 +346,20 @@ def roosta_engineer_item(states: list[dict]) -> dict | None:
     if state.get("status") in {"success", "interrupted"}:
         timestamp = state.get("output_at") or timestamp
     carried_error = state.get("status") == "interrupted" and state.get("last_completed_error")
-    if state.get("status") == "error" or carried_error:
-        timestamp = state.get("last_failure_at") or timestamp
+    failed = state.get("status") == "error" or carried_error
+    failure_at = state.get("last_failure_at") if failed else None
+    timestamp = failure_at or timestamp
     if not timestamp:
         return None
-    stamp = re.sub(r"[^0-9]", "", str(timestamp))[:12] or "latest"
+    stamp = re.sub(r"[^0-9]", "", str(timestamp)) or "latest"
+    if failure_at:
+        diagnostic = str(state.get("last_completed_error") or state.get("last_error") or "")
+        fingerprint = hashlib.sha256(diagnostic.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+        stamp = f"{stamp}-{fingerprint}"
+    else:
+        stamp = stamp[:12]
 
-    if state.get("status") == "error" or carried_error:
+    if failed:
         summary = str(output.get("summary", "") if isinstance(output, dict) else "").strip()
         reason = str(carried_error or state.get("last_error", "")).strip() or summary or "The pass did not finish."
         return {
