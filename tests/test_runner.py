@@ -2411,7 +2411,8 @@ def test_changed_connector_or_escaped_directory_revokes_review(tmp_path, monkeyp
     assert not state.unblock
 
 
-def test_approved_connector_login_rechecks_signin_for_one_worker(tmp_path, monkeypatch):
+@pytest.mark.parametrize("change_connection", [False, True])
+def test_approved_connector_login_rechecks_signin_for_one_worker(tmp_path, monkeypatch, change_connection):
     from roosta import connectors
 
     async def scenario():
@@ -2435,6 +2436,9 @@ def test_approved_connector_login_rechecks_signin_for_one_worker(tmp_path, monke
 
         async def review(argv, purpose, cwd, current):
             assert await current() and argv == ["msteams", "login"] and "reader" in purpose
+            if change_connection:
+                tasks[1].connection = "replacement"
+                return 0
             registry.forget_verdict("teams")
             assert await registry.signed_out(["teams"]) == []
             return 0
@@ -2444,9 +2448,15 @@ def test_approved_connector_login_rechecks_signin_for_one_worker(tmp_path, monke
         try:
             await wait_until(lambda: all(s["status"] == "blocked" for s in runner.get_states()))
             proposal = runner.get_state("second")["unblock"]["id"]
-            await runner.review_command("second", proposal)
-            await wait_until(lambda: runner.get_state("second")["status"] == "success")
-            assert ran == ["second"] and checked == ["teams"] * 3
+            result = await runner.review_command("second", proposal)
+            if change_connection:
+                assert "not queued" in result and not runner.is_queued("second")
+                assert not runner._command_retries and not ran
+                assert await registry.signed_out(["teams"]) == []
+                assert checked == ["teams"] * 2
+            else:
+                await wait_until(lambda: runner.get_state("second")["status"] == "success")
+                assert ran == ["second"] and checked == ["teams"] * 3
             assert runner.get_state("first")["status"] == "blocked"
         finally:
             await runner.stop()
@@ -2543,6 +2553,36 @@ def test_worker_command_cache_validates_before_reoffer(tmp_path, monkeypatch):
     assert not runner._load_state(worker).unblock
 
 
+@pytest.mark.parametrize("change_connection", [False, True])
+def test_cached_offer_binding_checked_with_unavailable_directory(tmp_path, monkeypatch, change_connection):
+    root = tmp_path / "workspace"
+    root.mkdir()
+    alias = root / "project"
+    alias.symlink_to(root)
+    worker = task_config.TaskConfig(id="reader", skill="read", dir=str(alias), connection="original")
+    runner = make_runner(tmp_path, [worker], None)
+    monkeypatch.setattr(scheduler.paths, "WORKSPACE", root)
+    state = runner._load_state(worker)
+    state.status = "blocked"
+    runner._offer_command(state, worker, ["npm", "install", "yaml"], "Read YAML")
+    runner._save_state(state)
+
+    alias.unlink()
+    alias.symlink_to(tmp_path)
+    if change_connection:
+        worker.connection = "replacement"
+    assert not runner._load_state(worker).unblock
+    alias.unlink()
+    alias.symlink_to(root)
+    worker.connection = "original"
+    restored = runner._load_state(worker)
+    if change_connection:
+        assert not restored.unblock
+    else:
+        assert restored.unblock["binding"] == state.unblock["binding"]
+        assert restored.unblock["id"] != state.unblock["id"]
+
+
 @pytest.mark.parametrize("change", ["skill", "default connection", "unrestricted"])
 def test_command_retry_rechecks_worker_after_writer_queue(tmp_path, monkeypatch, change):
     async def scenario():
@@ -2621,7 +2661,8 @@ def test_config_edit_before_review_revokes_live_and_saved_offer(tmp_path, monkey
     assert not state.unblock and not runner._command_retries
 
 
-def test_successful_command_consumed_if_default_unreadable_after_approval(tmp_path, monkeypatch):
+@pytest.mark.parametrize("change", ["unreadable", "other account", "yaml date"])
+def test_successful_command_consumed_if_final_match_unavailable(tmp_path, monkeypatch, change):
     worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path))
     settings = tmp_path / "connections.json"
     account = {"id": "a" * 32, "provider": "anthropic"}
@@ -2638,7 +2679,13 @@ def test_successful_command_consumed_if_default_unreadable_after_approval(tmp_pa
 
     async def approve(argv, purpose, cwd, current):
         assert await current()
-        settings.write_text("{")
+        if change == "unreadable":
+            settings.write_text("{")
+        elif change == "other account":
+            replacement = {**account, "id": "b" * 32}
+            settings.write_text(json.dumps({"default": replacement["id"], "connections": [account, replacement]}))
+        else:
+            worker.run_at = scheduler.yaml.safe_load("2026-12-03")
         return 0
 
     monkeypatch.setattr(scheduler.worker_terminal, "review", approve)
@@ -2650,7 +2697,13 @@ def test_successful_command_consumed_if_default_unreadable_after_approval(tmp_pa
     assert "Command succeeded" in result and "not queued" in result and "manually" in result
 
 
-def test_default_connection_read_error_preserves_command_review(tmp_path, monkeypatch):
+@pytest.mark.parametrize("malformed", [
+    None,
+    {"default": []},
+    {"connections": [None]},
+    {"connections": [{"id": "a" * 32}]},
+], ids=["invalid-json", "default-list", "null-account", "missing-provider"])
+def test_default_connection_read_error_preserves_command_review(tmp_path, monkeypatch, malformed):
     worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path))
     settings = tmp_path / "connections.json"
     account = {"id": "a" * 32, "provider": "anthropic"}
@@ -2671,7 +2724,10 @@ def test_default_connection_read_error_preserves_command_review(tmp_path, monkey
         return None
 
     monkeypatch.setattr(scheduler.worker_terminal, "review", cancel)
-    settings.write_text("{")
+    settings.write_text("{" if malformed is None else json.dumps(json.loads(original) | malformed))
+    with pytest.raises(ValueError, match="AI connection settings") as exc:
+        scheduler.ai_connections.get(connected=False)
+    assert not isinstance(exc.value, scheduler.ai_connections.MissingConnection)
     with pytest.raises(ValueError, match="no longer available"):
         asyncio.run(runner.review_command(worker.id, proposal))
     assert state.unblock.get("id") == proposal
@@ -2694,9 +2750,13 @@ def test_default_connection_read_error_preserves_command_review(tmp_path, monkey
     assert runner._load_state(worker).unblock["purpose"] == "Read YAML"
     assert "cancelled" in asyncio.run(runner.review_command(worker.id, proposal))
 
-    settings.write_text(json.dumps({"default": "", "connections": [account]}))
+    settings.write_text(json.dumps({"default": "b" * 32, "connections": [account]}))
+    with pytest.raises(scheduler.ai_connections.MissingConnection):
+        scheduler.ai_connections.get(connected=False)
+    assert not runner._load_state(worker).unblock
     with pytest.raises(ValueError, match="no longer available"):
         asyncio.run(runner.review_command(worker.id, state.unblock["id"]))
+    settings.write_text(original)
     assert not state.unblock and not runner._load_state(worker).unblock
 
 

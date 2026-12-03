@@ -148,10 +148,11 @@ the same proposal, worker configuration, connection and directory are still curr
 revokes the open review’s retry even if the run is cancelled. Only one terminal review per worker
 can be open at a time. If the default AI connection settings cannot be read, the review is refused.
 A pending offer can be reviewed once the settings are readable and the worker still matches.
-A confirmed configuration mismatch revokes the offer across restarts.
+A confirmed configuration mismatch revokes the offer across restarts, even when the worker directory is unavailable.
+If final verification fails after exit zero, the saved result confirms success and offers a manual run.
 A failed, cancelled or interrupted review queues nothing.
 
-Connector blocks can offer the configured `msteams login` or `gh auth login` while the connector is signed out. An expired verdict is rechecked before execution. After a successful login the queued worker checks sign-in again. Other login hints remain manual. For a missing
+Connector blocks can offer the configured `msteams login` or `gh auth login` while the connector is signed out. An expired verdict is rechecked before execution. A successful login clears the cached verdict so the next sign-in check probes again, including on a manual run. Other login hints remain manual. For a missing
 registry package the worker can return `status: "blocked"`, a short single-line purpose in
 `summary`, and `details.command` as an argv array such as `["npm", "install", "yaml"]` or
 `["python3", "-I", "-m", "pip", "install", "requests"]`. Only one named package is accepted.

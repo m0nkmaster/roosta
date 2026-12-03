@@ -11,6 +11,7 @@ from roosta import ai_runtime, paths
 
 CONNECTIONS_FILE = paths.STATE_DIR / "ai-connections.json"
 CONNECTIONS_DIR = paths.STATE_DIR / "ai-connections"
+CONNECTION_ID = re.compile(r"[0-9a-f]{32}")
 PROVIDERS = {
     "openai": {"label": "OpenAI", "billing": "OpenAI API (separate from ChatGPT subscriptions)",
                "key_url": "https://platform.openai.com/api-keys"},
@@ -61,9 +62,15 @@ def load() -> dict:
         raise ValueError("AI connection settings cannot be read; restore the file before changing accounts") from exc
     if not isinstance(data, dict) or not isinstance(data.get("connections"), list):
         raise ValueError("Invalid AI connection settings")
+    default = data.get("default", "")
+    if not isinstance(default, str) or (default and not CONNECTION_ID.fullmatch(default)):
+        raise ValueError("Invalid AI connection settings")
     for connection in data["connections"]:
-        if isinstance(connection, dict):
-            connection.pop("model", None)
+        if (not isinstance(connection, dict) or not isinstance(connection.get("id"), str)
+                or not CONNECTION_ID.fullmatch(connection["id"])
+                or not isinstance(connection.get("provider"), str) or connection["provider"] not in PROVIDERS):
+            raise ValueError("Invalid AI connection settings")
+        connection.pop("model", None)
     return data
 
 
@@ -73,7 +80,7 @@ def save(data: dict) -> None:
 
 
 def directory(connection_id: str) -> Path:
-    if not re.fullmatch(r"[0-9a-f]{32}", connection_id):
+    if not CONNECTION_ID.fullmatch(connection_id):
         raise ValueError("Invalid connection id")
     root = CONNECTIONS_DIR.resolve()
     destination = root / connection_id
@@ -94,6 +101,8 @@ def get(connection_id: str = "", *, connected: bool = True) -> dict:
         raise MissingConnection("Choose an AI connection in Settings")
     directory(connection["id"])
     if connected and not connection.get("connected"):
+        if not isinstance(connection.get("label"), str):
+            raise ValueError("Invalid AI connection settings")
         raise ValueError(f"{connection['label']} is disconnected; reconnect it or choose a replacement in Settings")
     engine(connection["provider"])
     return dict(connection)

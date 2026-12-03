@@ -420,7 +420,7 @@ class TaskRunner:
         state = self._states.get(task_id)
         offer = state.unblock if state else {}
 
-        def available_task():
+        def available_task(*, revoke_mismatch=True):
             if (not self._running or not admitted() or not offer or self._states.get(task_id) is not state
                     or state.unblock is not offer or offer["id"] != proposal_id
                     or state.status != "blocked" or self.is_queued(task_id)):
@@ -430,12 +430,14 @@ class TaskRunner:
                 if not task:
                     return None
                 task = execution_task(task)
+                matches = command_matches(offer, task)
             except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError, yaml.YAMLError):
                 return None
-            if not command_matches(offer, task):
-                state.unblock = {}
-                state.command_result = ""
-                self._save_state(state)
+            if not matches:
+                if revoke_mismatch:
+                    state.unblock = {}
+                    state.command_result = ""
+                    self._save_state(state)
                 return None
             cid = offer["connector"]
             if cid:
@@ -479,11 +481,16 @@ class TaskRunner:
                 result = "Command cancelled or proposal expired."
             elif code:
                 result = f"Command failed (exit {code})."
-            elif available_task() == original:
-                retry = True
-                result = "Command succeeded. Worker retry queued."
             else:
                 result = "Command succeeded. Automatic retry was not queued. You can run the worker manually."
+                if offer["connector"]:
+                    self._connectors.forget_verdict(offer["connector"])
+                try:
+                    retry = available_task(revoke_mismatch=False) == original
+                except Exception:
+                    log.exception("Task %s: could not verify automatic retry after command success", task_id)
+                if retry:
+                    result = "Command succeeded. Worker retry queued."
         finally:
             self._terminal_reviews.discard(task_id)
             if self._states.get(task_id) is state and state.unblock is offer:
@@ -498,8 +505,6 @@ class TaskRunner:
                     state.command_result = "Could not save the command review. Check Terminal."
                     raise
         if retry:
-            if offer["connector"]:
-                self._connectors.forget_verdict(offer["connector"])
             self.trigger(task_id)
             self._command_retries[task_id] = offer
         return result
@@ -752,17 +757,15 @@ class TaskRunner:
                 and worker_terminal.package_command(saved.get("argv")) and valid_purpose(saved.get("purpose"))
                 and saved.get("binding")):
             cwd = command_directory(task.dir)
-            if saved.get("skill") == task.skill:
-                if cwd is None:
-                    return state
-                if saved.get("cwd") == cwd:
-                    try:
-                        bound = execution_task(task)
-                    except ValueError:
-                        bound = None  # Review and polling will recheck the saved binding.
-                    if bound is None or saved["binding"] == command_binding(bound):
+            if saved.get("skill") == task.skill and (cwd is None or saved.get("cwd") == cwd):
+                try:
+                    binding = command_binding(execution_task(task))
+                except (ValueError, TypeError):
+                    binding = None  # Review and polling will recheck the saved binding.
+                if binding is None or saved["binding"] == binding:
+                    if cwd is not None:
                         self._offer_command(state, task, saved["argv"], saved["purpose"], binding=saved["binding"])
-                        return state
+                    return state
             state.command_result = ""
             self._save_state(state)
         return state
