@@ -356,8 +356,9 @@ class TaskRunner:
                 if state is not None:
                     state.status = "error"
                     state.last_error = f"Scheduler loop crashed and restarted: {exc!r}"
+                    if state.last_completed_error != state.last_error or not state.last_failure_at:
+                        state.last_failure_at = datetime.now(timezone.utc).isoformat()
                     state.last_completed_error = state.last_error
-                    state.last_failure_at = datetime.now(timezone.utc).isoformat()
                     self._save_state(state)
                 await asyncio.sleep(self._poll_interval)
 

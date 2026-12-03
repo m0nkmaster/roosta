@@ -2145,6 +2145,45 @@ def test_failed_card_survives_cancelled_retry(tmp_path, task_id):
     asyncio.run(scenario())
 
 
+def test_repeated_supervisor_error_keeps_closed_engineer_card_hidden(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from roosta import board
+
+    task = task_config.TaskConfig(id="roosta-engineer", skill="roosta-engineer", run_at="25:00")
+    cached_state(tmp_path / "cache", task.id)
+    closed = board.BoardState(tmp_path / "board")
+    monkeypatch.setattr(board, "setup_item", lambda _: None)
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = datetime(2026, 12, 2, 12, 0, 59, tzinfo=timezone.utc)
+    monkeypatch.setattr(scheduler, "datetime", clock)
+    execute = AsyncMock()
+    load = Mock(return_value=[task])
+    runner = make_runner(tmp_path, [task], execute, task_loader=load)
+
+    async def scenario():
+        runner.start()
+        try:
+            await wait_until(lambda: runner.get_state(task.id)["status"] == "error")
+            active, _ = board.board_lanes([], runner.get_states(), closed)
+            card, = active
+            assert card["id"] == "roosta-engineer-failed-202612021200"
+            closed.mark_handled(card["id"], "Closed", card)
+            polls = load.call_count
+            clock.now.return_value += timedelta(seconds=1)
+            await wait_until(lambda: load.call_count > polls)
+
+            execute.assert_not_awaited()
+            state = vars(runner._load_state(task))
+            assert state["run_count"] == 1
+            assert board.board_lanes([], [state], closed) == ([], [])
+            assert board.roosta_engineer_item([state]) == card
+            assert state["last_failure_at"] == "2026-12-02T12:00:59+00:00"
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
 def test_engineer_start_cache_failure_survives_cancelled_retry_and_reload(tmp_path, monkeypatch):
     from roosta.board import roosta_engineer_item
 
