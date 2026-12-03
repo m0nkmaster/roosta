@@ -2074,19 +2074,25 @@ def test_document_pane_stays_with_canonical_chat_after_alias_retargets(tmp_path,
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("stored", ["{", "[]", '{"doc:current.md":[{}]}', None])
+@pytest.mark.parametrize("stored", ["{", "[]", '{"doc:current.md":[{}]}', None, "external-link"])
 def test_document_alias_keeps_submitted_id_on_history_read_failure(tmp_path, monkeypatch, stored):
     from fastapi.testclient import TestClient
 
-    monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
-    history = tmp_path / "history.json"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", workspace)
+    history = workspace / "history.json"
     monkeypatch.setattr(appmod, "CHAT_HISTORY_FILE", history)
     if stored is None:
         history.mkdir()  # A real read error, independent of file permissions.
+    elif stored == "external-link":
+        outside = tmp_path / "external.json"
+        outside.write_text("{}")
+        history.symlink_to(outside)
     else:
         history.write_text(stored)
-    (tmp_path / "current.md").symlink_to("target.md")
-    (tmp_path / "target.md").write_text("target")
+    (workspace / "current.md").symlink_to("target.md")
+    (workspace / "target.md").write_text("target")
     client = TestClient(appmod.app, base_url="http://localhost")
     for method in (client.get, client.head):
         response = method("/assistant?item=doc:current.md", follow_redirects=False)

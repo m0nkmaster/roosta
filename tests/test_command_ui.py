@@ -1288,6 +1288,11 @@ async function open(files, picker=false){
   writeDraftPart('draft',alias,'Alias draft');writeDraftPart('context',alias,['old.md']);
   assert.deepEqual(await open(['new.md'],true),[alias,'Alias draft',['new.md']]);
   assert.deepEqual(await open([],true),[alias,'Alias draft',[]]);
+  for(const selection of [[],['new.md']]){
+    values.clear();writeDraftPart('context',target,['kept.md']);
+    assert.deepEqual(await open(selection,true),[alias,'Suggested question',selection]);
+    assert.deepEqual(readPreference('assistant-context:'+target),['kept.md']);
+  }
   values.clear();
   assert.deepEqual(await open(['linked.md']),[target,'Suggested question',['linked.md']]);
 })().catch(error=>{console.error(error);process.exitCode=1;});

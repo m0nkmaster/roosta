@@ -2305,7 +2305,7 @@ function consumeCommandHandoff(){
   }
 }
 async function startAssistant(){
-  if(isDocId(requestedItem)){
+  if(isDocId(requestedItem) && !pickerReturn){
     try{
       const response=await fetch(location.href,{method:'HEAD',cache:'no-store'});
       const canonical=response.ok && response.headers.get('Content-Location');

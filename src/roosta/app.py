@@ -1631,7 +1631,8 @@ async def assistant_page(request: Request):
         try:
             target = resolve_workspace_markdown(path)
             canonical = DOCUMENT_CHAT_PREFIX + target.relative_to(paths.WORKSPACE.resolve()).as_posix()
-            if canonical != item and not ConversationHistoryStore(CHAT_HISTORY_FILE).read(item, strict=True):
+            history = ConversationHistoryStore(CHAT_HISTORY_FILE, workspace=paths.WORKSPACE)
+            if canonical != item and not history.read(item, strict=True):
                 query = request.url.include_query_params(item=canonical).query
                 headers = {"Content-Location": f"/assistant?{query}", "Cache-Control": "no-store"}
         except (ValueError, OSError, RuntimeError):
