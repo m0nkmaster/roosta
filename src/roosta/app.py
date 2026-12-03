@@ -1619,9 +1619,10 @@ async def api_workspace_reveal():
     return {"opened": str(paths.WORKSPACE)}
 
 
+@app.head("/assistant", include_in_schema=False)
 @app.get("/assistant")
 async def assistant_page(request: Request):
-    # Bind the URL before the page creates a composer or asks the board for history.
+    headers = {}
     item = next(iter(request.query_params.getlist("item")), "")
     if item.startswith(DOCUMENT_CHAT_PREFIX):
         path = item[len(DOCUMENT_CHAT_PREFIX):]
@@ -1639,8 +1640,8 @@ async def assistant_page(request: Request):
             canonical = DOCUMENT_CHAT_PREFIX + target.relative_to(paths.WORKSPACE.resolve()).as_posix()
             if canonical != item:
                 query = request.url.include_query_params(item=canonical).query
-                return RedirectResponse(f"/assistant?{query}", status_code=307, headers={"Cache-Control": "no-store"})
-    return FileResponse(pages.page_file("assistant"))
+                headers = {"Content-Location": f"/assistant?{query}", "Cache-Control": "no-store"}
+    return FileResponse(pages.page_file("assistant"), headers=headers)
 
 
 @app.get("/api/pulse")

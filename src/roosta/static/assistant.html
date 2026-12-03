@@ -978,7 +978,7 @@ function renderUploads(id){
     +state.busy.map(name=>`<span class="tag text-secondary">Uploading ${esc(name)}…</span>`).join('')
     +state.errors.map((message,index)=>`<span class="text-danger small" role="alert">${esc(message)} <button type="button" class="btn-close" data-dismiss-upload="${index}" aria-label="Dismiss"></button></span>`).join('');
   const sendButton=document.getElementById('send-message');
-  if(sendButton) sendButton.disabled=state.busy.length>0||Boolean(convo(id).invocationPending);
+  if(sendButton) sendButton.disabled=state.busy.length>0||Boolean(convo(id).submissionPending);
   node.onclick=e=>{
     const remove=e.target.closest('[data-remove-upload]'), dismiss=e.target.closest('[data-dismiss-upload]');
     if(remove){ const list=pendingUploads(id); list.splice(Number(remove.dataset.removeUpload),1); setPendingUploads(id,list); }
@@ -1773,7 +1773,7 @@ function openItem(id){
       controller.clear(binding);
       autosizeComposer(current);
     };
-    if(binding) request.then(accepted=>{ if(accepted) clearSubmitted(); });
+    if(binding || isDocId(id)) request.then(accepted=>{ if(accepted) clearSubmitted(); });
     else clearSubmitted();
     return request;
   };
@@ -1849,8 +1849,8 @@ function dropItem(id){
 // The user has switched to another topic. Per-item busy allows parallel turns.
 function send(id,message,extra={}){
   const c=convo(id);
-  // Ordinary messages may queue; an explicit skill must never be double-dispatched.
-  if(c.invocationPending || (extra.invocation && c.busy)) return false;
+  // A draft still in the composer must not be submitted twice while awaiting acceptance.
+  if(c.submissionPending || (extra.invocation && c.busy)) return false;
   let uploads, context;
   try{
     if(extra.invocation) flushPreferences();
@@ -1869,7 +1869,8 @@ function send(id,message,extra={}){
   const failureKey='assistant-failure:'+id;
   const previousFailure=extra.invocation && readPreference(failureKey,null);
   const sent=Boolean(message||uploads.length);
-  if(uploads.length&&!extra.invocation){ setPendingUploads(id,[]); renderUploads(id); }
+  const keepDraftUntilAccepted=extra.invocation || isDocId(id);
+  if(uploads.length&&!keepDraftUntilAccepted){ setPendingUploads(id,[]); renderUploads(id); }
   const files=attachmentsHtml(id,uploads), label=message||(uploads[0]&&uploads[0].name)||'';
   if(sent) c.log.querySelectorAll('.examples').forEach(el=>el.remove());  // ideas only help an empty chat
   if(isChatId(id)&&sent&&!chats.some(r=>r.id===id)){
@@ -1912,14 +1913,14 @@ function send(id,message,extra={}){
     c.stream=null; c.busy=false; optimisticChats?.delete(id); load();
   }
   if(!queued) startReply();
-  if(extra.invocation){ c.invocationPending=true; renderUploads(id); }
+  if(keepDraftUntilAccepted){ c.submissionPending=true; renderUploads(id); }
   const request=fetch('/api/board/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
   request.then(async res=>{
       if(res.ok && extra.invocation){
         retireDraft(id);
         if(previousFailure && previousFailure.token===readPreference(failureKey,null)?.token) writePreference(failureKey,null);
       }
-      if(res.ok && extra.invocation && uploads.length){
+      if(res.ok && keepDraftUntilAccepted && uploads.length){
         try{
           setPendingUploads(id,pendingUploads(id,true).filter(current=>!uploads.some(sent=>sent.id===current.id)));
         }catch{ storageNotice(); }
@@ -1977,7 +1978,7 @@ function send(id,message,extra={}){
     if(extra.invocation && extra.draft_token) c.lostInvocation=replayPayload;
     return false;
   }).finally(()=>{
-    if(extra.invocation){ c.invocationPending=false; renderUploads(id); }
+    if(keepDraftUntilAccepted){ c.submissionPending=false; renderUploads(id); }
   });
 }
 function clearQueuedNotes(c){
@@ -2296,9 +2297,26 @@ function consumeCommandHandoff(){
     showClosedNotice('Open Commands again. No automatic retry was made.',{heading:'Could not start command',error:true});
   }
 }
-load();
-setInterval(load,5000);
-setInterval(()=>{ if(activeChats.size) load(); },2000);
+async function startAssistant(){
+  if(isDocId(requestedItem)){
+    try{
+      const response=await fetch(location.href,{method:'HEAD',cache:'no-store'});
+      const canonical=response.ok && response.headers.get('Content-Location');
+      // Uploads and drafts belong to the submitted ID, even before its first server turn.
+      if(canonical && !activeId){
+        const saved=part=>readPreference('assistant-'+part+':'+requestedItem,null,true)!==null;
+        if(['draft','skill','context','uploads'].some(saved)){
+          requestedAskUsed=saved('draft');
+          requestedFilesUsed=saved('context');
+        }else requestedItem=new URL(canonical,location.href).searchParams.get('item');
+      }
+    }catch{} // Keep the submitted ID when the target or browser storage cannot be verified.
+  }
+  load();
+  setInterval(load,5000);
+  setInterval(()=>{ if(activeChats.size) load(); },2000);
+}
+startAssistant();
 </script>
 <script>
 // Inbox and document widths are the reader's choice; the conversation keeps at least 360px.

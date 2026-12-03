@@ -2000,15 +2000,27 @@ def test_document_pane_stays_with_canonical_chat_after_alias_retargets(tmp_path,
     alias = tmp_path / "current.md"
     for day in ("monday", "tuesday"):
         (tmp_path / f"{day}.md").write_text(day)
-    alias.symlink_to("monday.md")
+    alias.write_text("original")
 
     async def scenario():
         async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url="http://localhost",
                                follow_redirects=True) as client:
             link = "/assistant?item=doc:current.md&file=a.md&file=b.md"
+            original = await client.get(link)
+            assert original.status_code == 200 and "Content-Location" not in original.headers
+            alias.unlink()
+            alias.symlink_to("monday.md")
             pane = await client.get(link)
             assert pane.status_code == 200 and pane.url.params.get_list("file") == ["a.md", "b.md"]
-            thread = pane.url.params["item"]
+            assert pane.url.params["item"] == "doc:current.md"
+            lookup = await client.head(link)
+            assert lookup.status_code == 200 and not lookup.content
+            canonical = pane.url.join(lookup.headers["Content-Location"])
+            assert canonical.params.get_list("file") == ["a.md", "b.md"]
+            thread = canonical.params["item"]
+            refused = await client.post("/api/board/chat", json={
+                "item_id": pane.url.params["item"], "message": "Unsent draft", "canonical_document": True})
+            assert refused.status_code == 409
             assert thread == "doc:monday.md"
 
             async def submit(item, message):
@@ -2022,13 +2034,13 @@ def test_document_pane_stays_with_canonical_chat_after_alias_retargets(tmp_path,
             await submit(thread, "First")
             alias.unlink()
             alias.symlink_to("tuesday.md")
-            other = (await client.get(link)).url.params["item"]
+            other = pane.url.join((await client.head(link)).headers["Content-Location"]).params["item"]
             assert other == "doc:tuesday.md"
             await submit(other, "Separate")
             await submit(thread, "Follow-up")
 
-            reload = await client.get(pane.url)
-            assert reload.status_code == 200 and reload.url == pane.url
+            reload = await client.get(canonical)
+            assert reload.status_code == 200 and reload.url == canonical
             poll = await client.get("/api/board", params={"thread": reload.url.params["item"]})
             histories = poll.json()["chat_histories"]
             assert list(histories) == [thread]
@@ -2042,6 +2054,7 @@ def test_document_pane_stays_with_canonical_chat_after_alias_retargets(tmp_path,
             assert restored.json() == {"restored": True}
             reopened = await client.get("/assistant", params={"item": thread})
             assert reopened.status_code == 200 and reopened.url.params["item"] == thread
+            assert "Content-Location" not in (await client.head(reopened.url)).headers
             poll = await client.get("/api/board", params={"thread": reopened.url.params["item"]})
             assert poll.json()["chat_histories"] == histories
             refused = await client.post("/api/board/chat", json={

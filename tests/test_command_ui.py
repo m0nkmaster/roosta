@@ -1238,3 +1238,77 @@ const json=()=>new Promise(resolve=>{release=resolve;}),highlight=()=>{},go=url=
   visible[index].select();assert.equal(destination,'/workspace');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """], check=True)
+
+
+def test_document_chat_opens_browser_draft_before_following_alias():
+    html = (STATIC / 'assistant.html').read_text()
+    start = re.search(r'async function startAssistant\(\).*?\n\}', html, re.S)[0]
+    subprocess.run(['node', '-e', start + """
+const assert=require('node:assert/strict');
+const alias='doc:original.md', target='doc:new.md', location={href:'http://localhost/assistant?item='+alias};
+const isDocId=id=>id.startsWith('doc:'), activeId=null;
+let requestedItem, requestedAskUsed, requestedFilesUsed, loaded;
+const values=new Map(), readPreference=(key,fallback)=>values.get(key)??fallback;
+const load=()=>{loaded=requestedItem;}, setInterval=()=>{};
+const fetch=async(url,opts)=>{
+  assert.equal(url,location.href);assert.equal(opts.method,'HEAD');
+  return {ok:true,headers:new Headers({'Content-Location':'/assistant?item=doc%3Anew.md'})};
+};
+(async()=>{
+  for(const [part,value] of [['draft','Unsent'],['context',['notes.md']],['uploads',[{id:'proof'}]],
+                             ['skill',{id:'research'}],[null,null]]){
+    requestedItem=alias;values.clear();
+    if(part)values.set('assistant-'+part+':'+alias,value);
+    await startAssistant();
+    assert.equal(loaded,part?alias:target);
+    if(part)assert.deepEqual(values.get('assistant-'+part+':'+loaded),value);
+    if(part==='draft')assert.equal(requestedAskUsed,true);
+    if(part==='context')assert.equal(requestedFilesUsed,true);
+  }
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""], check=True)
+
+
+def test_document_send_keeps_draft_until_accepted():
+    html = (STATIC / 'assistant.html').read_text()
+    send = html[html.index('function send(id,message,extra='):html.index('function clearQueuedNotes(')]
+    submit = html[html.index('  const sendInput='):html.index('  sendButton.onclick=sendInput;')]
+    subprocess.run(['node', '-e', send + """
+const assert=require('node:assert/strict');
+const id='doc:original.md', activeId=id, draftKey='assistant-draft:'+id, input={value:'Submitted'}, sendButton={};
+const values=new Map([[draftKey,input.value]]), readPreference=(key,fallback)=>values.get(key)??fallback;
+const writePreference=(key,value)=>values.set(key,value);
+let uploads=[{id:'proof'}], sendSequence=0, finish;
+const pendingUploads=()=>uploads, setPendingUploads=(_,next)=>{uploads=next;}, contextFor=()=>['notes.md'];
+const activeChats=new Set([id]), chats=[{id}], c={draftRevision:0,log:{querySelectorAll:()=>[],
+  insertAdjacentHTML(){this.lastElementChild={querySelector:()=>null};}}};
+const convo=()=>c, isDocId=key=>key===id, isGeneralChatId=()=>false, isChatId=isDocId;
+const picker={selected:()=>undefined,refresh:()=>false,clear(){}}, window={roostaSkillComposers:{for:()=>picker}};
+const document={getElementById:()=>input}, renderUploads=()=>{sendButton.disabled=!!c.submissionPending;};
+const autosizeComposer=()=>{},trackUsage=()=>{},attachmentsHtml=()=>'',stamp=()=>'',esc=s=>s,scrollLog=()=>{};
+const clearQueuedNotes=()=>{},load=()=>{};
+let payload;
+const fetch=(_,options)=>{payload=JSON.parse(options.body);return new Promise(done=>{finish=done;});};
+""" + submit + """
+(async()=>{
+  const rejected=sendInput();
+  assert.equal(sendInput(),undefined);
+  assert.equal(payload.item_id,id);assert.equal(payload.canonical_document,true);
+  assert.deepEqual(payload.uploads,['proof']);assert.deepEqual(payload.context_paths,['notes.md']);
+  assert.equal(input.value,'Submitted');assert.deepEqual(uploads,[{id:'proof'}]);
+  finish({ok:false,status:409,json:async()=>({error:'The document path changed.'})});
+  assert.equal(await rejected,false);
+  assert.equal(input.value,'Submitted');assert.equal(values.get(draftKey),'Submitted');
+  assert.deepEqual(uploads,[{id:'proof'}]);
+  const accepted=sendInput();
+  input.value='Next draft';c.draftRevision++;writePreference(draftKey,input.value);
+  uploads=[...uploads,{id:'later'}];
+  finish({ok:true,status:202,json:async()=>({position:1})});
+  assert.equal(await accepted,true);
+  assert.equal(input.value,'Next draft');assert.equal(values.get(draftKey),input.value);
+  assert.deepEqual(uploads,[{id:'later'}]);
+  const next=sendInput();
+  finish({ok:true,status:202,json:async()=>({position:2})});await next;
+  assert.equal(input.value,'');assert.equal(values.get(draftKey),null);assert.deepEqual(uploads,[]);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""], check=True)

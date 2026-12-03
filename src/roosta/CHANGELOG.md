@@ -7,7 +7,7 @@ Record each release newest first. Bump minor for features and visible behaviour,
 - Cancelling a worker records the interruption in Activity and keeps its next run on schedule, even if Roosta shuts down during cleanup.
 - The submitting Assistant tab can cancel a skill or project run while its AI session is starting.
 - Document chats accept paths up to 500 characters and stream replies when opened through a document alias.
-- Reopening a saved document chat keeps its transcript when the original path becomes a link to another document.
+- Reopening a document chat keeps its transcript, draft and selected files when the original path becomes a link to another document. A rejected send leaves the draft ready to edit.
 
 ## 0.27.2 - 2026-12-02
 

@@ -32,8 +32,8 @@ starting `assistant/` are under the workspace's `.roosta/state/`. Also see
   `/assistant?item=doc:<workspace path>`, a persistent standing thread like `person:` (no Close or
   Not now). `document_chat_item` resolves it through `resolve_workspace_markdown`, so an invented or
   escaping path 404s on document lookup. The submitted path has a 500-character limit before trimming, excluding `doc:`.
-  Opening a saved chat keeps the submitted ID and its transcript. An alias without its own history redirects to its validated canonical chat URL.
-  The pane polls history with that ID. Sending returns 409 if the path now resolves to a different document.
+  Opening a saved chat keeps the submitted ID and its transcript. On an alias, the browser follows the validated canonical URL only when the submitted ID has neither history nor a local draft, skill, context or uploads.
+  The pane polls history with that ID. Sending returns 409 if the path now resolves to a different document. The composer keeps its text and pending uploads until the server accepts the send.
   The item sets `project_ref` when the document sits under `projects/<slug>/`.
 
 - **The chat shows its document alongside.** `showDocPane` in `static/assistant.html` renders the
