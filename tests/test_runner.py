@@ -1680,7 +1680,20 @@ if not leader_exits:
     asyncio.run(scenario())
 
 
-def test_interrupted_output_keeps_board_precedence(tmp_path):
+def fail_next_interrupted_save(runner, monkeypatch):
+    save = runner._save_state
+
+    def fail_once(state):
+        if state.status == "interrupted":
+            monkeypatch.setattr(runner, "_save_state", save)
+            raise OSError("disk full")
+        save(state)
+
+    monkeypatch.setattr(runner, "_save_state", fail_once)
+
+
+@pytest.mark.parametrize("fail_first_save", [False, True])
+def test_interrupted_output_keeps_board_precedence(tmp_path, monkeypatch, fail_first_save):
     from roosta.board import board_health, merge_board_feed_items
 
     complete = asyncio.Event()
@@ -1698,17 +1711,28 @@ def test_interrupted_output_keeps_board_precedence(tmp_path):
     newer = {"id": "newer", "last_run": "2024-01-02T00:00:00+00:00",
              "last_output": {"details": {"items": [{"id": "card", "title": "Corrected"}]}}}
 
-    async def scenario():
+    async def scenario(runner):
         runner.start()
         try:
-            for _ in range(2):
+            if fail_first_save:
+                fail_next_interrupted_save(runner, monkeypatch)
+            for attempt in range(2):
                 runner.trigger("feed")
                 await wait_until(lambda: runner.get_state("feed")["run_id"])
-                assert await runner.cancel_run("feed", runner.get_state("feed")["run_id"]) is None
-                saved = json.loads((runner._cache_dir / "feed.json").read_text())
-                assert board_health([saved])["degraded"][0]["reason"] == "stale"
+                cancel = runner.cancel_run("feed", runner.get_state("feed")["run_id"])
+                if fail_first_save and attempt == 0:
+                    with pytest.raises(OSError, match="could not be saved"):
+                        await cancel
+                else:
+                    assert await cancel is None
+                await runner.stop()
+                runner = make_runner(tmp_path, [task], execute)
+                runner.start()
+                saved = runner.get_state("feed")
                 assert saved["last_run"] > newer["last_run"]
                 assert merge_board_feed_items([], [saved, newer])[0]["title"] == "Corrected"
+                reason = "Could not save interrupted worker state: disk full" if fail_first_save else "stale"
+                assert board_health([saved])["degraded"][0]["reason"] == reason
             complete.set()
             runner.trigger("feed")
             await wait_until(lambda: runner.get_state("feed")["status"] == "success")
@@ -1716,7 +1740,7 @@ def test_interrupted_output_keeps_board_precedence(tmp_path):
         finally:
             await runner.stop()
 
-    asyncio.run(scenario())
+    asyncio.run(scenario(runner))
 
 
 @pytest.mark.parametrize("commit,identity", [("abc1234", "abc1234"), ("", "202401010000")])
@@ -1745,16 +1769,8 @@ def test_engineer_delivery_survives_cancel_and_reload(tmp_path, monkeypatch, com
             card = roosta_engineer_item(runner.get_states())
             assert card["id"] == f"dashboard-improvement-{identity}"
             assert card["situation"] == summary
-            save = runner._save_state
-
-            def fail_once(state):
-                if state.status == "interrupted":
-                    monkeypatch.setattr(runner, "_save_state", save)
-                    raise OSError("disk full")
-                save(state)
-
             if fail_first_save:
-                monkeypatch.setattr(runner, "_save_state", fail_once)
+                fail_next_interrupted_save(runner, monkeypatch)
             for attempt in range(2):
                 runner.trigger(task.id)
                 await wait_until(lambda: runner.get_state(task.id)["run_id"])
@@ -1764,7 +1780,13 @@ def test_engineer_delivery_survives_cancel_and_reload(tmp_path, monkeypatch, com
                         await cancel
                     failure = roosta_engineer_item(runner.get_states())
                     assert failure["title"] == "Dashboard engineer needs attention"
-                    assert "disk full" in failure["situation"]
+                    state = runner.get_state(task.id)
+                    stamp = "".join(c for c in state["last_run"] if c.isdigit())
+                    assert failure["id"].startswith(f"roosta-engineer-failed-{stamp}-")
+                    assert failure["situation"] == "Could not save interrupted worker state: disk full"
+                    assert state["last_completed_error"] == failure["situation"]
+                    assert state["output_at"] == delivered
+                    card = failure
                     continue
                 assert await cancel is None
                 state = runner.get_state(task.id)
@@ -2083,6 +2105,358 @@ def test_sensor_error_survives_cancelled_retry_and_reload(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("task_id", ["maintenance", "roosta-engineer"])
+def test_failed_card_survives_cancelled_retry(tmp_path, task_id):
+    from roosta.board import board_health, roosta_engineer_item
+
+    failed_at = "2024-01-01T00:00:00+00:00"
+    task = task_config.TaskConfig(id=task_id, skill=task_id, interval=3600)
+
+    async def execute(_task):
+        await asyncio.Future()
+
+    def failure(states):
+        if task_id == "roosta-engineer":
+            return roosta_engineer_item(states)
+        return board_health(states)["automation_failures"]
+
+    async def scenario():
+        runner = make_runner(tmp_path, [task], execute)
+        runner._cache_dir.mkdir()
+        (runner._cache_dir / f"{task_id}.json").write_text(json.dumps({
+            "status": "error", "last_run": failed_at, "output_at": failed_at,
+            "last_error": "build failed", "last_completed_error": "build failed",
+        }))
+        runner.start()
+        try:
+            card = failure(runner.get_states())
+            if task_id == "roosta-engineer":
+                assert card["id"] == "roosta-engineer-failed-202401010000"
+                assert card["situation"] == "build failed"
+            else:
+                assert card[0]["reason"] == "build failed"
+            await wait_until(lambda: runner.get_state(task_id)["run_id"])
+            assert await runner.cancel_run(task_id, runner.get_state(task_id)["run_id"]) is None
+            assert failure(runner.get_states()) == card
+        finally:
+            await runner.stop()
+        assert failure([vars(runner._load_state(task))]) == card
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("dismissal", ["close", "snooze"])
+def test_repeated_supervisor_error_keeps_engineer_card_dismissed(tmp_path, monkeypatch, dismissal):
+    from unittest.mock import AsyncMock, Mock
+    from roosta import board
+
+    task = task_config.TaskConfig(id="roosta-engineer", skill="roosta-engineer")
+    cached_state(tmp_path / "cache", task.id)
+    closed = board.BoardState(tmp_path / "board")
+    monkeypatch.setattr(board, "setup_item", lambda _: None)
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = datetime(2026, 12, 2, 12, 0, 59, tzinfo=timezone.utc)
+    monkeypatch.setattr(scheduler, "datetime", clock)
+    execute = AsyncMock()
+    schedule = tmp_path / "tasks.yaml"
+    monkeypatch.setattr(task_config.paths, "TASKS_FILE", schedule)
+    load = Mock(wraps=task_config.load_tasks)
+    schedule.write_text("tasks: [{id: roosta-engineer, skill: roosta-engineer}]")
+    runner = make_runner(tmp_path, [task], execute, task_loader=load)
+
+    async def scenario():
+        runner.start()
+        try:
+            schedule.write_text("tasks: [")
+            await wait_until(lambda: runner.get_state(task.id)["status"] == "error")
+            active, _ = board.board_lanes([], runner.get_states(), closed)
+            card, = active
+            if dismissal == "close":
+                closed.mark_handled(card["id"], "Closed", card)
+            else:
+                closed.snooze(card["id"], "2099-01-01T00:00:00+00:00")
+            polls = load.call_count
+            clock.now.return_value += timedelta(seconds=1)
+            await wait_until(lambda: load.call_count > polls)
+
+            execute.assert_not_awaited()
+            state = vars(runner._load_state(task))
+            assert state["run_count"] == 1
+            active, later = board.board_lanes([], [state], closed)
+            assert active == []
+            assert [item["id"] for item in later] == ([card["id"]] if dismissal == "snooze" else [])
+            assert board.roosta_engineer_item([state]) == card
+            assert state["last_failure_at"] == "2026-12-02T12:00:59+00:00"
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+def test_legacy_supervisor_failure_stays_closed_until_diagnostic_changes(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from roosta import board
+
+    task = task_config.TaskConfig(id="roosta-engineer", skill="roosta-engineer", run_at="25:00")
+    execute = AsyncMock()
+    runner = make_runner(tmp_path, [task], execute)
+    runner._cache_dir.mkdir()
+    (runner._cache_dir / f"{task.id}.json").write_text(json.dumps({
+        "status": "error", "last_run": "2024-01-01T12:34:56+00:00", "run_count": 1,
+        "last_error": "Scheduler loop crashed and restarted: ValueError('hour must be in 0..23')",
+        "last_completed_error": "",
+    }))
+    closed = board.BoardState(tmp_path / "board")
+    monkeypatch.setattr(board, "setup_item", lambda _: None)
+
+    async def scenario():
+        runner.start()
+        try:
+            (card,), _ = board.board_lanes([], runner.get_states(), closed)
+            assert card["id"] == "roosta-engineer-failed-202401011234"
+            closed.mark_handled(card["id"], "Closed", card)
+            await wait_until(lambda: "ValueError:" in runner.get_state(task.id)["last_completed_error"])
+            state = vars(runner._load_state(task))
+            assert not state["last_failure_at"]
+            assert board.board_lanes([], [state], closed) == ([], [])
+
+            task.run_at = "12:60"
+            await wait_until(lambda: "minute" in runner.get_state(task.id)["last_error"])
+            state = vars(runner._load_state(task))
+            assert state["last_failure_at"] > state["last_run"]
+            (changed,), _ = board.board_lanes([], [state], closed)
+            assert changed["id"] != card["id"]
+            execute.assert_not_awaited()
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+def test_merge_base_yaml_failure_keeps_dismissal(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from roosta import board
+
+    task = task_config.TaskConfig(id="roosta-engineer", skill="roosta-engineer")
+    schedule = tmp_path / "tasks.yaml"
+    monkeypatch.setattr(task_config.paths, "TASKS_FILE", schedule)
+    schedule.write_text("tasks: [")
+    with pytest.raises(scheduler.yaml.YAMLError) as old:
+        task_config.load_tasks()
+    # Holding the exception also keeps its Mark objects distinct from the next parse.
+    diagnostic = f"Scheduler loop crashed and restarted: {old.value!r}"
+    schedule.write_text("tasks: [{id: roosta-engineer, skill: roosta-engineer}]")
+    load = Mock(wraps=task_config.load_tasks)
+    execute = AsyncMock()
+    runner = make_runner(tmp_path, [task], execute, task_loader=load)
+    runner._cache_dir.mkdir()
+    (runner._cache_dir / f"{task.id}.json").write_text(json.dumps({
+        "status": "error", "last_run": "2024-01-01T12:34:56+00:00",
+        "last_error": diagnostic, "last_completed_error": "",
+    }))
+    closed = board.BoardState(tmp_path / "board")
+    monkeypatch.setattr(board, "setup_item", lambda _: None)
+
+    async def scenario():
+        runner.start()
+        try:
+            (card,), _ = board.board_lanes([], runner.get_states(), closed)
+            closed.mark_handled(card["id"], "Closed", card)
+            schedule.write_text("tasks: [")
+            await wait_until(lambda: load.call_count >= 3)
+            assert board.board_lanes([], [vars(runner._load_state(task))], closed) == ([], [])
+
+            schedule.write_text("tasks: [\n")
+            await wait_until(lambda: "line 2" in runner.get_state(task.id)["last_error"])
+            (changed,), _ = board.board_lanes([], runner.get_states(), closed)
+            assert changed["id"] != card["id"]
+            execute.assert_not_awaited()
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("old_output,completed_error,repeat", [
+    pytest.param(False, True, True, id="same-diagnostic-after-cancel"),
+    pytest.param(True, True, False, id="older-delivery"),
+    pytest.param(False, False, False, id="immediate-retry"),
+])
+def test_cancel_legacy_supervisor_retry(tmp_path, monkeypatch, old_output, completed_error, repeat):
+    from roosta import board
+
+    task = task_config.TaskConfig(id="roosta-engineer", skill="roosta-engineer", interval=3600)
+    failed_at = "2024-01-02T12:34:56+00:00"
+    output_at = "2024-01-01T00:00:00+00:00" if old_output else failed_at
+    diagnostic = "Scheduler loop crashed and restarted: ValueError: hour must be in 0..23"
+
+    async def execute(_task):
+        await asyncio.Future()
+
+    runner = make_runner(tmp_path, [task], execute)
+    runner._cache_dir.mkdir()
+    (runner._cache_dir / f"{task.id}.json").write_text(json.dumps({
+        "status": "error", "last_run": failed_at, "output_at": output_at,
+        "last_error": diagnostic if completed_error else
+                      "Scheduler loop crashed and restarted: ValueError('hour must be in 0..23')",
+        "last_completed_error": diagnostic if completed_error else "",
+    }))
+    parked = board.BoardState(tmp_path / "board")
+    monkeypatch.setattr(board, "setup_item", lambda _: None)
+
+    async def scenario():
+        runner.start()
+        try:
+            (card,), _ = board.board_lanes([], runner.get_states(), parked)
+            parked.snooze(card["id"], "2099-01-01T00:00:00+00:00")
+            runner.trigger(task.id)
+            await wait_until(lambda: runner.get_state(task.id)["run_id"])
+            assert await runner.cancel_run(task.id, runner.get_state(task.id)["run_id"]) is None
+            if repeat:
+                task.run_at = "25:00"
+                await wait_until(lambda: runner.get_state(task.id)["status"] == "error")
+            state = vars(runner._load_state(task))
+            assert state["output_at"] == output_at
+            assert state["last_run"] > failed_at
+            active, later = board.board_lanes([], [state], parked)
+            assert active == []
+            assert [(item["id"], item["situation"]) for item in later] == [(card["id"], card["situation"])]
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("output_at", ["", "2024-01-01T00:00:00+00:00"])
+def test_cancel_undated_legacy_scheduler_failure_keeps_dismissal(tmp_path, monkeypatch, output_at):
+    from roosta import board
+
+    task = task_config.TaskConfig(id="roosta-engineer", skill="roosta-engineer", run_at="25:00")
+
+    async def execute(_task):
+        await asyncio.Future()
+
+    runner = make_runner(tmp_path, [task], execute)
+    runner._cache_dir.mkdir()
+    (runner._cache_dir / f"{task.id}.json").write_text(json.dumps({
+        "status": "error", "last_run": "", "output_at": output_at,
+        "last_error": "Scheduler loop crashed and restarted: ValueError('hour must be in 0..23')",
+    }))
+    closed = board.BoardState(tmp_path / "board")
+    monkeypatch.setattr(board, "setup_item", lambda _: None)
+
+    async def scenario():
+        runner.start()
+        try:
+            assert runner.trigger(task.id)
+            await wait_until(lambda: runner.get_state(task.id)["run_id"])
+            assert await runner.cancel_run(task.id, runner.get_state(task.id)["run_id"]) is None
+            (card,), _ = board.board_lanes([], runner.get_states(), closed)
+            stamp = datetime.fromisoformat(output_at or runner.get_state(task.id)["last_run"])
+            assert card["id"] == f"roosta-engineer-failed-{stamp:%Y%m%d%H%M}"
+            closed.mark_handled(card["id"], "Closed", card)
+
+            await wait_until(lambda: runner.get_state(task.id)["status"] == "error")
+            for state in (runner.get_state(task.id), vars(runner._load_state(task))):
+                assert board.roosta_engineer_item([state])["id"] == card["id"]
+                assert board.board_lanes([], [state], closed) == ([], [])
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("elapsed_us", [0, 1])
+def test_engineer_run_failure_after_dismissed_supervisor_error(tmp_path, monkeypatch, elapsed_us):
+    from unittest.mock import AsyncMock, Mock
+    from roosta import board
+
+    task = task_config.TaskConfig(id="roosta-engineer", skill="roosta-engineer", run_at="25:00")
+    cached_state(tmp_path / "cache", task.id)
+    closed = board.BoardState(tmp_path / "board")
+    monkeypatch.setattr(board, "setup_item", lambda _: None)
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = datetime(2026, 12, 2, 12, 0, 1, 100, tzinfo=timezone.utc)
+    monkeypatch.setattr(scheduler, "datetime", clock)
+    execute = AsyncMock(return_value=("error", {}, "build failed", ""))
+    runner = make_runner(tmp_path, [task], execute)
+
+    async def scenario():
+        runner.start()
+        try:
+            await wait_until(lambda: runner.get_state(task.id)["status"] == "error")
+            (first,), _ = board.board_lanes([], runner.get_states(), closed)
+            closed.mark_handled(first["id"], "Closed", first)
+            task.run_at = ""
+            clock.now.return_value += timedelta(microseconds=elapsed_us)
+            runner.trigger(task.id)
+            await wait_until(lambda: runner.get_state(task.id)["last_error"] == "build failed")
+            state = vars(runner._load_state(task))
+            (second,), _ = board.board_lanes([], [state], closed)
+            assert second["situation"] == "build failed"
+            assert second["id"] != first["id"]
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+def test_engineer_start_cache_failure_survives_cancelled_retry_and_reload(tmp_path, monkeypatch):
+    from roosta.board import roosta_engineer_item
+
+    task = task_config.TaskConfig(id="roosta-engineer", skill="roosta-engineer", interval=3600)
+    old = "2024-01-01T00:00:00+00:00"
+
+    async def execute(_task):
+        await asyncio.Future()
+
+    async def scenario():
+        runner = make_runner(tmp_path, [task], execute)
+        runner._cache_dir.mkdir()
+        (runner._cache_dir / f"{task.id}.json").write_text(json.dumps({
+            "status": "interrupted", "last_run": "2024-01-02T00:00:00+00:00",
+            "last_failure_at": old, "output_at": old,
+            "last_error": "", "last_completed_error": "old failure",
+        }))
+        save = runner._save_state
+        failed = asyncio.Event()
+
+        def fail_start(state):
+            if state.status == "running":
+                failed.set()
+                raise OSError("disk full")
+            save(state)
+
+        monkeypatch.setattr(runner, "_save_state", fail_start)
+        runner.start()
+        try:
+            await asyncio.wait_for(failed.wait(), 1)
+        finally:
+            await runner.stop()
+        runner = make_runner(tmp_path, [task], execute)
+        runner.start()
+        try:
+            saved = runner.get_state(task.id)
+            card = roosta_engineer_item([saved])
+            assert "disk full" in card["situation"]
+            runner.trigger(task.id)
+            await wait_until(lambda: runner.get_state(task.id)["run_id"])
+            assert await runner.cancel_run(task.id, runner.get_state(task.id)["run_id"]) is None
+        finally:
+            await runner.stop()
+
+        state = vars(runner._load_state(task))
+        assert state["status"] == "interrupted"
+        assert roosta_engineer_item([state]) == card
+        assert state["last_completed_error"] == card["situation"]
+        assert state["last_failure_at"] == saved["last_failure_at"] > old
+        stamp = "".join(c for c in saved["last_failure_at"] if c.isdigit())
+        assert card["id"].startswith(f"roosta-engineer-failed-{stamp}-")
+        assert state["output_at"] == old
+
+    asyncio.run(scenario())
+
+
 def test_worker_cleanup_excludes_exited_overlapping_chat_root(monkeypatch):
     from roosta import worker_processes as processes
 
@@ -2239,6 +2613,9 @@ def test_shutdown_joins_manual_writer_cleanup(tmp_path, monkeypatch, isolated_ac
         events = [json.loads(line) for line in isolated_activity_log.read_text().splitlines()]
         assert [(e["id"], e["status"]) for e in events] == [(run_id, "running"), (run_id, "interrupted")]
 
+        restored = ActivityLog()
+        restored.hydrate()
+        assert restored.get(run_id)["status"] == "interrupted"
         restarted = make_runner(tmp_path, tasks, execute)
         waiting = asyncio.Event()
 
@@ -2252,6 +2629,8 @@ def test_shutdown_joins_manual_writer_cleanup(tmp_path, monkeypatch, isolated_ac
         try:
             await asyncio.wait_for(waiting.wait(), 1)
             assert not started.is_set()
+            state = restarted.get_state("w")
+            assert state["status"] == "interrupted" and state["last_run"] and state["run_count"] == 1
         finally:
             await restarted.stop()
 

@@ -185,8 +185,9 @@ def test_assistant_rail_keyboard_during_stream(chrome, tmp_path, width):
 window.setInterval = () => 0;
 const thread = 'chat:0123456789ab';
 let controller, submissions = [];
-function chunk(text) {
-  const event = {item_id:thread, run_id:'fixture-run', kind:'text', text};
+function chunk(text) { sendEvent({kind:'text', text}); }
+function sendEvent(payload) {
+  const event = {item_id:thread, run_id:'fixture-run', ...payload};
   controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(event) + '\\n\\n'));
 }
 window.fetch = async (url, options) => {
@@ -196,7 +197,10 @@ window.fetch = async (url, options) => {
   });
   if (url === '/api/board/chat') {
     submissions.push(JSON.parse(options.body));
-    return new Response(new ReadableStream({start(stream) { controller = stream; }}));
+    return new Response(new ReadableStream({start(stream) {
+      controller = stream;
+      sendEvent({kind:'progress', attempt_id:submissions.at(-1).attempt_id});
+    }}));
   }
   if (url === '/api/pages') return Response.json([]);
   if (url === '/api/changelog') return Response.json({version:'0.28.0'});

@@ -2366,7 +2366,7 @@ def test_chat_progress_js_rejects_stale_events_and_clears_on_terminal(monkeypatc
 
     async def reply(*args):
         yield {"kind": "text", "text": "Received."}
-        yield {"kind": "reply_end"}
+        yield {"kind": "reply_end", "history_saved": True}
 
     monkeypatch.setattr(appmod.chat_router, "run_turn", reply)
 

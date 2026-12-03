@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -336,19 +337,32 @@ def merge_board_feed_items(assistant_items: list[dict], states: list[dict],
 def roosta_engineer_item(states: list[dict]) -> dict | None:
     """Make the latest engineer delivery or failure visible on the Assistant board."""
     state = next((row for row in states if row.get("id") == "roosta-engineer"), None)
-    if not state or not state.get("last_run"):
+    if not state:
         return None
     output = state.get("last_output", {})
     details = output.get("details", {}) if isinstance(output, dict) else {}
     details = details if isinstance(details, dict) else {}
-    timestamp = state["last_run"]
+    timestamp = state.get("last_run")
     if state.get("status") in {"success", "interrupted"}:
         timestamp = state.get("output_at") or timestamp
-    stamp = re.sub(r"[^0-9]", "", str(timestamp))[:12] or "latest"
+    carried_error = state.get("status") == "interrupted" and state.get("last_completed_error")
+    failed = state.get("status") == "error" or carried_error
+    failure_at = state.get("last_failure_at") if failed else None
+    if failed:
+        timestamp = failure_at or state.get("legacy_failure_at") or timestamp
+    if not timestamp:
+        return None
+    stamp = re.sub(r"[^0-9]", "", str(timestamp)) or "latest"
+    if failure_at:
+        diagnostic = str(state.get("last_completed_error") or state.get("last_error") or "")
+        fingerprint = hashlib.sha256(diagnostic.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+        stamp = f"{stamp}-{fingerprint}"
+    else:
+        stamp = stamp[:12]
 
-    if state.get("status") == "error":
+    if failed:
         summary = str(output.get("summary", "") if isinstance(output, dict) else "").strip()
-        reason = str(state.get("last_error", "")).strip() or summary or "The pass did not finish."
+        reason = str(carried_error or state.get("last_error", "")).strip() or summary or "The pass did not finish."
         return {
             "id": f"roosta-engineer-failed-{stamp}",
             "project_ref": None,
@@ -694,7 +708,7 @@ def board_health(states: list[dict], now: datetime | None = None) -> dict:
     for s in states:
         sid = s.get("id", "")
         sensor = sid in BOARD_SENSOR_IDS or s.get("sensor")
-        reason = s.get("last_completed_error") if sensor else ""
+        reason = s.get("last_completed_error") if sensor or s.get("status") == "interrupted" else ""
         if s.get("status") == "error":
             reason = s.get("last_error") or reason or "last run failed"
         if reason:
