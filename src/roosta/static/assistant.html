@@ -29,6 +29,7 @@
   .main{flex:1;display:flex;flex-direction:row;min-height:0;overflow:hidden;border-top:1px solid var(--tblr-border-color-translucent)}
   .attention-queue{width:var(--inbox-width,304px);flex:none;display:flex;flex-direction:column;min-height:0;
     background:var(--console-rail);border-right:1px solid var(--tblr-border-color-translucent)}
+  .attention-queue[hidden],.attention-queue[hidden]+#inbox-divider{display:none}
   .queue-header{padding:1.4rem 1.15rem 1rem;border-bottom:1px solid var(--tblr-border-color-translucent)}
   .rail-tabs{display:flex;gap:.25rem;margin:0 0 .9rem;padding:.2rem;background:var(--console-tint);border-radius:7px}
   .rail-tabs button{flex:1;border:0;background:none;color:var(--secondary);font-size:.8125rem;font-weight:550;
@@ -242,7 +243,10 @@
 <body class="assistant-page">
 <header class="workspace-header navbar" aria-label="Workspace"></header>
 <div class="page-header dashboard-page-header">
-  <div><div class="page-pretitle">Your workspace</div><h1 class="page-title">Assistant</h1></div>
+  <div class="d-flex flex-wrap align-items-end gap-2">
+    <div><div class="page-pretitle">Your workspace</div><h1 class="page-title">Assistant</h1></div>
+    <button class="btn btn-sm" type="button" id="toggle-rail" aria-expanded="true" aria-controls="attention-queue">Hide inbox and chats</button>
+  </div>
   <div class="board-status text-secondary" id="status" role="status"></div>
 </div>
 <div class="main">
@@ -306,7 +310,9 @@ function assistantLinkHref(href){
 function md(source,copyBlocks=true){
   try{
     const template=document.createElement('template');
-    template.innerHTML=marked.parse(String(source||''));
+    // Markdown can parse the middle of a literal <<<STATE>>> as an HTML tag.
+    template.innerHTML=marked.parse(String(source||'')).replace(
+      /(?:<|&lt;){2}<(STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>(?:>|&gt;){2}/g,'&lt;&lt;&lt;$1&gt;&gt;&gt;');
     [...template.content.querySelectorAll('*')].forEach(element=>{
       if(!allowedMarkdownTags.has(element.tagName)){
         element.replaceWith(document.createTextNode(element.textContent||''));
@@ -351,7 +357,7 @@ const documentHref=(path,itemId)=>{
   return href;
 };
 const visibleReply=s=>String(s||'').replace(
-  /<<<(STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>[\s\S]*$/,'');
+  /(?:^|\n)[ \t]*(?:```[\w-]*\s*)?<<<(STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>[\s\S]*$/,'');
 const ctas=(links,documents,itemId)=>{
   const external=(links||[]).map(l=>
     `<a class="cta" href="${escAttr(l.url)}" target="_blank" rel="noopener">${esc(l.label)}&nbsp;↗</a>`);
@@ -1163,14 +1169,20 @@ function renderHistory(log,id,start){
       start=boundary.end;
     }
   }
-  renderMessages(log,id,history.slice(start));
+  renderMessages(log,id,history.slice(start),history[start-1]);
 }
-function renderMessages(log,id,messages){
-  messages.forEach(message=>{
+function renderMessages(log,id,messages,prior){
+  messages.forEach((message,index)=>{
+    const previous=index?messages[index-1]:prior;
+    if(message.role==='assistant' && previous?.role==='user' && previous.invocation_receipt &&
+       previous.invocation_failure?.error===message.text){
+      const token=previous.invocation_receipt.split(':',1)[0];
+      if(log.querySelector(`:scope > .msg.you > .bubble[data-draft-token="${CSS.escape(token)}"]`)) return;
+    }
     const role=message.role==='user'?'you':'ai';
     const who=role==='you'?'You':'Assistant';
     const text=role==='ai'
-      ?md(visibleReply(message.text))
+      ?md(message.text)
       :esc(message.text).replace(/\n/g,'<br>');
     const files=role==='you'?attachmentsHtml(id,message.attachments):'';
     const token=message.invocation_receipt?.split(':',1)[0];
@@ -2049,6 +2061,8 @@ function handle(id,ev,ai){
   if(!ai._run && ev.kind!=='error' && ev.kind!=='_close') return;
   ai.querySelector('.reply-progress')?.remove();
   if(ev.kind!=='text') ai._terminal=true;
+  if(typeof ev.prose==='string') b.innerHTML=md(ev.prose);
+  if(ev.history_saved===true) ai._historySaved=true;
   if(ev.kind==='text'){ ai._got=true; ai._raw+=ev.text; b.innerHTML=md(visibleReply(ai._raw)); }
   else if(ev.kind==='pause'){ renderApproval(id,ai,ev.run_id,ev.payload||{}); }
   else if(ev.kind==='defer'){
@@ -2084,19 +2098,20 @@ function handle(id,ev,ai){
     // else: it just answered - keep the item, conversation continues.
   }
   else if(ev.kind==='error'){
-    ai._interrupted=ev.payload?.interrupted;
     const token=b.dataset?.draftToken, failure=ev.invocation_failure;
     if(token && failure?.error) writePreference('assistant-failure:'+id,{token,message:ai._submittedMessage,error:failure.error});
     if(!ai._got) b.innerHTML='';
     b.insertAdjacentHTML('beforeend',`<div class="err-line">${esc((ev.payload||{}).reason||'Failed')}</div>`);
   }
-  else if(ev.kind==='reply_end'||ev.kind==='_close'){
+  for(const note of ev.payload?.card_notes||[]){
+    b.insertAdjacentHTML('beforeend',`<div class="mt-2 text-secondary" role="status">${esc(note)}</div>`);
+  }
+  if(ev.kind==='reply_end'||ev.kind==='_close'){
     if(ev.payload&&ev.payload.learned) showLearned(ai,ev.payload.learned,id);
     if(!ai._got&&!b.hasChildNodes()) b.innerHTML='<span class="err-line">No reply.</span>';
     if(ev.kind==='_close'){
       ai._closed=true;
-      const visible=visibleReply(ai._raw).trim();
-      if(visible||ai._interrupted) c.historyCount+=1;
+      if(ai._historySaved) c.historyCount+=1;
     }
   }
   scrollLog(c);
@@ -2327,10 +2342,18 @@ startAssistant();
 // Inbox and document widths are the reader's choice; the conversation keeps at least 360px.
 (()=>{
   const main=document.querySelector('.main'),inbox=document.querySelector('.attention-queue'),docpane=document.getElementById('docpane');
+  const toggle=document.getElementById('toggle-rail');
   const conversation=360;
-  roostaColumns.attach(document.getElementById('inbox-divider'),{id:'assistant.inbox',label:'Resize inbox',target:inbox,container:main,
+  const inboxColumn=roostaColumns.attach(document.getElementById('inbox-divider'),{id:'assistant.inbox',label:'Resize inbox',target:inbox,container:main,
     variable:'--inbox-width',min:220,max:width=>Math.min(640,width-conversation-(docpane.hidden?0:docpane.getBoundingClientRect().width))});
-  roostaColumns.attach(document.getElementById('docpane-divider'),{id:'assistant.document',label:'Resize document',target:docpane,container:main,
+  const documentColumn=roostaColumns.attach(document.getElementById('docpane-divider'),{id:'assistant.document',label:'Resize document',target:docpane,container:main,
     variable:'--docpane-width',grow:'left',min:280,max:width=>width-conversation-inbox.getBoundingClientRect().width});
+  toggle.onclick=()=>{
+    inbox.hidden=!inbox.hidden;
+    toggle.setAttribute('aria-expanded',String(!inbox.hidden));
+    toggle.textContent=inbox.hidden?'Show inbox and chats':'Hide inbox and chats';
+    inboxColumn.describe();
+    documentColumn.describe();
+  };
 })();
 </script></body></html>

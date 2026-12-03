@@ -61,7 +61,9 @@ See [Assistant contracts](assistant.md) and [Office rendering](office.md) for pa
 
 - **Responsive layout.** Settings fills the available window width. On narrow screens the Assistant's
   stacked inbox and conversation scroll within the main panel, with a minimum conversation height
-  so short windows keep the chat and composer reachable. `test_layout.py` renders the real page CSS
+  so short windows keep the chat and composer reachable. The Assistant header button hides or shows
+  the inbox/chat rail and its resize divider in place. The conversation takes the freed width (height
+  on narrow screens), keeping the selected item, composer and live reply mounted. `test_layout.py` renders the real page CSS
   in Chrome without live APIs or polling to guard width and bottom-of-page access.
 
 - **`static/vendor/tabler/`** - Pinned Tabler 1.7.3 core CSS and MIT licence; no build step or plugin JS
@@ -143,6 +145,8 @@ output, and preserves authored notes and the README. It is not a page reload or 
 Skill and project confirmation show task/context before starting a fresh actor chat, with existing
 account identity, safe permissions and Send/Cancel external-write approvals. No task/schedule is
 created. See [Assistant invocation contract](assistant.md#explicit-one-off-skill-invocations).
+
+Assistant provisionally hides standalone control lines while a reply streams. The terminal event supplies the router's final prose when the text contains marker syntax. On stream close the page counts an assistant history row only when the router confirms its append with `history_saved`. History renders the server's normalised display text, including literal inline control names in prose and receipt titles. A failed invocation receipt displays the error for an immediately following assistant row whose entire text matches it. Both rows count toward the history position.
 
 Static regression fixtures in `tests/test_command_ui.py` use the actual shared header, commands,
 Assistant and local styles with mocked APIs at 1440 and 480 pixels; no live harness or connected
