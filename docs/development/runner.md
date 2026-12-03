@@ -143,13 +143,16 @@ On Workers, expand the blocked worker and choose **Review in Terminal**. The ter
 the purpose, resolved working directory and exact command. Type `yes` to run it, or press
 Enter to cancel. Login prompts and browser authentication belong to the CLI. Roosta receives
 only the exit status. Exit zero queues this worker through the usual scheduler gates if
-the same proposal is still current. A failed, cancelled or interrupted review queues nothing.
+the same proposal, worker configuration, connection and directory are still current. A manual run
+revokes the open review’s retry even if the run is cancelled. Only one terminal review per worker
+can be open at a time. A failed, cancelled or interrupted review queues nothing.
 
-Connector blocks can offer the configured `msteams login` or `gh auth login` while the connector is signed out. Other login hints remain manual. For a missing
+Connector blocks can offer the configured `msteams login` or `gh auth login` while the connector is signed out. An expired verdict is rechecked before execution. After a successful login the queued worker checks sign-in again. Other login hints remain manual. For a missing
 registry package the worker can return `status: "blocked"`, a short single-line purpose in
 `summary`, and `details.command` as an argv array such as `["npm", "install", "yaml"]` or
 `["python3", "-I", "-m", "pip", "install", "requests"]`. Only one named package is accepted.
-Approval applies once, in the worker's directory inside the workspace. The local-only review
+Approval applies once, in the worker's directory inside the workspace. The npm invocation includes
+`--prefix` with that directory so npm cannot select a parent project. The local-only review
 endpoint accepts an existing proposal ID. Terminal on macOS and x-terminal-emulator on Linux
 launch a private review session. A runner restart requires a fresh review.
 

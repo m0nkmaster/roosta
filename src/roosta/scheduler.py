@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -230,6 +231,24 @@ def valid_purpose(text):
     return isinstance(text, str) and 0 < len(text) <= 500 and text.isprintable() and bool(text.strip())
 
 
+def execution_task(task: TaskConfig) -> TaskConfig:
+    if not task.connection:
+        try:
+            return replace(task, connection=ai_connections.get(connected=False)["id"])
+        except ValueError:
+            pass  # run_task reports the missing connection
+    return task
+
+
+def command_binding(task: TaskConfig) -> str:
+    return hashlib.sha256(json.dumps(asdict(task), sort_keys=True).encode()).hexdigest()
+
+
+def command_matches(offer, task):
+    return (offer.get("binding") == command_binding(task)
+            and offer.get("cwd") == command_directory(task.dir))
+
+
 def command_directory(directory):
     try:
         cwd = Path(directory).resolve(strict=True)
@@ -291,7 +310,8 @@ class TaskRunner:
         self._triggers: dict[str, asyncio.Event] = {}
         self._active_runs: dict[str, tuple[str, asyncio.Task, asyncio.Future, asyncio.Task]] = {}
         self._cancelled: set[str] = set()
-        self._command_retries: dict[str, tuple[TaskConfig, str]] = {}
+        self._terminal_reviews: set[str] = set()
+        self._command_retries: dict[str, dict] = {}
         self._writer_lock = asyncio.Lock()  # serialises workspace-writing tasks against each other only
         self._writer_holder: str | None = None
         self._writer_waiting: set[str] = set()
@@ -391,7 +411,8 @@ class TaskRunner:
         if not cwd or not valid_purpose(purpose) or not task.skill.isprintable():
             state.unblock = {}
             return
-        offer = dict(argv=argv, purpose=purpose, cwd=cwd, skill=task.skill, connector=connector)
+        offer = dict(argv=argv, purpose=purpose, cwd=cwd, skill=task.skill, connector=connector,
+                     binding=command_binding(task))
         if any(state.unblock.get(key) != value for key, value in offer.items()):
             state.unblock = dict(offer, id=uuid.uuid4().hex)
 
@@ -401,31 +422,50 @@ class TaskRunner:
 
         def available_task():
             if (not self._running or not admitted() or not offer or self._states.get(task_id) is not state
-                    or state.unblock is not offer or state.status != "blocked" or self.is_queued(task_id)):
+                    or state.unblock is not offer or offer["id"] != proposal_id
+                    or state.status != "blocked" or self.is_queued(task_id)):
                 return None
             try:
                 task = self._load_tasks_map().get(task_id)
             except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError, yaml.YAMLError):
                 return None
-            if not task or task.skill != offer["skill"] or command_directory(task.dir) != offer["cwd"]:
+            if not task:
+                return None
+            task = execution_task(task)
+            if not command_matches(offer, task):
+                state.unblock = {}
+                state.command_result = ""
+                self._save_state(state)
                 return None
             cid = offer["connector"]
-            if cid and (cid not in task.requires or self._connectors.login_offer([cid]) != (cid, offer["argv"])):
-                return None
+            if cid:
+                self._connectors.refresh()
+                connector = self._connectors.by_id.get(cid)
+                if cid not in task.requires or not connector or connector.login_argv != offer["argv"]:
+                    return None
             return task
 
         original = available_task()
-        if offer.get("id") != proposal_id or offer.get("reviewing") or not original:
+        if task_id in self._terminal_reviews or not original:
             raise ValueError("This worker command is no longer available for review.")
 
-        def current():
+        async def current():
+            cid = offer["connector"]
+            if cid:
+                await self._connectors.signed_out([cid])
+                if self._connectors.login_offer([cid]) != (cid, offer["argv"]):
+                    return False
             return available_task() == original
 
+        self._terminal_reviews.add(task_id)
         offer["reviewing"] = True
         state.command_result = "Review the command in Terminal."
         result = "Terminal did not confirm completion. Check Terminal before trying again."
-        retry = None
+        retry = False
         try:
+            if offer["connector"] and not await current():
+                result = "This worker command is no longer available for review."
+                raise ValueError(result)
             self._save_state(state)
             try:
                 code = await worker_terminal.review(offer["argv"], offer["purpose"], offer["cwd"], current)
@@ -438,12 +478,13 @@ class TaskRunner:
                 result = "Command cancelled or proposal expired."
             elif code:
                 result = f"Command failed (exit {code})."
-            elif current():
-                retry = original
+            elif available_task() == original:
+                retry = True
                 result = "Command succeeded. Worker retry queued."
             else:
                 result = "Command succeeded. The worker has already changed."
         finally:
+            self._terminal_reviews.discard(task_id)
             if self._states.get(task_id) is state and state.unblock is offer:
                 offer.pop("reviewing", None)
                 offer["id"] = uuid.uuid4().hex
@@ -462,7 +503,7 @@ class TaskRunner:
             if offer["connector"]:
                 self._connectors.forget_verdict(offer["connector"])
             self.trigger(task_id)
-            self._command_retries[task_id] = (retry, offer["cwd"])
+            self._command_retries[task_id] = offer
         return result
 
     def trigger(self, task_id: str) -> bool:
@@ -479,7 +520,7 @@ class TaskRunner:
             self._command_retries.pop(task_id, None)
             self._cancelled.discard(task_id)
             if state and state.unblock.get("reviewing"):
-                state.unblock = {**state.unblock, "reviewing": False, "id": uuid.uuid4().hex}
+                state.unblock["id"] = uuid.uuid4().hex
                 state.command_result = ""
             ev.set()  # already queued requests coalesce; running work is not run twice
         return True
@@ -707,9 +748,10 @@ class TaskRunner:
         if state.status == "running":  # a restart ended that run
             state.status = "idle"
         saved, state.unblock = state.unblock, {}  # Revalidate cached arguments and issue a fresh approval ID.
-        if state.status == "blocked" and isinstance(saved, dict) and not saved.get("connector"):
+        if state.status in ("blocked", "error") and isinstance(saved, dict) and saved and not saved.get("connector"):
+            task = execution_task(task)
             if (worker_terminal.package_command(saved.get("argv")) and saved.get("skill") == task.skill
-                    and saved.get("cwd") == command_directory(task.dir) and valid_purpose(saved.get("purpose"))):
+                    and command_matches(saved, task) and valid_purpose(saved.get("purpose"))):
                 self._offer_command(state, task, saved["argv"], saved["purpose"])
         if isinstance(saved, dict) and saved.get("reviewing"):
             state.command_result = "Review interrupted. Check Terminal before trying again."
@@ -738,18 +780,21 @@ class TaskRunner:
             if not triggered:
                 self._command_retries.pop(task_id, None)
             retry = self._command_retries.get(task_id)
-            if retry and retry != (task, command_directory(task.dir)):
+            if retry and not command_matches(retry, execution_task(task)):
                 self._triggers[task_id].clear()
                 self._command_retries.pop(task_id, None)
                 triggered = False
                 retry = None
-            if state.unblock and (state.unblock["skill"] != task.skill
-                                 or state.unblock["cwd"] != command_directory(task.dir)):
+            if state.unblock and not command_matches(state.unblock, execution_task(task)):
                 state.unblock = {}
                 state.command_result = ""
                 self._save_state(state)
             if not triggered and (state.unblock.get("reviewing")
                                   or (state.unblock and not state.unblock["connector"])):
+                if state.status == "error" and not state.unblock["connector"]:
+                    state.status = "blocked"
+                    state.last_error = state.unblock["purpose"]
+                    self._save_state(state)
                 await self._wait_or_trigger(task_id, self._poll_interval)
                 continue
 
@@ -805,13 +850,15 @@ class TaskRunner:
 
             registry = self._connectors
             down = await registry.signed_out(task.requires) if registry is not None and task.requires else []
-            if state.unblock.get("reviewing") or (not triggered and self.is_queued(task_id)):
+            if state.unblock.get("reviewing") and not self.is_queued(task_id):
+                continue
+            if not triggered and self.is_queued(task_id):
                 continue
             if down:
                 previous_offer = state.unblock
                 cid, argv = registry.login_offer(task.requires)
                 if argv:
-                    self._offer_command(state, task, argv, f"Sign in to {cid} for {task.skill}.", cid)
+                    self._offer_command(state, execution_task(task), argv, f"Sign in to {cid} for {task.skill}.", cid)
                 else:
                     state.unblock = {}
                 reason = "Waiting for sign-in: " + ", ".join(down)
@@ -877,19 +924,19 @@ class TaskRunner:
             async with lock_cm:
                 if self._states.get(task_id) is not state:
                     return
-                if retry and retry != (self._load_tasks_map().get(task_id), command_directory(task.dir)):
-                    self._triggers[task_id].clear()
-                    continue
+                if retry:
+                    latest = self._load_tasks_map().get(task_id)
+                    if latest:
+                        task = execution_task(latest)
+                    if not latest or not command_matches(retry, task):
+                        self._triggers[task_id].clear()
+                        continue
                 if task_id in self._cancelled:
                     self._cancelled.discard(task_id)
                     self._triggers[task_id].clear()
                 else:
-                    if not task.connection:
-                        # Bind once after the writer queue, before activity and execution.
-                        try:
-                            task = replace(task, connection=ai_connections.get(connected=False)["id"])
-                        except ValueError:
-                            pass  # run_task reports the missing connection
+                    if not retry:
+                        task = execution_task(task)
                     source = "manual" if self._triggers[task_id].is_set() else "scheduled"
                     self._triggers[task_id].clear()
                     state.unblock = {}

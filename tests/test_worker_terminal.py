@@ -1,7 +1,8 @@
 from contextlib import nullcontext
 import io
 import json
-from unittest.mock import Mock
+import shlex
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -60,7 +61,7 @@ def test_terminal_round_trip_rechecks_the_proposal_at_approval(tmp_path, monkeyp
         runner, terminal = socket.socketpair()
         with terminal:
             result, _ = await asyncio.gather(
-                worker_terminal.exchange(runner, "ticket", argv, "Connect Teams", tmp_path, lambda: current),
+                worker_terminal.exchange(runner, "ticket", argv, "Connect Teams", tmp_path, AsyncMock(return_value=current)),
                 asyncio.to_thread(worker_terminal.terminal_session, terminal, "ticket"),
             )
             return result
@@ -119,3 +120,24 @@ def test_model_package_proposal_needs_explicit_printable_purpose(purpose):
 def test_python_module_install_requires_isolated_imports():
     assert worker_terminal.package_command(["python3", "-I", "-m", "pip", "install", "yaml"])
     assert not worker_terminal.package_command(["python3", "-m", "pip", "install", "yaml"])
+
+def test_npm_preview_and_install_pin_the_nested_worker_directory(tmp_path, monkeypatch, capsys):
+    (tmp_path / "package.json").write_text('{"name":"parent"}')
+    directory = tmp_path / "nested worker"
+    directory.mkdir()
+    expected = ["npm", "--prefix", str(directory), "install", "yaml"]
+    request = dict(argv=["npm", "install", "yaml"], purpose="Read YAML", cwd=str(directory))
+    stream = Mock(readline=io.BytesIO(json.dumps(request).encode() + b"\nrun\n").readline)
+    channel = Mock()
+    channel.makefile.return_value = nullcontext(stream)
+
+    def approve(prompt):
+        assert shlex.split(capsys.readouterr().out.splitlines()[-1]) == expected
+        return "yes"
+
+    monkeypatch.setattr("builtins.input", approve)
+    monkeypatch.chdir(tmp_path)
+    run = Mock(return_value=Mock(returncode=0))
+    monkeypatch.setattr(worker_terminal.subprocess, "run", run)
+    worker_terminal.terminal_session(channel, "ticket")
+    run.assert_called_once_with(expected)

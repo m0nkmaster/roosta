@@ -2344,7 +2344,7 @@ def test_worker_command_review_retries_only_original_block(tmp_path, monkeypatch
         runner = make_runner(tmp_path, [worker, other], execute)
         async def review(command, purpose, cwd, current):
             assert (command, purpose, cwd) == (argv, "Read the YAML feed", str(tmp_path))
-            assert current()
+            assert await current()
             with pytest.raises(ValueError):
                 await runner.review_command(worker.id, proposal)
             if outcome == "unavailable":
@@ -2385,7 +2385,7 @@ def test_changed_connector_or_escaped_directory_revokes_review(tmp_path, monkeyp
     alias.symlink_to(root)
     worker = task_config.TaskConfig(id="reader", skill="read", dir=str(alias), requires=["gh"])
     monkeypatch.setattr(scheduler.paths, "WORKSPACE", root)
-    registry = connectors.Connectors([connectors.Connector("gh", login="gh auth login")])
+    registry = connectors.Connectors([connectors.Connector("gh", ["probe"], login="gh auth login")], clock=lambda: 0)
     runner = scheduler.TaskRunner(task_loader=lambda: [worker], cache_dir=tmp_path, connector_registry=registry)
     state = runner._states[worker.id] = runner._load_state(worker)
     state.status = "blocked"
@@ -2395,12 +2395,12 @@ def test_changed_connector_or_escaped_directory_revokes_review(tmp_path, monkeyp
     registry._cache["gh"] = (0, "auth-failed", "")
 
     async def review(_argv, _purpose, _cwd, current):
-        assert current()
+        assert await current()
         registry._cache["gh"] = (0, "success", "")
-        assert not current()
+        assert not await current()
         registry._cache["gh"] = (0, "auth-failed", "")
         registry.by_id["gh"] = connectors.Connector("gh", login="different login")
-        assert not current()
+        assert not await current()
         return None
 
     monkeypatch.setattr(scheduler.worker_terminal, "review", review)
@@ -2434,7 +2434,9 @@ def test_approved_connector_login_rechecks_signin_for_one_worker(tmp_path, monke
         monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
 
         async def review(argv, purpose, cwd, current):
-            assert current() and argv == ["msteams", "login"] and "reader" in purpose
+            assert await current() and argv == ["msteams", "login"] and "reader" in purpose
+            registry.forget_verdict("teams")
+            assert await registry.signed_out(["teams"]) == []
             return 0
 
         monkeypatch.setattr(scheduler.worker_terminal, "review", review)
@@ -2444,7 +2446,7 @@ def test_approved_connector_login_rechecks_signin_for_one_worker(tmp_path, monke
             proposal = runner.get_state("second")["unblock"]["id"]
             await runner.review_command("second", proposal)
             await wait_until(lambda: runner.get_state("second")["status"] == "success")
-            assert ran == ["second"] and checked == ["teams", "teams"]
+            assert ran == ["second"] and checked == ["teams"] * 3
             assert runner.get_state("first")["status"] == "blocked"
         finally:
             await runner.stop()
@@ -2482,12 +2484,15 @@ def test_worker_command_success_must_still_belong_to_worker(tmp_path, monkeypatc
 
     async def review(_argv, _purpose, _cwd, current):
         nonlocal admitted
-        assert current()
+        assert await current()
         if change == "config":
             tasks[0] = replace(worker, unrestricted=True)
         elif change == "manual":
             runner.trigger(worker.id)
-            runner.cancel_queued(worker.id)
+            assert runner.cancel_queued(worker.id)
+            assert state.unblock["reviewing"]
+            with pytest.raises(ValueError):
+                await runner.review_command(worker.id, state.unblock["id"])
         elif change == "storage":
             def fail(_state):
                 raise OSError("private path")
@@ -2497,7 +2502,7 @@ def test_worker_command_success_must_still_belong_to_worker(tmp_path, monkeypatc
             monkeypatch.setattr(scheduler.ai_connections, "CONNECTIONS_DIR", tmp_path)
         else:
             admitted = False
-        assert not current()
+        assert not await current()
         return 0
 
     monkeypatch.setattr(scheduler.worker_terminal, "review", review)
@@ -2529,9 +2534,8 @@ def test_worker_command_cache_validates_before_reoffer(tmp_path, monkeypatch):
     assert not runner._load_state(worker).unblock
 
 
-def test_command_retry_rechecks_worker_after_writer_queue(tmp_path, monkeypatch):
-    from dataclasses import replace
-
+@pytest.mark.parametrize("change", ["skill", "default connection", "unrestricted"])
+def test_command_retry_rechecks_worker_after_writer_queue(tmp_path, monkeypatch, change):
     async def scenario():
         ran = []
         argv = ["npm", "install", "yaml"]
@@ -2544,6 +2548,8 @@ def test_command_retry_rechecks_worker_after_writer_queue(tmp_path, monkeypatch)
             return 0
 
         tasks = [task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path), writer=True)]
+        default = "first"
+        monkeypatch.setattr(scheduler.ai_connections, "get", lambda *a, **k: {"id": default, "provider": "pi"})
         monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
         monkeypatch.setattr(scheduler.worker_terminal, "review", approve)
         runner = make_runner(tmp_path, tasks, execute)
@@ -2555,8 +2561,13 @@ def test_command_retry_rechecks_worker_after_writer_queue(tmp_path, monkeypatch)
                 await runner.review_command("reader", proposal)
                 assert runner.trigger("reader")
                 await wait_until(lambda: runner.waiting_behind("reader") == "other")
-                tasks[0] = replace(tasks[0], skill="replacement")
-            await wait_until(lambda: runner.get_state("reader")["skill"] == "replacement")
+                if change == "skill":
+                    tasks[0].skill = "replacement"
+                elif change == "unrestricted":
+                    tasks[0].unrestricted = True
+                else:
+                    default = "replacement"
+            await wait_until(lambda: not runner.is_queued("reader"))
             assert ran == ["read"] and not runner.is_queued("reader")
         finally:
             await runner.stop()
@@ -2579,5 +2590,109 @@ def test_worker_command_route_redacts_storage_failure(monkeypatch):
             assert response.status_code == 500
             assert "Check Terminal" in response.json()["error"]
             assert "private diagnostic" not in response.text
+
+    asyncio.run(scenario())
+
+@pytest.mark.parametrize("change", [{"unrestricted": True}, {"connection": "replacement"}])
+def test_config_edit_before_review_revokes_live_and_saved_offer(tmp_path, monkeypatch, change):
+    from dataclasses import replace
+    worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path), connection="original")
+    tasks = [worker]
+    runner = make_runner(tmp_path, tasks, None)
+    monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+    state = runner._states[worker.id] = runner._load_state(worker)
+    runner._running = True
+    state.status = "blocked"
+    runner._offer_command(state, worker, ["npm", "install", "yaml"], "Read YAML")
+    runner._save_state(state)
+    tasks[0] = replace(worker, **change)
+    assert not runner._load_state(tasks[0]).unblock
+    with pytest.raises(ValueError):
+        asyncio.run(runner.review_command(worker.id, state.unblock["id"]))
+    assert not state.unblock and not runner._command_retries
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_package_block_recovers_after_config_read_error(tmp_path, monkeypatch, edit):
+    async def scenario():
+        worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path))
+        broken = False
+
+        def load():
+            if broken:
+                raise ValueError("invalid task config")
+            return [worker]
+
+        async def execute(task):
+            if task.unrestricted:
+                return "success", {"summary": "done"}, "", ""
+            return "blocked", {"details": {"command": ["npm", "install", "yaml"]}}, "Read YAML", ""
+
+        monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+        runner = make_runner(tmp_path, [worker], execute, task_loader=load)
+        runner.start()
+        try:
+            state = runner._states[worker.id]
+            await wait_until(lambda: state.status == "blocked")
+            proposal = state.unblock["id"]
+            broken = True
+            await wait_until(lambda: state.status == "error")
+            worker.unrestricted = edit
+            broken = False
+            if edit:
+                worker.interval = 0
+                await wait_until(lambda: state.status == "success")
+                assert not state.unblock
+            else:
+                await wait_until(lambda: state.status == "blocked")
+                assert state.unblock["id"] == proposal and state.last_error == "Read YAML"
+                async def cancel(argv, purpose, cwd, current):
+                    assert await current()
+                    return None
+                monkeypatch.setattr(scheduler.worker_terminal, "review", cancel)
+                assert "cancelled" in await runner.review_command(worker.id, proposal)
+                assert state.run_count == 1
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("expire_at", ["open", "approve"])
+def test_expired_login_is_reprobed_before_execution(tmp_path, monkeypatch, expire_at):
+    from roosta import connectors
+    from unittest.mock import AsyncMock
+
+    async def scenario():
+        clock = 0
+        worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path), requires=["gh"])
+        checker = AsyncMock(side_effect=[("auth-failed", ""), ("success", "")])
+        registry = connectors.Connectors([connectors.Connector("gh", ["probe"], login="gh auth login")],
+                                         clock=lambda: clock, checker=checker)
+        runner = scheduler.TaskRunner(task_loader=lambda: [worker], cache_dir=tmp_path, connector_registry=registry)
+        monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+        state = runner._states[worker.id] = runner._load_state(worker)
+        state.status = "blocked"
+        runner._running = True
+        assert await registry.signed_out(["gh"])
+        cid, argv = registry.login_offer(["gh"])
+        runner._offer_command(state, worker, argv, "Read issues", cid)
+
+        async def review(_argv, _purpose, _cwd, current):
+            nonlocal clock
+            assert expire_at == "approve"
+            clock += connectors.CHECK_CACHE_SECONDS
+            assert not await current()
+            return None
+
+        monkeypatch.setattr(scheduler.worker_terminal, "review", review)
+        if expire_at == "open":
+            clock += connectors.CHECK_CACHE_SECONDS
+            assert registry.login_offer(["gh"]) == ("", [])
+            with pytest.raises(ValueError):
+                await runner.review_command(worker.id, state.unblock["id"])
+        else:
+            assert "cancelled" in await runner.review_command(worker.id, state.unblock["id"])
+        assert checker.await_count == 2 and not runner._command_retries
 
     asyncio.run(scenario())

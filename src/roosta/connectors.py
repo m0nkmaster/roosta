@@ -237,7 +237,8 @@ class Connectors:
         self.refresh()
         for cid in requires:
             connector = self.by_id.get(cid)
-            if connector and self._cache.get(cid, (0, "", ""))[1] == "auth-failed":
+            cached = self._cache.get(cid)
+            if connector and cached and self._clock() - cached[0] < CHECK_CACHE_SECONDS and cached[1] == "auth-failed":
                 if connector.login_argv:
                     return cid, connector.login_argv
         return "", []

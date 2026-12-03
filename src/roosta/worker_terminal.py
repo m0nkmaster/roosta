@@ -32,7 +32,10 @@ def terminal_session(channel, ticket):
     with channel.makefile("rwb", buffering=0) as stream:
         stream.write(ticket.encode() + b"\n")
         request = json.loads(stream.readline())
-        print(request["purpose"], "Directory: " + request["cwd"], shlex.join(request["argv"]), sep="\n")
+        proposed = request["argv"]
+        argv = (["npm", "--prefix", request["cwd"], *proposed[1:]]
+                if proposed[:2] == ["npm", "install"] else proposed)
+        print(request["purpose"], "Directory: " + request["cwd"], shlex.join(argv), sep="\n")
         if input("Run this command? Type yes to approve, or press Enter to cancel: ") != "yes":
             stream.write(b"cancel\n")
             return
@@ -44,8 +47,7 @@ def terminal_session(channel, ticket):
             os.chdir(request["cwd"])
             if str(Path.cwd()) != request["cwd"]:
                 raise OSError("Working directory changed")
-            argv = request["argv"]
-            if package_command(argv) and os.path.lexists(argv[-1]):
+            if package_command(proposed) and os.path.lexists(argv[-1]):
                 raise OSError("A local path shadows the registry package")
             code = subprocess.run(argv).returncode
         except OSError:
@@ -82,7 +84,7 @@ async def exchange(peer, ticket, argv, purpose, cwd, current):
             return None
         if decision != b"approve\n":
             raise OSError("Terminal disconnected")
-        if not current():
+        if not await current():
             return None
         writer.write(b"run\n")
         result = await reader.readline()
