@@ -1,4 +1,5 @@
 """Actual shared header/Assistant scripts with local styles and in-memory API fixtures."""
+import asyncio
 import json
 import re
 import subprocess
@@ -6,9 +7,10 @@ import subprocess
 import pytest
 from chrome_probe import run_probe
 from test_columns import STATIC, chrome_path
+from test_commands import catalogue, skill
 
 
-def fixture_page(tmp_path, handoff=False, pending=False, project=False, without_commands=False):
+def fixture_page(tmp_path, handoff=False, pending=False, project=False, without_commands=False, card_probe=False, history_turn=None):
     data = {
         'workers': [{'id': 'gardener', 'name': 'Garden keeper', 'skill': 'workspace-gardener', 'status': 'idle'},
                     {'id': 'assistant', 'name': 'Assistant', 'skill': 'assistant', 'status': 'running'}],
@@ -539,6 +541,100 @@ window.addEventListener('load',async()=>{
  const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
 });
 """
+    if card_probe:
+        probe = r"""
+window.addEventListener('load',async()=>{
+ const settle=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
+ let error=null;
+ try{
+  await settle();
+  const id=activeId, title='Document <<<STATE>>> syntax', prose='The <<<REMIND>>> marker is shown below.';
+  streamEvents=[
+    {kind:'text',text:prose+'\n```json\n<<<PAUSE>>>{"kind":"message"}\n```'},
+    {kind:'pause',prose,payload:{kind:'message',draft:'Hello',target:'Sam',card_notes:['Added to your board: '+title]}},
+    {kind:'_close'}
+  ];
+  state.document.items=[{id:'remind-now',title,action_type:'task'}];
+  state.document.later=[{id:'remind-later',title:'Future card',snoozed_until:'2030-01-01T10:00:00Z'}];
+  const field=document.querySelector('#input');
+  field.value='Create a card';field.focus();
+  field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  await settle();
+  const bubble=convo(id).log.querySelector('.msg.ai:last-child .bubble');
+  if(!bubble || !bubble.textContent.includes('Added to your board: '+title) ||
+     !bubble.textContent.includes(prose) || /<<<PAUSE>>>|```/.test(bubble.textContent))throw Error('Missing receipt or visible control');
+  const reloaded=document.createElement('div'), saved=prose+'\n\nAdded to your board: '+title;
+  renderMessages(reloaded,id,[{role:'assistant',text:saved}]);
+  if(!reloaded.querySelector('.bubble').textContent.includes(saved))throw Error('Reload lost literal markers');
+  const draft=bubble.querySelector('.approval-draft'), send=bubble.querySelector('.aps');
+  draft.focus();if(document.activeElement!==draft || draft.value!=='Hello')throw Error('Draft unavailable');
+  send.focus();if(document.activeElement!==send || send.textContent!=='Send')throw Error('Approval unavailable');
+  if(requests.some(r=>r.url.endsWith('/approve')))throw Error('Unexpected send');
+  if(bubble.scrollWidth>bubble.clientWidth+1)throw Error('Card overflows bubble');
+  streamEvents=[{kind:'error',payload:{reason:'Could not save board card: Retry.',card_notes:[]}},{kind:'_close'}];
+  openItem(mintChatId());
+  const retry=document.querySelector('#input');retry.value='Retry the card';
+  retry.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await settle();
+  if(!convo(activeId).log.querySelector('.msg.ai:last-child .err-line')?.textContent.includes('Could not save'))
+    throw Error('Missing failure message');
+  document.querySelector('#tab-inbox').click();
+  if(document.querySelector('[data-id="remind-now"] .t')?.textContent!==title ||
+     document.querySelector('.later-title')?.textContent!=='Future card')throw Error('Board did not refresh');
+ }catch(e){error=e.stack||e.message;}
+ const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
+});
+"""
+    if history_turn:
+        probe = 'const turn=' + json.dumps(history_turn) + ';' + r"""
+window.addEventListener('load',async()=>{
+ let error=null;
+ try{
+  const settle=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
+  await settle();
+  const id=turn.body?.item_id||mintChatId();openItem(id);
+  streamEvents=turn.events;
+  state.chat_histories[id]=turn.history;
+  const [user,assistant]=turn.history;
+  if(turn.body) await send(id,user.text,{invocation:turn.body.invocation,draft_token:turn.body.draft_token});
+  else{
+    const input=document.querySelector('#input');
+    input.value=user.text;
+    input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  }
+  await settle();
+  const log=()=>convo(id).log;
+  const failures=()=>log().textContent.split(assistant.text).length-1;
+  for(let i=0;i<2;i++){
+    await load();
+    if(failures()!==1 || convo(id).historyCount!==2)throw Error('Duplicated or missing failure after refresh');
+  }
+  delete convos[id];openItem(id);
+  if(failures()!==1 || convo(id).historyCount!==2)throw Error('Duplicated or missing failure on reopen');
+  if(turn.body){
+    const card='Added to your board: Check notes';
+    const bubbles=()=>[...log().querySelectorAll('.msg .bubble')].map(b=>b.textContent);
+    const check=expected=>{
+      if(JSON.stringify(bubbles())!==JSON.stringify(expected) ||
+         convo(id).historyCount!==state.chat_histories[id].length)throw Error(JSON.stringify(bubbles()));
+    };
+    const receipt=user.text+assistant.text;
+    check([receipt]);
+    state.chat_histories[id]=[user];await load();delete convos[id];openItem(id);
+    check([receipt]);
+    state.chat_histories[id]=[user,assistant];await load();
+    check([receipt]);
+    const note={...assistant,text:card+'\n\n'+assistant.text};
+    state.chat_histories[id]=[user,note,assistant];await load();delete convos[id];openItem(id);
+    check([receipt,note.text,assistant.text]);
+    const slice=document.createElement('div');
+    chatHistories[id]=turn.history;
+    renderHistory(slice,id,1);
+    if(slice.textContent.split(assistant.text).length!==2)throw Error('Missing failure in a partial history');
+  }
+ }catch(e){error=e.stack||e.message;}
+ const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
+});
+"""
     (tmp_path / 'nav.js').write_text(nav)
     source = source.replace('/static/nav-count.js', (tmp_path / 'nav.js').as_uri())
     source = source.replace('/static/', STATIC.as_uri() + '/')
@@ -551,6 +647,65 @@ window.addEventListener('load',async()=>{
 @pytest.mark.parametrize('width', [1440, 480])
 def test_shared_command_interactions(tmp_path, width):
     result = run_probe(chrome_path(), fixture_page(tmp_path), width, 900, 'command-result')
+    assert result['error'] is None, result
+
+
+@pytest.mark.parametrize('width', [1440, 480])
+def test_chat_card_receipt_and_approval(tmp_path, width):
+    result = run_probe(chrome_path(), fixture_page(tmp_path, card_probe=True), width, 900, 'command-result')
+    assert result['error'] is None, result
+
+
+@pytest.mark.parametrize('width', [1440, 480])
+def test_actor_error_after_board_refresh(tmp_path, monkeypatch, fake_chat_connection, width):
+    from test_board import card_turn
+
+    router, events = card_turn(monkeypatch, tmp_path, 'Partial answer.\n<<<ERROR>>>{"reason":"private"}')
+    history = router.conversation_history("item-1")
+    assert [row["text"] for row in history[1:]] == ["The Assistant could not finish this reply."]
+    page = fixture_page(tmp_path, history_turn={"events": [*events, {"kind": "_close"}], "history": history})
+    assert run_probe(chrome_path(), page, width, 900, 'command-result')['error'] is None
+
+
+@pytest.mark.parametrize('width', [1440, 480])
+def test_failed_project_refresh_reopen(tmp_path, catalogue, monkeypatch, fake_chat_connection, width):
+    from httpx import ASGITransport, AsyncClient
+    from roosta import ai_backend, app as appmod
+    from test_chat_context import router_at
+
+    workspace, _, core = catalogue
+    skill(core, 'project-refresh')
+    project = 'projects/pilot/README.md'
+    readme = workspace / project
+    readme.parent.mkdir(parents=True)
+    readme.write_text('# Pilot')
+    item = 'chat:0123456789ab'
+    body = dict(item_id=item, message='Refresh notes', invocation={'project': project}, draft_token='draft')
+    monkeypatch.setattr(appmod, 'chat_router', router_at(workspace))
+    monkeypatch.setattr(appmod, 'setup_item', lambda board: None)
+
+    async def stream(run, prompt):
+        run.prompt_dispatched = True
+        content = [{'type': 'text', 'text': '<<<ERROR>>>{"reason":"Provider stopped"}'}]
+        yield json.dumps({'type': 'assistant', 'timestamp_ms': 1, 'message': {'content': content}})
+
+    monkeypatch.setattr(ai_backend, 'stream', stream)
+
+    async def invoke():
+        async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url='http://localhost') as client:
+            response = await client.post('/api/board/chat', json=body)
+            assert response.status_code == 200
+            replay = await client.post('/api/board/chat', json=body)
+            assert replay.status_code == 503 and replay.headers['Roosta-Invocation-Receipt'] == body['draft_token']
+            events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
+            history = router_at(workspace).conversation_history(item)
+            user, assistant = history
+            assert assistant['text'] == 'The Assistant could not finish this reply.'
+            assert user['invocation_failure'] == replay.json() == {'error': assistant['text']}
+            return dict(body=body, events=events, history=history)
+
+    page = fixture_page(tmp_path, history_turn=asyncio.run(invoke()))
+    result = run_probe(chrome_path(), page, width, 900, 'command-result')
     assert result['error'] is None, result
 
 
