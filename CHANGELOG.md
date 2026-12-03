@@ -2,6 +2,12 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.29.9 - 2026-12-03
+
+- Worker login approval rechecks the connector definition. Removing a worker during an approved command preserves its Terminal result and prevents an automatic retry.
+- Workers reject output too deeply nested to restore. Re-added workers can start after their broken cache is removed.
+- Settings offers Retry disconnect after a failed CLI logout.
+
 ## 0.29.8 - 2026-12-03
 
 - Pending worker command reviews survive a missing AI settings file. Removing the account from readable settings withdraws the offer.

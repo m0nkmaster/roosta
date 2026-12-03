@@ -198,7 +198,11 @@ async def run_task(
     except (ValueError, OSError) as exc:
         return "error", {}, str(exc), run.session_id if run is not None else (session_id or "")
     text = run.text(stdout)
-    output = parse_task_output(text)
+    try:
+        output = parse_task_output(text)
+        worker_cache.check_depth(output, depth=1)  # last_output sits inside the cache object.
+    except (RecursionError, ValueError):
+        return "error", {}, "Worker output is too deeply nested or invalid JSON.", run.session_id
     status = TASK_STATUS_ALIASES.get(str(output.get("status", "")).strip().lower(), output.get("status"))
     if status == "blocked" and isinstance(output.get("details"), dict):
         purpose = output.get("summary")
@@ -448,13 +452,13 @@ class TaskRunner:
         state = self._states.get(task_id)
         offer = state.unblock if state else {}
 
-        def available_task(*, revoke_mismatch=True):
+        def available_task(*, revoke_mismatch=True, tasks=None):
             if (not self._running or not admitted() or not offer or self._states.get(task_id) is not state
                     or state.unblock is not offer or offer["id"] != proposal_id
                     or state.status != "blocked" or self.is_queued(task_id)):
                 return None
             try:
-                task = self._load_tasks_map().get(task_id)
+                task = (self._load_tasks_map() if tasks is None else tasks).get(task_id)
                 if not task:
                     if revoke_mismatch and not offer.get("granted"):
                         self._revoke_offer(state)
@@ -484,7 +488,7 @@ class TaskRunner:
                 await self._connectors.signed_out([cid])
                 if self._connectors.login_offer([cid]) != (cid, offer["argv"]):
                     return False
-            return available_task() == original
+            return available_task() == original and (not cid or self._connectors.by_id.get(cid) == connector)
 
         async def grant():
             nonlocal result
@@ -506,6 +510,7 @@ class TaskRunner:
         result = "Terminal did not confirm completion. Check Terminal before trying again."
         retry = False
         code = None
+        removed_after_grant = False
         try:
             if offer["connector"] and not await current():
                 result = "This worker command is no longer available for review."
@@ -526,20 +531,26 @@ class TaskRunner:
                 result = "Command succeeded. Automatic retry was not queued. You can run the worker manually."
                 if offer["connector"]:
                     self._connectors.forget_verdict(offer["connector"])
+            if code is not None:
                 try:
-                    retry = available_task(revoke_mismatch=False) == original
+                    tasks = self._load_tasks_map()
+                    removed_after_grant = offer.get("granted") and task_id not in tasks
+                    retry = (code == 0 and not state.command_needs_manual_run
+                             and available_task(revoke_mismatch=False, tasks=tasks) == original)
                 except Exception:
-                    log.exception("Task %s: could not verify automatic retry after command success", task_id)
+                    log.exception("Task %s: could not verify worker after command completion", task_id)
                 if retry:
                     result = "Command succeeded. Worker retry queued."
         finally:
             self._terminal_reviews.discard(task_id)
-            if self._states.get(task_id) is state and state.unblock is offer:
+            if task_id not in self._states and offer.get("granted"):
+                removed_after_grant = True
+            if removed_after_grant or (self._states.get(task_id) is state and state.unblock is offer):
                 offer.pop("reviewing", None)
                 offer["id"] = uuid.uuid4().hex
                 if offer.get("granted") and task_id in self._triggers:
                     self._triggers[task_id].clear()
-                if result == UNCERTAIN_COMMAND:
+                if removed_after_grant or state.command_needs_manual_run or result == UNCERTAIN_COMMAND:
                     state.last_error = result
                     state.command_needs_manual_run = True
                     state.status = "error"
@@ -711,8 +722,9 @@ class TaskRunner:
     def _reconcile_absent_cache(self, parent, task_id):
         state = self._states.get(task_id)
         if state is not None:
-            if ((state.unblock and not state.unblock.get("granted"))
-                    or task_id in self._dormant_offers):
+            if state.unblock.get("granted"):
+                state.command_needs_manual_run = True
+            elif state.unblock or task_id in self._dormant_offers:
                 self._revoke_offer(state, parent)
             return
         try:
@@ -733,7 +745,7 @@ class TaskRunner:
             tasks = self._load_tasks()
             self._revoke_absent_offers(tasks)
             for task in tasks:
-                if task.id not in self._states:
+                if task.id not in self._states and task.id not in self._terminal_reviews:
                     log.info("Config changed: new task %s, spawning", task.id)
                     self._spawn(task)
         except Exception as e:
@@ -828,8 +840,6 @@ class TaskRunner:
             try:
                 data = worker_cache.read(parent, task.id)
             except FileNotFoundError:
-                if pending:
-                    raise
                 data = {}
             if pending:
                 worker_cache.revoke(parent, task.id, data)
@@ -919,6 +929,7 @@ class TaskRunner:
         data = asdict(state)
         if state.id in self._dormant_offers:
             data["unblock"] = self._dormant_offers[state.id]
+        worker_cache.check_depth(data)
         with worker_cache.directory(self._cache_dir, parent) as directory:
             worker_cache.write(directory, worker_cache.filename(state.id, ".json"), json.dumps(data, indent=2))
 

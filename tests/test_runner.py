@@ -2415,6 +2415,41 @@ def test_worker_command_review_retries_only_original_block(tmp_path, monkeypatch
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("exit_code", [0, 7])
+@pytest.mark.parametrize("removal", ["dashboard", "schedule", "reconciled"])
+def test_removed_worker_saves_terminal_outcome(tmp_path, monkeypatch, command_account, exit_code, removal):
+    worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path))
+    tasks = [worker]
+    runner = make_runner(tmp_path, tasks, None)
+    monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+    monkeypatch.setattr(scheduler.paths, "STATE_DIR", tmp_path / "state")
+    runner._tasks_file.write_text("tasks:\n  - id: reader\n    skill: read\n")
+    state = runner._states[worker.id] = runner._load_state(worker)
+    runner._running = True
+    state.status = "blocked"
+    runner._offer_command(state, scheduler.execution_task(worker), ["npm", "install", "yaml"], "Read YAML")
+
+    async def review(argv, purpose, cwd, grant):
+        assert await grant()
+        tasks.clear()
+        if removal == "dashboard":
+            assert runner.remove(worker.id)
+            tasks.append(worker)
+            runner._spawn_new_tasks()  # Re-add the same ID before Terminal reports its exit.
+        elif removal == "reconciled":
+            runner._spawn_new_tasks()
+            tasks.append(worker)
+        return exit_code
+
+    monkeypatch.setattr(scheduler.worker_terminal, "review", review)
+    result = asyncio.run(runner.review_command(worker.id, state.unblock["id"]))
+    restored = runner._load_state(worker)
+    assert ("exit 7" if exit_code else "succeeded") in result
+    assert restored.command_result == result
+    assert restored.command_needs_manual_run and not restored.unblock
+    assert not runner.is_queued(worker.id) and not runner._command_retries
+
+
 def test_changed_connector_or_escaped_directory_revokes_review(tmp_path, monkeypatch, command_account):
     from roosta import connectors
     root = tmp_path / "workspace"
@@ -2433,12 +2468,17 @@ def test_changed_connector_or_escaped_directory_revokes_review(tmp_path, monkeyp
     registry._cache["gh"] = (0, "auth-failed", "")
 
     async def review(_argv, _purpose, _cwd, current):
-        assert await current()
+        original = registry.by_id["gh"]
         registry._cache["gh"] = (0, "success", "")
         assert not await current()
         registry._cache["gh"] = (0, "auth-failed", "")
+        registry.by_id["gh"] = connectors.Connector("gh", ["replacement"], login="gh auth login")
+        assert not await current()
+        assert not json.loads((tmp_path / "reader.json").read_text())["unblock"].get("granted")
         registry.by_id["gh"] = connectors.Connector("gh", login="different login")
         assert not await current()
+        registry.by_id["gh"] = original
+        assert await current()
         return None
 
     monkeypatch.setattr(scheduler.worker_terminal, "review", review)
@@ -3491,7 +3531,8 @@ def test_unreadable_cache_waits_for_reconciliation(tmp_path, monkeypatch, fault)
 
 
 @pytest.mark.parametrize("special", ["directory", "fifo"])
-def test_removed_worker_special_cache_revokes_after_repair(tmp_path, monkeypatch, special):
+@pytest.mark.parametrize("replace_cache", [False, True])
+def test_removed_worker_special_cache_revokes_after_repair(tmp_path, monkeypatch, special, replace_cache):
     worker = task_config.TaskConfig(id="reader", skill="read")
     runner = make_runner(tmp_path, [], None)
     cache = runner._cache_dir
@@ -3515,10 +3556,12 @@ def test_removed_worker_special_cache_revokes_after_repair(tmp_path, monkeypatch
         path.rmdir()
     else:
         path.unlink()
-    path.write_text('{"run_count":3,"unblock":{"purpose":"old proposal"}}')
+    if replace_cache:
+        path.write_text('{"run_count":3,"unblock":{"purpose":"old proposal"}}')
     restarted = make_runner(tmp_path, [worker], None)
-    assert restarted._load_state(worker).run_count == 3
-    assert json.loads(path.read_text())["unblock"] == {}
+    assert restarted._load_state(worker).run_count == (3 if replace_cache else 0)
+    if replace_cache:
+        assert json.loads(path.read_text())["unblock"] == {}
     assert not (cache / "reader.revoke").exists()
 
 
@@ -3667,3 +3710,24 @@ def test_revocation_reports_failure_to_save_cache_and_marker(tmp_path, monkeypat
     runner._revoke_offer(state)
     assert state.status == "error" and "Cannot save command revocation" in state.last_error
     assert worker.id in runner._pending_revocations
+
+
+@pytest.mark.parametrize("arrays", [126, 127, 1500])
+def test_model_output_fits_restorable_worker_cache(tmp_path, monkeypatch, arrays):
+    text = '{"status":"success","details":' + "[" * arrays + "0" + "]" * arrays + "}"
+    fake_connection_run(monkeypatch, f"<task-output>{text}</task-output>")
+    worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path))
+    runner = make_runner(tmp_path, [worker], scheduler.run_task)
+
+    async def scenario():
+        runner.start()
+        try:
+            await wait_until(lambda: runner._states[worker.id].run_count)
+            restored = runner._load_state(worker)
+            assert restored.status == ("success" if arrays == 126 else "error")
+            if arrays > 126:
+                assert "deep" in restored.last_error and "details" not in restored.last_output
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())

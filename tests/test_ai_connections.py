@@ -2324,6 +2324,7 @@ def test_account_edits_wait_for_cli_logout(accounts, monkeypatch, returncode):
     monkeypatch.setattr(ai_backend, "connection_env", lambda _: {"PI_CODING_AGENT_DIR": "/unused"})
 
     async def scenario():
+        nonlocal returncode
         started, release = asyncio.Event(), asyncio.Event()
 
         class Logout:
@@ -2348,7 +2349,13 @@ def test_account_edits_wait_for_cli_logout(accounts, monkeypatch, returncode):
         finally:
             release.set()
         assert (await logout).status_code == (400 if returncode else 200)
-        assert not connections.get(cid, connected=False)["connected"]
+        saved = connections.get(cid, connected=False)
+        assert not saved["connected"]
+        assert saved["credential_cleanup_pending"] == bool(returncode)
+        if returncode:
+            returncode = 0
+            assert (await app.api_ai_disconnect(cid)).status_code == 200
+            assert not connections.get(cid, connected=False)["credential_cleanup_pending"]
         assert (await app.api_ai_change(cid, {})).status_code == 200
 
     asyncio.run(scenario())

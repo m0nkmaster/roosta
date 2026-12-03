@@ -656,11 +656,10 @@ async def api_ai_disconnect(connection_id: str):
             binary = ai_runtime.find(ai_connections.engine(connection["provider"]))
             if not binary:
                 raise ValueError("Repair the runtime before signing this account out")
-        key_cleanup = connection["auth"] == "api_key"
-        ai_connections.update(connection_id, connected=False, tested=False, credential_cleanup_pending=key_cleanup)
-        if key_cleanup:
+        cleanup = connection["auth"] in ("api_key", "cli")
+        ai_connections.update(connection_id, connected=False, tested=False, credential_cleanup_pending=cleanup)
+        if connection["auth"] == "api_key":
             ai_connections.forget_credential(connection)
-            ai_connections.update(connection_id, credential_cleanup_pending=False)
         ai_settings.jobs.pop(connection_id, None)
         if connection["auth"] == "cli":
             env = ai_backend.connection_env(connection)
@@ -677,6 +676,8 @@ async def api_ai_disconnect(connection_id: str):
                     await ai_backend.terminate(proc)
             finally:
                 ai_settings.jobs.pop(connection_id, None)
+        if cleanup:
+            ai_connections.update(connection_id, credential_cleanup_pending=False)
         return ai_settings_result({"ok": True, "affected": affected})
     except ValueError as exc:
         return ai_settings_result({"error": str(exc)}, 400)
