@@ -2511,7 +2511,7 @@ def test_worker_command_success_must_still_belong_to_worker(tmp_path, monkeypatc
         with pytest.raises(OSError):
             asyncio.run(job)
     else:
-        assert "changed" in asyncio.run(job)
+        assert "not queued" in asyncio.run(job)
     assert not runner.is_queued(worker.id)
     assert not runner._command_retries
 
@@ -2520,15 +2520,24 @@ def test_worker_command_cache_validates_before_reoffer(tmp_path, monkeypatch):
     worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path))
     runner = make_runner(tmp_path, [worker], None)
     monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+    default = "a" * 32
+    monkeypatch.setattr(scheduler.ai_connections, "get", lambda **_: {"id": default})
     state = runner._load_state(worker)
     state.status = "blocked"
-    runner._offer_command(state, worker, ["npm", "install", "yaml"], "Read YAML")
+    runner._offer_command(state, scheduler.execution_task(worker), ["npm", "install", "yaml"], "Read YAML")
     state.unblock["reviewing"] = True
+    state.command_result = "Review the command in Terminal."
     runner._save_state(state)
     restored = runner._load_state(worker)
     assert restored.unblock["id"] != state.unblock["id"]
     assert restored.unblock["purpose"] == "Read YAML" and not restored.unblock.get("reviewing")
     assert "interrupted" in restored.command_result.lower()
+    default = "b" * 32
+    revoked = runner._load_state(worker)
+    assert not revoked.unblock and not revoked.command_result
+    default = "a" * 32
+    restored = runner._load_state(worker)
+    assert not restored.unblock and not restored.command_result
     state.unblock["argv"] = ["unsupported"]
     runner._save_state(state)
     assert not runner._load_state(worker).unblock
@@ -2610,6 +2619,35 @@ def test_config_edit_before_review_revokes_live_and_saved_offer(tmp_path, monkey
     with pytest.raises(ValueError):
         asyncio.run(runner.review_command(worker.id, state.unblock["id"]))
     assert not state.unblock and not runner._command_retries
+
+
+def test_successful_command_consumed_if_default_unreadable_after_approval(tmp_path, monkeypatch):
+    worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path))
+    settings = tmp_path / "connections.json"
+    account = {"id": "a" * 32, "provider": "anthropic"}
+    original = json.dumps({"default": account["id"], "connections": [account]})
+    settings.write_text(original)
+    monkeypatch.setattr(scheduler.ai_connections, "CONNECTIONS_FILE", settings)
+    monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+    runner = make_runner(tmp_path, [worker], None)
+    state = runner._states[worker.id] = runner._load_state(worker)
+    runner._running = True
+    runner._triggers[worker.id] = asyncio.Event()
+    state.status = "blocked"
+    runner._offer_command(state, scheduler.execution_task(worker), ["npm", "install", "yaml"], "Read YAML")
+
+    async def approve(argv, purpose, cwd, current):
+        assert await current()
+        settings.write_text("{")
+        return 0
+
+    monkeypatch.setattr(scheduler.worker_terminal, "review", approve)
+    result = asyncio.run(runner.review_command(worker.id, state.unblock["id"]))
+    assert not state.unblock and not runner.is_queued(worker.id) and not runner._command_retries
+    settings.write_text(original)
+    restored = runner._load_state(worker)
+    assert not restored.unblock and restored.command_result == result
+    assert "Command succeeded" in result and "not queued" in result and "manually" in result
 
 
 def test_default_connection_read_error_preserves_command_review(tmp_path, monkeypatch):

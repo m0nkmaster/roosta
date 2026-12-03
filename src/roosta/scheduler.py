@@ -462,6 +462,7 @@ class TaskRunner:
         state.command_result = "Review the command in Terminal."
         result = "Terminal did not confirm completion. Check Terminal before trying again."
         retry = False
+        code = None
         try:
             if offer["connector"] and not await current():
                 result = "This worker command is no longer available for review."
@@ -482,21 +483,18 @@ class TaskRunner:
                 retry = True
                 result = "Command succeeded. Worker retry queued."
             else:
-                result = "Command succeeded. The worker has already changed."
+                result = "Command succeeded. Automatic retry was not queued. You can run the worker manually."
         finally:
             self._terminal_reviews.discard(task_id)
             if self._states.get(task_id) is state and state.unblock is offer:
                 offer.pop("reviewing", None)
                 offer["id"] = uuid.uuid4().hex
-                if retry:
+                if code == 0:
                     state.unblock = {}
-                    state.command_result = "Command succeeded."
-                else:
-                    state.command_result = result
+                state.command_result = "Command succeeded." if retry else result
                 try:
                     self._save_state(state)
                 except OSError:
-                    state.unblock = offer
                     state.command_result = "Could not save the command review. Check Terminal."
                     raise
         if retry:
@@ -748,18 +746,25 @@ class TaskRunner:
         if state.status == "running":  # a restart ended that run
             state.status = "idle"
         saved, state.unblock = state.unblock, {}  # Revalidate cached arguments and issue a fresh approval ID.
-        if state.status in ("blocked", "error") and isinstance(saved, dict) and saved and not saved.get("connector"):
-            if (worker_terminal.package_command(saved.get("argv")) and saved.get("skill") == task.skill
-                    and valid_purpose(saved.get("purpose")) and saved.get("binding")
-                    and saved.get("cwd") == command_directory(task.dir)):
-                try:
-                    bound = execution_task(task)
-                except ValueError:
-                    bound = None  # Review and polling will recheck the saved binding.
-                if bound is None or saved["binding"] == command_binding(bound):
-                    self._offer_command(state, task, saved["argv"], saved["purpose"], binding=saved["binding"])
         if isinstance(saved, dict) and saved.get("reviewing"):
             state.command_result = "Review interrupted. Check Terminal before trying again."
+        if (state.status in ("blocked", "error") and isinstance(saved, dict) and not saved.get("connector")
+                and worker_terminal.package_command(saved.get("argv")) and valid_purpose(saved.get("purpose"))
+                and saved.get("binding")):
+            cwd = command_directory(task.dir)
+            if saved.get("skill") == task.skill:
+                if cwd is None:
+                    return state
+                if saved.get("cwd") == cwd:
+                    try:
+                        bound = execution_task(task)
+                    except ValueError:
+                        bound = None  # Review and polling will recheck the saved binding.
+                    if bound is None or saved["binding"] == command_binding(bound):
+                        self._offer_command(state, task, saved["argv"], saved["purpose"], binding=saved["binding"])
+                        return state
+            state.command_result = ""
+            self._save_state(state)
         return state
 
     def _save_state(self, state: TaskState) -> None:

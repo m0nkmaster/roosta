@@ -142,11 +142,13 @@ per-connection `issue-grants.json` files.
 On Workers, expand the blocked worker and choose **Review in Terminal**. The terminal shows
 the purpose, resolved working directory and exact command. Type `yes` to run it, or press
 Enter to cancel. Login prompts and browser authentication belong to the CLI. Roosta receives
-only the exit status. Exit zero queues this worker through the usual scheduler gates if
+only the exit status. Exit zero consumes the proposal even if settings become unreadable.
+Roosta queues this worker through the usual scheduler gates if
 the same proposal, worker configuration, connection and directory are still current. A manual run
 revokes the open review’s retry even if the run is cancelled. Only one terminal review per worker
 can be open at a time. If the default AI connection settings cannot be read, the review is refused.
-The same offer can be reviewed once the settings are readable and the worker still matches.
+A pending offer can be reviewed once the settings are readable and the worker still matches.
+A confirmed configuration mismatch revokes the offer across restarts.
 A failed, cancelled or interrupted review queues nothing.
 
 Connector blocks can offer the configured `msteams login` or `gh auth login` while the connector is signed out. An expired verdict is rechecked before execution. After a successful login the queued worker checks sign-in again. Other login hints remain manual. For a missing
