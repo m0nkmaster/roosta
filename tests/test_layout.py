@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 import shutil
+import subprocess
 
 import pytest
 
@@ -172,3 +173,39 @@ new MutationObserver((_, observer) => {
         assert expected in copy["text"]
     assert "/installed/skills/setup/SKILL.md" in copy["ask"]
     assert "review-claude/actor" in copy["ask"] and ".roosta/skill-forks/sender" in copy["ask"]
+
+
+@pytest.mark.parametrize('width', [1280, 390])
+def test_assistant_rail_keyboard_during_stream(chrome, tmp_path, width):
+    source = (STATIC / 'assistant.html').read_text()
+    source = re.sub(r'<script src="https://[^"]+"></script>', '', source)
+    source = source.replace('<script src="/static/nav-count.js" defer></script>',
+                            '<script>' + (STATIC / 'nav-count.js').read_text() + '</script>')
+    mock = """
+window.setInterval = () => 0;
+const thread = 'chat:0123456789ab';
+let controller, submissions = [];
+function chunk(text) {
+  const event = {item_id:thread, run_id:'fixture-run', kind:'text', text};
+  controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(event) + '\\n\\n'));
+}
+window.fetch = async (url, options) => {
+  if (url.startsWith('/api/board?')) return Response.json({
+    agent_up:true, document:{items:[]}, chats:[{id:thread, preview:'Release checklist'}],
+    chat_histories:{[thread]:[]}
+  });
+  if (url === '/api/board/chat') {
+    submissions.push(JSON.parse(options.body));
+    return new Response(new ReadableStream({start(stream) { controller = stream; }}));
+  }
+  if (url === '/api/pages') return Response.json([]);
+  if (url === '/api/changelog') return Response.json({version:'0.28.0'});
+  return Response.json({});
+};
+"""
+    page = tmp_path / 'assistant.html'
+    source = source.replace('<script src="/static/theme.js">', '<script>' + mock + '</script><script src="/static/theme.js">')
+    page.write_text(source.replace('/static/', STATIC.as_uri() + '/'))
+    subprocess.run(['node', Path(__file__).with_name('assistant_rail_probe.cjs'), chrome,
+                    page.as_uri() + '?item=chat%3A0123456789ab', str(width), tmp_path],
+                   check=True, timeout=30)

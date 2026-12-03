@@ -29,6 +29,7 @@
   .main{flex:1;display:flex;flex-direction:row;min-height:0;overflow:hidden;border-top:1px solid var(--tblr-border-color-translucent)}
   .attention-queue{width:var(--inbox-width,304px);flex:none;display:flex;flex-direction:column;min-height:0;
     background:var(--console-rail);border-right:1px solid var(--tblr-border-color-translucent)}
+  .attention-queue[hidden],.attention-queue[hidden]+#inbox-divider{display:none}
   .queue-header{padding:1.4rem 1.15rem 1rem;border-bottom:1px solid var(--tblr-border-color-translucent)}
   .rail-tabs{display:flex;gap:.25rem;margin:0 0 .9rem;padding:.2rem;background:var(--console-tint);border-radius:7px}
   .rail-tabs button{flex:1;border:0;background:none;color:var(--secondary);font-size:.8125rem;font-weight:550;
@@ -242,7 +243,10 @@
 <body class="assistant-page">
 <header class="workspace-header navbar" aria-label="Workspace"></header>
 <div class="page-header dashboard-page-header">
-  <div><div class="page-pretitle">Your workspace</div><h1 class="page-title">Assistant</h1></div>
+  <div class="d-flex flex-wrap align-items-end gap-2">
+    <div><div class="page-pretitle">Your workspace</div><h1 class="page-title">Assistant</h1></div>
+    <button class="btn btn-sm" type="button" id="toggle-rail" aria-expanded="true" aria-controls="attention-queue">Hide inbox and chats</button>
+  </div>
   <div class="board-status text-secondary" id="status" role="status"></div>
 </div>
 <div class="main">
@@ -2293,10 +2297,18 @@ setInterval(()=>{ if(activeChats.size) load(); },2000);
 // Inbox and document widths are the reader's choice; the conversation keeps at least 360px.
 (()=>{
   const main=document.querySelector('.main'),inbox=document.querySelector('.attention-queue'),docpane=document.getElementById('docpane');
+  const toggle=document.getElementById('toggle-rail');
   const conversation=360;
-  roostaColumns.attach(document.getElementById('inbox-divider'),{id:'assistant.inbox',label:'Resize inbox',target:inbox,container:main,
+  const inboxColumn=roostaColumns.attach(document.getElementById('inbox-divider'),{id:'assistant.inbox',label:'Resize inbox',target:inbox,container:main,
     variable:'--inbox-width',min:220,max:width=>Math.min(640,width-conversation-(docpane.hidden?0:docpane.getBoundingClientRect().width))});
-  roostaColumns.attach(document.getElementById('docpane-divider'),{id:'assistant.document',label:'Resize document',target:docpane,container:main,
+  const documentColumn=roostaColumns.attach(document.getElementById('docpane-divider'),{id:'assistant.document',label:'Resize document',target:docpane,container:main,
     variable:'--docpane-width',grow:'left',min:280,max:width=>width-conversation-inbox.getBoundingClientRect().width});
+  toggle.onclick=()=>{
+    inbox.hidden=!inbox.hidden;
+    toggle.setAttribute('aria-expanded',String(!inbox.hidden));
+    toggle.textContent=inbox.hidden?'Show inbox and chats':'Hide inbox and chats';
+    inboxColumn.describe();
+    documentColumn.describe();
+  };
 })();
 </script></body></html>

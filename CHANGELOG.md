@@ -2,6 +2,9 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.28.0 - 2026-12-02
+
+- Hide the Assistant’s inbox and chats to give the current conversation more room. Showing the list again keeps your place, draft and streaming reply. Screen readers get the current panel widths and resize limits when you toggle the list.
 ## 0.27.3 - 2026-12-02
 
 - Chats confirm each saved board card and explain failed card creation. Approval drafts and reminders now appear even when a reply wraps its controls in a code fence or adds text after them.
