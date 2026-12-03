@@ -336,17 +336,19 @@ def merge_board_feed_items(assistant_items: list[dict], states: list[dict],
 def roosta_engineer_item(states: list[dict]) -> dict | None:
     """Make the latest engineer delivery or failure visible on the Assistant board."""
     state = next((row for row in states if row.get("id") == "roosta-engineer"), None)
-    if not state or not state.get("last_run"):
+    if not state:
         return None
     output = state.get("last_output", {})
     details = output.get("details", {}) if isinstance(output, dict) else {}
     details = details if isinstance(details, dict) else {}
-    timestamp = state["last_run"]
+    timestamp = state.get("last_run")
     if state.get("status") in {"success", "interrupted"}:
         timestamp = state.get("output_at") or timestamp
     carried_error = state.get("status") == "interrupted" and state.get("last_completed_error")
-    if carried_error:
+    if state.get("status") == "error" or carried_error:
         timestamp = state.get("last_failure_at") or timestamp
+    if not timestamp:
+        return None
     stamp = re.sub(r"[^0-9]", "", str(timestamp))[:12] or "latest"
 
     if state.get("status") == "error" or carried_error:

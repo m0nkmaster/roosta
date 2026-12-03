@@ -2145,6 +2145,62 @@ def test_failed_card_survives_cancelled_retry(tmp_path, task_id):
     asyncio.run(scenario())
 
 
+def test_engineer_start_cache_failure_survives_cancelled_retry_and_reload(tmp_path, monkeypatch):
+    from roosta.board import roosta_engineer_item
+
+    task = task_config.TaskConfig(id="roosta-engineer", skill="roosta-engineer", interval=3600)
+    old = "2024-01-01T00:00:00+00:00"
+
+    async def execute(_task):
+        await asyncio.Future()
+
+    async def scenario():
+        runner = make_runner(tmp_path, [task], execute)
+        runner._cache_dir.mkdir()
+        (runner._cache_dir / f"{task.id}.json").write_text(json.dumps({
+            "status": "interrupted", "last_run": "2024-01-02T00:00:00+00:00",
+            "last_failure_at": old, "output_at": old,
+            "last_error": "", "last_completed_error": "old failure",
+        }))
+        save = runner._save_state
+        failed = asyncio.Event()
+
+        def fail_start(state):
+            if state.status == "running":
+                failed.set()
+                raise OSError("disk full")
+            save(state)
+
+        monkeypatch.setattr(runner, "_save_state", fail_start)
+        runner.start()
+        try:
+            await asyncio.wait_for(failed.wait(), 1)
+        finally:
+            await runner.stop()
+        runner = make_runner(tmp_path, [task], execute)
+        runner.start()
+        try:
+            saved = runner.get_state(task.id)
+            card = roosta_engineer_item([saved])
+            assert "disk full" in card["situation"]
+            runner.trigger(task.id)
+            await wait_until(lambda: runner.get_state(task.id)["run_id"])
+            assert await runner.cancel_run(task.id, runner.get_state(task.id)["run_id"]) is None
+        finally:
+            await runner.stop()
+
+        state = vars(runner._load_state(task))
+        assert state["status"] == "interrupted"
+        assert roosta_engineer_item([state]) == card
+        assert state["last_completed_error"] == card["situation"]
+        assert state["last_failure_at"] == saved["last_failure_at"] > old
+        stamp = datetime.fromisoformat(saved["last_failure_at"]).strftime("%Y%m%d%H%M")
+        assert card["id"] == f"roosta-engineer-failed-{stamp}"
+        assert state["output_at"] == old
+
+    asyncio.run(scenario())
+
+
 def test_worker_cleanup_excludes_exited_overlapping_chat_root(monkeypatch):
     from roosta import worker_processes as processes
 
