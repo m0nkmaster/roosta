@@ -2573,7 +2573,7 @@ def test_owned_inspection_failure_holds_writer_until_retry(tmp_path, monkeypatch
     asyncio.run(scenario())
 
 
-def test_shutdown_joins_manual_writer_cleanup(tmp_path, monkeypatch):
+def test_shutdown_joins_manual_writer_cleanup(tmp_path, monkeypatch, isolated_activity_log):
     from roosta import worker_processes
 
     async def scenario():
@@ -2588,8 +2588,8 @@ def test_shutdown_joins_manual_writer_cleanup(tmp_path, monkeypatch):
             await release.wait()
 
         monkeypatch.setattr(worker_processes.WorkerProcesses, "stop", check)
-        task = task_config.TaskConfig(id="w", skill="w", interval=3600, writer=True)
-        runner = make_runner(tmp_path, [task], execute)
+        tasks = [task_config.TaskConfig(id="w", skill="w", interval=3600, writer=True)]
+        runner = make_runner(tmp_path, tasks, execute)
         runner._activity_log = ActivityLog()
         runner.start()
         await asyncio.wait_for(started.wait(), 1)
@@ -2608,27 +2608,63 @@ def test_shutdown_joins_manual_writer_cleanup(tmp_path, monkeypatch):
         assert not runner._writer_lock.locked() and owner not in worker_processes._active_roots
         assert not runner._active_runs
         assert cancel.result() is None
+        cache = json.loads((tmp_path / "cache/w.json").read_text())
+        assert cache["status"] == "interrupted" and cache["last_run"] and cache["run_count"] == 1
+        events = [json.loads(line) for line in isolated_activity_log.read_text().splitlines()]
+        assert [(e["id"], e["status"]) for e in events] == [(run_id, "running"), (run_id, "interrupted")]
+
         restored = ActivityLog()
         restored.hydrate()
         assert restored.get(run_id)["status"] == "interrupted"
-        started.clear()
-        restarted = make_runner(tmp_path, [task], execute)
+        restarted = make_runner(tmp_path, tasks, execute)
         waiting = asyncio.Event()
 
-        async def interval_wait(task_id, timeout):
+        async def wait_for_schedule(task_id, timeout):
             waiting.set()
             await asyncio.Future()
 
-        monkeypatch.setattr(restarted, "_wait_or_trigger", interval_wait)
+        monkeypatch.setattr(restarted, "_wait_or_trigger", wait_for_schedule)
+        started.clear()
         restarted.start()
         try:
-            state = restarted.get_state("w")
-            assert state["status"] == "interrupted" and state["last_run"]
             await asyncio.wait_for(waiting.wait(), 1)
             assert not started.is_set()
-            assert restarted.get_state("w")["run_count"] == 1
+            state = restarted.get_state("w")
+            assert state["status"] == "interrupted" and state["last_run"] and state["run_count"] == 1
         finally:
             await restarted.stop()
+
+    asyncio.run(scenario())
+
+
+def test_cancel_run_during_shutdown_cleanup(tmp_path, monkeypatch):
+    from roosta import worker_processes
+
+    async def scenario():
+        started, cleaning, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def execute(task):
+            started.set()
+            await asyncio.Future()
+
+        async def stop(owner):
+            cleaning.set()
+            await release.wait()
+
+        monkeypatch.setattr(worker_processes.WorkerProcesses, "stop", stop)
+        runner = make_runner(tmp_path, [task_config.TaskConfig(id="w", skill="w", writer=True)], execute)
+        runner.start()
+        await asyncio.wait_for(started.wait(), 1)
+        run_id = runner.get_state("w")["run_id"]
+        shutdown = asyncio.create_task(runner.stop())
+        try:
+            await asyncio.wait_for(cleaning.wait(), 1)
+            assert await asyncio.wait_for(runner.cancel_run("w", run_id), 1) == "This run has already ended."
+            assert not shutdown.done() and runner._writer_lock.locked()
+        finally:
+            release.set()
+            await asyncio.wait_for(shutdown, 1)
+        assert not runner._active_runs and not runner._writer_lock.locked()
 
     asyncio.run(scenario())
 

@@ -1,4 +1,5 @@
 """Actual shared header/Assistant scripts with local styles and in-memory API fixtures."""
+import asyncio
 import json
 import re
 import subprocess
@@ -6,9 +7,10 @@ import subprocess
 import pytest
 from chrome_probe import run_probe
 from test_columns import STATIC, chrome_path
+from test_commands import catalogue, skill
 
 
-def fixture_page(tmp_path, handoff=False, pending=False, project=False, without_commands=False):
+def fixture_page(tmp_path, handoff=False, pending=False, project=False, without_commands=False, card_probe=False, history_turn=None):
     data = {
         'workers': [{'id': 'gardener', 'name': 'Garden keeper', 'skill': 'workspace-gardener', 'status': 'idle'},
                     {'id': 'assistant', 'name': 'Assistant', 'skill': 'assistant', 'status': 'running'}],
@@ -51,8 +53,8 @@ window.fetch=async (url,options={})=>{
     if(chatStatus===0)throw Error('Response lost');
     if(chatStatus===204)return new Response(null,{status:204});
     if(chatStatus!==200)return {ok:false,status:chatStatus,json:async()=>({error:'Rejected invocation',retry_token:retryToken})};
-    const events=streamEvents ?? [{kind:'progress',label:'Thinking'}, {kind:'text',text:'Fixture result'}, {kind:'_close'}];
-    return new Response(events.map(ev=>'data: '+JSON.stringify({...ev,item_id:body.item_id,run_id:'fixture-run'})+'\n\n').join(''),{status:200,headers:{'Content-Type':'text/event-stream'}});
+    const events=[{kind:'progress',label:'Thinking'}, ...(streamEvents ?? [{kind:'text',text:'Fixture result'}, {kind:'_close'}])];
+    return new Response(events.map(ev=>'data: '+JSON.stringify({...ev,item_id:body.item_id,run_id:'fixture-run',attempt_id:body.attempt_id})+'\n\n').join(''),{status:200,headers:{'Content-Type':'text/event-stream'}});
   }
   return {ok:true,json:async()=>value};
 };
@@ -526,7 +528,10 @@ window.addEventListener('load',async()=>{
   if(retryField.value!=='Use the attachment')throw Error('Lost response cleared the draft');
   chatStatus=204;document.querySelector('#send-message').click();
   const attempts=requests.filter(r=>r.url==='/api/board/chat');
-  if(attempts.length!==2||!posts[0].body.draft_token||JSON.stringify(attempts[1].body)!==JSON.stringify(posts[0].body))throw Error('Retry must resend the original submission');
+  const {attempt_id:firstAttempt,...firstDraft}=posts[0].body;
+  const {attempt_id:retryAttempt,...retryDraft}=attempts[1].body;
+  if(attempts.length!==2||!firstDraft.draft_token||JSON.stringify(retryDraft)!==JSON.stringify(firstDraft))throw Error('Retry must resend the original draft');
+  if(!retryAttempt||!firstAttempt||retryAttempt===firstAttempt)throw Error('Retry must have a fresh attempt ID');
   for(let i=0;i<80;i++)await Promise.resolve();
   chatStatus=200;openItem(restored);
   const next=document.querySelector('#input');
@@ -535,6 +540,100 @@ window.addEventListener('load',async()=>{
   document.querySelector('#send-message').click();
   const last=requests.filter(r=>r.url==='/api/board/chat').at(-1).body;
   if(last.invocation||last.message!=='/literal')throw Error('Ordinary chat needs to work without Commands');
+ }catch(e){error=e.stack||e.message;}
+ const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
+});
+"""
+    if card_probe:
+        probe = r"""
+window.addEventListener('load',async()=>{
+ const settle=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
+ let error=null;
+ try{
+  await settle();
+  const id=activeId, title='Document <<<STATE>>> syntax', prose='The <<<REMIND>>> marker is shown below.';
+  streamEvents=[
+    {kind:'text',text:prose+'\n```json\n<<<PAUSE>>>{"kind":"message"}\n```'},
+    {kind:'pause',prose,payload:{kind:'message',draft:'Hello',target:'Sam',card_notes:['Added to your board: '+title]}},
+    {kind:'_close'}
+  ];
+  state.document.items=[{id:'remind-now',title,action_type:'task'}];
+  state.document.later=[{id:'remind-later',title:'Future card',snoozed_until:'2030-01-01T10:00:00Z'}];
+  const field=document.querySelector('#input');
+  field.value='Create a card';field.focus();
+  field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  await settle();
+  const bubble=convo(id).log.querySelector('.msg.ai:last-child .bubble');
+  if(!bubble || !bubble.textContent.includes('Added to your board: '+title) ||
+     !bubble.textContent.includes(prose) || /<<<PAUSE>>>|```/.test(bubble.textContent))throw Error('Missing receipt or visible control');
+  const reloaded=document.createElement('div'), saved=prose+'\n\nAdded to your board: '+title;
+  renderMessages(reloaded,id,[{role:'assistant',text:saved}]);
+  if(!reloaded.querySelector('.bubble').textContent.includes(saved))throw Error('Reload lost literal markers');
+  const draft=bubble.querySelector('.approval-draft'), send=bubble.querySelector('.aps');
+  draft.focus();if(document.activeElement!==draft || draft.value!=='Hello')throw Error('Draft unavailable');
+  send.focus();if(document.activeElement!==send || send.textContent!=='Send')throw Error('Approval unavailable');
+  if(requests.some(r=>r.url.endsWith('/approve')))throw Error('Unexpected send');
+  if(bubble.scrollWidth>bubble.clientWidth+1)throw Error('Card overflows bubble');
+  streamEvents=[{kind:'error',payload:{reason:'Could not save board card: Retry.',card_notes:[]}},{kind:'_close'}];
+  openItem(mintChatId());
+  const retry=document.querySelector('#input');retry.value='Retry the card';
+  retry.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await settle();
+  if(!convo(activeId).log.querySelector('.msg.ai:last-child .err-line')?.textContent.includes('Could not save'))
+    throw Error('Missing failure message');
+  document.querySelector('#tab-inbox').click();
+  if(document.querySelector('[data-id="remind-now"] .t')?.textContent!==title ||
+     document.querySelector('.later-title')?.textContent!=='Future card')throw Error('Board did not refresh');
+ }catch(e){error=e.stack||e.message;}
+ const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
+});
+"""
+    if history_turn:
+        probe = 'const turn=' + json.dumps(history_turn) + ';' + r"""
+window.addEventListener('load',async()=>{
+ let error=null;
+ try{
+  const settle=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
+  await settle();
+  const id=turn.body?.item_id||mintChatId();openItem(id);
+  streamEvents=turn.events;
+  state.chat_histories[id]=turn.history;
+  const [user,assistant]=turn.history;
+  if(turn.body) await send(id,user.text,{invocation:turn.body.invocation,draft_token:turn.body.draft_token});
+  else{
+    const input=document.querySelector('#input');
+    input.value=user.text;
+    input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  }
+  await settle();
+  const log=()=>convo(id).log;
+  const failures=()=>log().textContent.split(assistant.text).length-1;
+  for(let i=0;i<2;i++){
+    await load();
+    if(failures()!==1 || convo(id).historyCount!==2)throw Error('Duplicated or missing failure after refresh');
+  }
+  delete convos[id];openItem(id);
+  if(failures()!==1 || convo(id).historyCount!==2)throw Error('Duplicated or missing failure on reopen');
+  if(turn.body){
+    const card='Added to your board: Check notes';
+    const bubbles=()=>[...log().querySelectorAll('.msg .bubble')].map(b=>b.textContent);
+    const check=expected=>{
+      if(JSON.stringify(bubbles())!==JSON.stringify(expected) ||
+         convo(id).historyCount!==state.chat_histories[id].length)throw Error(JSON.stringify(bubbles()));
+    };
+    const receipt=user.text+assistant.text;
+    check([receipt]);
+    state.chat_histories[id]=[user];await load();delete convos[id];openItem(id);
+    check([receipt]);
+    state.chat_histories[id]=[user,assistant];await load();
+    check([receipt]);
+    const note={...assistant,text:card+'\n\n'+assistant.text};
+    state.chat_histories[id]=[user,note,assistant];await load();delete convos[id];openItem(id);
+    check([receipt,note.text,assistant.text]);
+    const slice=document.createElement('div');
+    chatHistories[id]=turn.history;
+    renderHistory(slice,id,1);
+    if(slice.textContent.split(assistant.text).length!==2)throw Error('Missing failure in a partial history');
+  }
  }catch(e){error=e.stack||e.message;}
  const out=document.createElement('pre');out.id='command-result';out.textContent=JSON.stringify({error});document.body.append(out);
 });
@@ -551,6 +650,65 @@ window.addEventListener('load',async()=>{
 @pytest.mark.parametrize('width', [1440, 480])
 def test_shared_command_interactions(tmp_path, width):
     result = run_probe(chrome_path(), fixture_page(tmp_path), width, 900, 'command-result')
+    assert result['error'] is None, result
+
+
+@pytest.mark.parametrize('width', [1440, 480])
+def test_chat_card_receipt_and_approval(tmp_path, width):
+    result = run_probe(chrome_path(), fixture_page(tmp_path, card_probe=True), width, 900, 'command-result')
+    assert result['error'] is None, result
+
+
+@pytest.mark.parametrize('width', [1440, 480])
+def test_actor_error_after_board_refresh(tmp_path, monkeypatch, fake_chat_connection, width):
+    from test_board import card_turn
+
+    router, events = card_turn(monkeypatch, tmp_path, 'Partial answer.\n<<<ERROR>>>{"reason":"private"}')
+    history = router.conversation_history("item-1")
+    assert [row["text"] for row in history[1:]] == ["The Assistant could not finish this reply."]
+    page = fixture_page(tmp_path, history_turn={"events": [*events, {"kind": "_close"}], "history": history})
+    assert run_probe(chrome_path(), page, width, 900, 'command-result')['error'] is None
+
+
+@pytest.mark.parametrize('width', [1440, 480])
+def test_failed_project_refresh_reopen(tmp_path, catalogue, monkeypatch, fake_chat_connection, width):
+    from httpx import ASGITransport, AsyncClient
+    from roosta import ai_backend, app as appmod
+    from test_chat_context import router_at
+
+    workspace, _, core = catalogue
+    skill(core, 'project-refresh')
+    project = 'projects/pilot/README.md'
+    readme = workspace / project
+    readme.parent.mkdir(parents=True)
+    readme.write_text('# Pilot')
+    item = 'chat:0123456789ab'
+    body = dict(item_id=item, message='Refresh notes', invocation={'project': project}, draft_token='draft')
+    monkeypatch.setattr(appmod, 'chat_router', router_at(workspace))
+    monkeypatch.setattr(appmod, 'setup_item', lambda board: None)
+
+    async def stream(run, prompt):
+        run.prompt_dispatched = True
+        content = [{'type': 'text', 'text': '<<<ERROR>>>{"reason":"Provider stopped"}'}]
+        yield json.dumps({'type': 'assistant', 'timestamp_ms': 1, 'message': {'content': content}})
+
+    monkeypatch.setattr(ai_backend, 'stream', stream)
+
+    async def invoke():
+        async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url='http://localhost') as client:
+            response = await client.post('/api/board/chat', json=body)
+            assert response.status_code == 200
+            replay = await client.post('/api/board/chat', json=body)
+            assert replay.status_code == 503 and replay.headers['Roosta-Invocation-Receipt'] == body['draft_token']
+            events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
+            history = router_at(workspace).conversation_history(item)
+            user, assistant = history
+            assert assistant['text'] == 'The Assistant could not finish this reply.'
+            assert user['invocation_failure'] == replay.json() == {'error': assistant['text']}
+            return dict(body=body, events=events, history=history)
+
+    page = fixture_page(tmp_path, history_turn=asyncio.run(invoke()))
+    result = run_probe(chrome_path(), page, width, 900, 'command-result')
     assert result['error'] is None, result
 
 
@@ -874,12 +1032,77 @@ assert.equal(scrolls,2);assert.equal(line.textContent,row.invocation_failure.err
 """], check=True)
 
 
+def test_open_cancel_menu_pins_local_document_invocation():
+    html = (STATIC / 'assistant.html').read_text()
+    refresh = re.search(r'function refreshCancelTurn\(.*?\n\}', html, re.S)[0]
+    handle = re.search(r'function handle\(.*?\n\}', html, re.S)[0]
+    click = html[html.index('  if(cancelTurn) cancelTurn.onclick'):html.index("  pane.querySelectorAll('[data-context]')")]
+    opening = html[html.index('function openItem(id)'):html.index('async function closeItem(id)')]
+    subprocess.run(['node', '-e', opening + refresh + handle + """
+const assert=require('node:assert/strict');
+let activeId='doc:current.md'; const id=activeId;
+const convos={[id]:{}}, chatProgress={}, isHireId=()=>false, isDocId=()=>true;
+let expanded='false', request;
+const cancelTurn={dataset:{},classList:{add(){cancelTurn.hidden=true;},toggle(_,hidden){cancelTurn.hidden=hidden;}}};
+const contextToggle={dataset:{paneId:id},getAttribute:()=>expanded,classList:{toggle(){}},focus(){}};
+const document={getElementById:key=>key==='cancel-turn'?cancelTurn:contextToggle,
+  createElement:()=>({setAttribute(){},remove(){}})};
+const convo=key=>convos[key], renderReplyProgress=()=>{};
+const c={log:{appendChild(){}}}, setContextMenu=()=>{}, scrollLog=()=>{};
+let finishHistory, railTab;
+const load=()=>new Promise(resolve=>{finishHistory=resolve;});
+const next='chat:222222222222', chats=[{id:next}], chatHistories={}, historyFetched=new Set(), openedChats=new Set();
+const NEW_CHAT='new', NEW_HIRE='hire', isChatId=()=>true, isGeneralChatId=()=>true, isWorkerId=()=>false;
+const docEditor={leave:()=>true}, renderRail=refreshCancelTurn, syncItemUrl=()=>{}, itemById=()=>null;
+const fetch=async(url, options)=>{request=[url,JSON.parse(options.body)];return {ok:true};};
+""" + click + """
+(async()=>{
+  refreshCancelTurn();
+  expanded='true';
+  chatProgress[id]={run_id:'other'};
+  refreshCancelTurn();assert.ok(cancelTurn.hidden);assert.equal(cancelTurn.dataset.run,'');
+  expanded='false';
+  refreshCancelTurn();assert.equal(cancelTurn.hidden,false);assert.equal(cancelTurn.dataset.run,'other');
+  delete chatProgress[id];
+  convos[id].stream={_attemptId:'second'};
+  refreshCancelTurn();
+  expanded='true';
+  const stream=convos[id].stream;
+  stream.querySelector=()=>({});
+  const progress={kind:'progress',item_id:id,run_id:'direct',attempt_id:'second'};
+  for(const foreign of [{attempt_id:'first'}, {item_id:'doc:other.md'}, {submitted_item_id:'doc:else.md'}]){
+    handle(id,{...progress,...foreign},stream);
+    assert.ok(cancelTurn.hidden);assert.equal(stream._run,undefined);
+  }
+  handle(id,{kind:'text',item_id:id,run_id:'stale',text:'foreign'},stream);
+  assert.equal(stream._run,undefined);
+  handle(id,progress,{querySelector:()=>({})});
+  assert.ok(cancelTurn.hidden);
+  handle(id,progress,stream);
+  assert.equal(cancelTurn.hidden,false);
+  handle(id,{...progress,run_id:'stale'},stream);
+  await cancelTurn.onclick();
+  assert.deepEqual(request,['/api/board/chat/direct/cancel',{item_id:id}]);
+  request=null;
+  chatProgress[next]={run_id:'next-run'};
+  assert.equal(openItem(next),false);
+  assert.equal(activeId,next);
+  expanded='false';refreshCancelTurn(); // More on the old pane while history is pending.
+  expanded='true';refreshCancelTurn();
+  assert.ok(cancelTurn.hidden && cancelTurn.disabled);
+  await cancelTurn.onclick();assert.equal(request,null);
+  finishHistory();await Promise.resolve();
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""], check=True)
+
+
 def test_failed_replay_recovers_without_board_history():
     html = (STATIC / 'assistant.html').read_text()
     send = html[html.index('function send(id,message,extra='):html.index('function clearQueuedNotes(')]
     sync = re.search(r'function syncConversation\(.*?\n\}', html, re.S)[0]
     handle = re.search(r'function handle\(.*?\n\}', html, re.S)[0]
-    subprocess.run(['node', '-e', send + sync + handle + """
+    cancel_menu = re.search(r'function refreshCancelTurn\(.*?\n\}', html, re.S)[0]
+    subprocess.run(['node', '-e', send + sync + handle + cancel_menu + """
 const assert=require('node:assert/strict');
 let activeChats=new Set(); const activeId='chat', convo=()=>c;
 const uploads=[{id:'proof'}],context=['notes.md'];
@@ -895,7 +1118,10 @@ const rows=[],createRow=()=>({
   bubble:{dataset:{},insertAdjacentHTML(){}},querySelector(sel){return sel==='.bubble'?this.bubble:null;},
   remove(){rows.splice(rows.indexOf(this),1);}
 });
-const document={createElement:createRow,getElementById:()=>null};
+const isHireId=()=>false, isDocId=()=>false, chatProgress={};
+const cancel={dataset:{},classList:{toggle(_,hidden){cancel.hidden=hidden;}}};
+let expanded=false; const toggle={dataset:{paneId:activeId},getAttribute:()=>String(expanded),classList:{toggle(){}}};
+const document={createElement:createRow,getElementById:id=>({'cancel-turn':cancel,'context-toggle':toggle})[id]};
 const c={historyCount:0,seeded:true,log:{
   querySelectorAll:()=>[],querySelector(sel){
     if(sel==='.receipt-failure')return rows.find(r=>r.dataset);
@@ -923,6 +1149,15 @@ const fetch=async(_,options)=>{
   assert.match(submission,/^[a-f0-9]{32}$/);
   assert.equal(c.stream._submissionId,submission);
   assert.ok(!submissions.has(submission)); submissions.add(submission);
+  if(calls===1){
+    refreshCancelTurn();expanded=true;
+    chatProgress.chat={run_id:'stale',draft_token:'draft',attempt_id:'other-tab'};
+    refreshCancelTurn();assert.ok(cancel.hidden);
+    chatProgress.chat={run_id:'current',draft_token:'draft',submission_id:submission,attempt_id:JSON.parse(options.body).attempt_id};
+    refreshCancelTurn();assert.equal(cancel.hidden,false);assert.equal(cancel.dataset.run,'current');
+    chatProgress.chat.run_id='replacement';
+    refreshCancelTurn();assert.ok(cancel.hidden);assert.equal(cancel.dataset.run,'current');
+  }
   attempts.push(options.body);
   if(confirmed)activeChats=new Set(['chat']); // A newer board response identified another live turn.
   if(offline)throw Error('Network unavailable');
@@ -967,7 +1202,10 @@ const fetch=async(_,options)=>{
   assert.equal(attempts.length,lost);
   replay=true;
   assert.equal(await send(activeId,'Run task',{invocation:{skill_id:'skill'},draft_token:'draft'}),true);
-  assert.equal(attempts.length,lost+1);assert.equal(attempts[lost],attempts[lost-1]);
+  assert.equal(attempts.length,lost+1);
+  const {attempt_id:first,...sent}=JSON.parse(attempts[lost-1]);
+  const {attempt_id:second,...retried}=JSON.parse(attempts[lost]);
+  assert.ok(first && second);assert.notEqual(first,second);assert.deepEqual(sent,retried);
   assert.equal(c.busy,false);assert.equal(c.stream,null);
   replay=false;
   confirmed=true;
@@ -1157,5 +1395,109 @@ const json=()=>new Promise(resolve=>{release=resolve;}),highlight=()=>{},go=url=
   assert.equal(search.value,'Work');
   assert.deepEqual(visible.map(row=>row.name),['Workers','Workspace','Work notes']);
   visible[index].select();assert.equal(destination,'/workspace');
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""], check=True)
+
+
+def test_document_chat_opens_browser_draft_before_following_alias():
+    html = (STATIC / 'assistant.html').read_text()
+    workspace = (STATIC / 'workspace.js').read_text()
+    chat_url = workspace[workspace.index('function chatUrl('):workspace.index('function renderSelection(')]
+    startup = re.search(r'async function startAssistant\(\).*?\n\}', html, re.S)[0]
+    path_check = re.search(r'function workspaceMarkdownPath\(.*?\n\}', html, re.S)[0]
+    request = html[html.index('let requestedItem=new URLSearchParams'):html.index('function contextLabel(')]
+    files = html[html.index('  if(!requestedFilesUsed'):html.index('  const contextToggle=', html.index('  if(!requestedFilesUsed'))]
+    draft = html[html.index("  const draftKey='assistant-draft:'+id;", html.index('function openItem(')):
+                 html.index('  window.roostaSkillComposers.attach(input,id);')]
+    subprocess.run(['node', '-e', chat_url + path_check + """
+const assert=require('node:assert/strict');
+const alias='doc:original.md', target='doc:new.md', params=new URLSearchParams({item:alias});
+const isDocId=id=>id.startsWith('doc:'), activeId=null;
+const values=new Map(), readPreference=(key,fallback)=>values.get(key)??fallback;
+const writeDraftPart=(part,id,value)=>values.set('assistant-'+part+':'+id,value);
+const setInterval=()=>{}, autosizeComposer=()=>{};
+async function open(files, picker=false){
+  const location=new URL(chatUrl(files,'Suggested question',picker?undefined:alias),'http://localhost');
+  const fetch=async(url,opts)=>{
+    assert.equal(url,location.href);assert.equal(opts.method,'HEAD');
+    return {ok:true,headers:new Headers({'Content-Location':'/assistant?item=doc%3Anew.md'})};
+  };
+  const input={addEventListener(){},focus(){}};
+  let requestedAskUsed=false;
+""" + request + startup + """
+  const load=()=>{
+    const id=requestedItem;
+""" + files + draft + """
+  };
+  await startAssistant();
+  return [requestedItem,input.value,contextFor(requestedItem)];
+}
+(async()=>{
+  for(const [part,value] of [['draft','Unsent'],['context',['notes.md']],['uploads',[{id:'proof'}]],
+                             ['skill',{id:'research'}]]){
+    values.clear();writeDraftPart(part,alias,value);
+    assert.deepEqual(await open(['linked.md']),[alias,part==='draft'?value:'Suggested question',
+                                                part==='context'?value:['linked.md']]);
+    assert.deepEqual(readPreference('assistant-'+part+':'+alias),value);
+  }
+  values.clear();writeDraftPart('context',alias,[]);
+  writeDraftPart('draft',target,'Original text');writeDraftPart('context',target,['kept.md']);
+  assert.deepEqual(await open(['linked.md']),[target,'Original text',['kept.md']]);
+  assert.equal(readPreference('assistant-draft:'+target),'Original text');
+  writeDraftPart('draft',alias,'Alias draft');writeDraftPart('context',alias,['old.md']);
+  assert.deepEqual(await open(['new.md'],true),[alias,'Alias draft',['new.md']]);
+  assert.deepEqual(await open([],true),[alias,'Alias draft',[]]);
+  for(const selection of [[],['new.md']]){
+    values.clear();writeDraftPart('context',target,['kept.md']);
+    assert.deepEqual(await open(selection,true),[alias,'Suggested question',selection]);
+    assert.deepEqual(readPreference('assistant-context:'+target),['kept.md']);
+  }
+  values.clear();
+  assert.deepEqual(await open(['linked.md']),[target,'Suggested question',['linked.md']]);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""], check=True)
+
+
+def test_document_send_keeps_draft_until_accepted():
+    html = (STATIC / 'assistant.html').read_text()
+    send = html[html.index('function send(id,message,extra='):html.index('function clearQueuedNotes(')]
+    submit = html[html.index('  const sendInput='):html.index('  sendButton.onclick=sendInput;')]
+    subprocess.run(['node', '-e', send + """
+const assert=require('node:assert/strict');
+const id='doc:original.md', activeId=id, draftKey='assistant-draft:'+id, input={value:'Submitted'}, sendButton={};
+const values=new Map([[draftKey,input.value]]), readPreference=(key,fallback)=>values.get(key)??fallback;
+const writePreference=(key,value)=>values.set(key,value);
+let uploads=[{id:'proof'}], sendSequence=0, finish;
+const pendingUploads=()=>uploads, setPendingUploads=(_,next)=>{uploads=next;}, contextFor=()=>['notes.md'];
+const activeChats=new Set([id]), chats=[{id}], c={draftRevision:0,log:{querySelectorAll:()=>[],
+  insertAdjacentHTML(){this.lastElementChild={querySelector:()=>null};}}};
+const convo=()=>c, isDocId=key=>key===id, isGeneralChatId=()=>false, isChatId=isDocId;
+const picker={selected:()=>undefined,refresh:()=>false,clear(){}}, window={roostaSkillComposers:{for:()=>picker}};
+const document={getElementById:()=>input}, renderUploads=()=>{sendButton.disabled=!!c.submissionPending;};
+const autosizeComposer=()=>{},trackUsage=()=>{},attachmentsHtml=()=>'',stamp=()=>'',esc=s=>s,scrollLog=()=>{};
+const clearQueuedNotes=()=>{},load=()=>{};
+let payload;
+const fetch=(_,options)=>{payload=JSON.parse(options.body);return new Promise(done=>{finish=done;});};
+""" + submit + """
+(async()=>{
+  const rejected=sendInput();
+  assert.equal(sendInput(),undefined);
+  assert.equal(payload.item_id,id);assert.equal(payload.canonical_document,true);
+  assert.deepEqual(payload.uploads,['proof']);assert.deepEqual(payload.context_paths,['notes.md']);
+  assert.equal(input.value,'Submitted');assert.deepEqual(uploads,[{id:'proof'}]);
+  finish({ok:false,status:409,json:async()=>({error:'The document path changed.'})});
+  assert.equal(await rejected,false);
+  assert.equal(input.value,'Submitted');assert.equal(values.get(draftKey),'Submitted');
+  assert.deepEqual(uploads,[{id:'proof'}]);
+  const accepted=sendInput();
+  input.value='Next draft';c.draftRevision++;writePreference(draftKey,input.value);
+  uploads=[...uploads,{id:'later'}];
+  finish({ok:true,status:202,json:async()=>({position:1})});
+  assert.equal(await accepted,true);
+  assert.equal(input.value,'Next draft');assert.equal(values.get(draftKey),input.value);
+  assert.deepEqual(uploads,[{id:'later'}]);
+  const next=sendInput();
+  finish({ok:true,status:202,json:async()=>({position:2})});await next;
+  assert.equal(input.value,'');assert.equal(values.get(draftKey),null);assert.deepEqual(uploads,[]);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """], check=True)

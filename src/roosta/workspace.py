@@ -14,6 +14,7 @@ from roosta import paths
 
 
 EXCLUDED = {"private", "code", "node_modules", "cache", "__pycache__"}
+MAX_DOCUMENT_PATH = 500
 MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 MAX_CONTEXT_FILES = 8
 MAX_CONTEXT_BYTES = 192 * 1024
@@ -230,7 +231,7 @@ def visible_path(path: Path) -> bool:
 
 def read_document(root: Path, raw: str) -> tuple[Path, str, int]:
     """Constrain both the requested and resolved path, including symlink targets."""
-    if not isinstance(raw, str) or not raw or len(raw) > 500 or "\\" in raw:
+    if not isinstance(raw, str) or not raw or len(raw) > MAX_DOCUMENT_PATH or "\\" in raw:
         raise ValueError("Choose a workspace Markdown document.")
     relative = Path(raw)
     if not visible_path(relative):
@@ -317,7 +318,7 @@ def markdown_path(raw) -> str | None:
     path = Path(raw_path)
     if (
         not raw_path
-        or len(raw_path) > 500
+        or len(raw_path) > MAX_DOCUMENT_PATH
         or path.is_absolute()
         or path.suffix.lower() != ".md"
         or ".." in path.parts
@@ -378,7 +379,7 @@ def resolve_workspace_text(raw_path: str, root: Path | None = None) -> Path:
     suffixes = SOURCE_SUFFIXES | {".md"}
     if path.suffix.lower() not in suffixes:
         raise ValueError("invalid document path")
-    if len(str(path)) > 500 or path.is_absolute() or not _viewable_parts(path.parts):
+    if len(str(path)) > MAX_DOCUMENT_PATH or path.is_absolute() or not _viewable_parts(path.parts):
         raise ValueError("invalid document path")
     workspace = (root or paths.WORKSPACE).resolve()
     # SECURITY-REVIEW: same containment check as resolve_workspace_markdown. Dotfiles stay

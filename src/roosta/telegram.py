@@ -21,7 +21,7 @@ import httpx
 
 from roosta import ai_connections, ai_runtime, paths, skills
 from roosta.board import ai_setup_item
-from roosta.chat import ConversationHistoryStore, is_general_chat_id
+from roosta.chat import ConversationHistoryStore, extract_marker, is_general_chat_id
 from roosta.chat_items import GENERAL_CHAT_ITEM
 
 log = logging.getLogger(__name__)
@@ -304,21 +304,27 @@ async def reply(router, state, message, history):
     while True:
         event = await handle.events.get()
         kind = event["kind"]
-        interrupted = kind == "error" and event.get("payload", {}).get("interrupted") is True
+        payload = event.get("payload", {})
+        notes = payload.get("card_notes", [])
         if kind == "text":
             parts.append(event["text"])
-        elif interrupted or kind in {"reply_end", "done", "defer", "pause"}:
-            # Match the desktop visibleReply boundary even for incomplete control JSON.
-            visible = re.split(r"<<<(?:STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>", "".join(parts), 1)[0].strip()
-            if interrupted:
-                return (visible + "\n\n" + event["payload"]["reason"]).strip()
-            if kind == "pause":
-                return (visible + "\n\n" + approval).strip()
-            return visible or "Turn finished. " + location
-        elif kind in {"error", "_close"}:
-            if history.append(item, "user", state.pending["text"], telegram_message_key=message_key):
+        elif kind in {"error", "_close"} and not (payload.get("interrupted") or event.get("card_error")):
+            if "card_notes" not in payload and history.append(
+                    item, "user", state.pending["text"], telegram_message_key=message_key):
                 return "Reconnect your AI account in Settings → AI connections and resend your message. " + location
-            return "Roosta could not finish the reply. Check the chat and your AI connection. " + location
+            generic = "Roosta could not finish the reply. Check the chat and your AI connection. " + location
+            return "\n\n".join([*notes, generic])
+        elif kind in {"reply_end", "done", "defer", "pause", "error"}:
+            prose = event.get("prose")
+            if prose is None:
+                prose, _ = extract_marker("".join(parts))
+            lines = [prose.strip(), *notes]
+            if kind == "error":
+                lines.append(payload["reason"])
+            elif kind == "pause":
+                lines.append(approval)
+            return "\n\n".join(filter(None, lines)) or "Turn finished. " + location
+
 
 
 def private_message(update, state):

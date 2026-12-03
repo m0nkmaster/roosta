@@ -2,11 +2,23 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.28.1 - 2026-12-03
+
+- Cancelling a worker records the interruption in Activity and keeps its next run on schedule, even if Roosta shuts down during cleanup.
+- The submitting Assistant tab can cancel a skill or project run while its AI session is starting.
+- Document chats accept paths up to 500 characters and stream replies when opened through a document alias.
+- Reopening a document chat keeps its transcript, draft and selected files when the original path becomes a link to another document. A rejected send leaves the draft ready to edit.
+- Cancelling a retry keeps the previous maintenance failure visible on the board, including the original dashboard engineer card. Closing or snoozing a scheduler error keeps repeated reports dismissed while a later engineer failure appears separately.
+
+## 0.28.0 - 2026-12-02
+
+- Hide the Assistant’s inbox and chats to give the current conversation more room. Showing the list again keeps your place, draft and streaming reply. Screen readers get the current panel widths and resize limits when you toggle the list.
+
 ## 0.27.3 - 2026-12-02
 
-- Quitting while a cancelled worker finishes cleanup saves its interruption in Activity and keeps its next run on schedule.
-- Cancel reply is available in the submitting tab while a skill or project refresh is still connecting.
-- Cancelling a retry keeps the previous maintenance failure visible on the board, including the original dashboard engineer card. Closing or snoozing a scheduler error keeps repeated reports dismissed while a later engineer failure appears separately.
+- Chats confirm each saved board card and explain failed card creation. Approval drafts and reminders now appear even when a reply wraps its controls in a code fence or adds text after them.
+- Chat preserves inline control examples and paragraph breaks across tool calls. Conflicting controls cannot close or defer the current item. Web and Telegram report saved cards even when closing or snoozing the item fails or chat history cannot be written. Replies omit discarded drafts from earlier tool rounds. Chat and Telegram show a generic failure and any card receipts when the actor reports an error, even if prose follows it. Completed answers stay in history if saving the topic summary fails, including turns that requested a card. Refreshing the board or reopening a failed project refresh shows the saved actor failure once.
+- Approving a draft with a missing action instruction or invalid message destination dismisses its unusable approval card.
 
 ## 0.27.2 - 2026-12-02
 

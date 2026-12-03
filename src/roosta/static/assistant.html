@@ -29,6 +29,7 @@
   .main{flex:1;display:flex;flex-direction:row;min-height:0;overflow:hidden;border-top:1px solid var(--tblr-border-color-translucent)}
   .attention-queue{width:var(--inbox-width,304px);flex:none;display:flex;flex-direction:column;min-height:0;
     background:var(--console-rail);border-right:1px solid var(--tblr-border-color-translucent)}
+  .attention-queue[hidden],.attention-queue[hidden]+#inbox-divider{display:none}
   .queue-header{padding:1.4rem 1.15rem 1rem;border-bottom:1px solid var(--tblr-border-color-translucent)}
   .rail-tabs{display:flex;gap:.25rem;margin:0 0 .9rem;padding:.2rem;background:var(--console-tint);border-radius:7px}
   .rail-tabs button{flex:1;border:0;background:none;color:var(--secondary);font-size:.8125rem;font-weight:550;
@@ -242,7 +243,10 @@
 <body class="assistant-page">
 <header class="workspace-header navbar" aria-label="Workspace"></header>
 <div class="page-header dashboard-page-header">
-  <div><div class="page-pretitle">Your workspace</div><h1 class="page-title">Assistant</h1></div>
+  <div class="d-flex flex-wrap align-items-end gap-2">
+    <div><div class="page-pretitle">Your workspace</div><h1 class="page-title">Assistant</h1></div>
+    <button class="btn btn-sm" type="button" id="toggle-rail" aria-expanded="true" aria-controls="attention-queue">Hide inbox and chats</button>
+  </div>
   <div class="board-status text-secondary" id="status" role="status"></div>
 </div>
 <div class="main">
@@ -306,7 +310,9 @@ function assistantLinkHref(href){
 function md(source,copyBlocks=true){
   try{
     const template=document.createElement('template');
-    template.innerHTML=marked.parse(String(source||''));
+    // Markdown can parse the middle of a literal <<<STATE>>> as an HTML tag.
+    template.innerHTML=marked.parse(String(source||'')).replace(
+      /(?:<|&lt;){2}<(STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>(?:>|&gt;){2}/g,'&lt;&lt;&lt;$1&gt;&gt;&gt;');
     [...template.content.querySelectorAll('*')].forEach(element=>{
       if(!allowedMarkdownTags.has(element.tagName)){
         element.replaceWith(document.createTextNode(element.textContent||''));
@@ -351,7 +357,7 @@ const documentHref=(path,itemId)=>{
   return href;
 };
 const visibleReply=s=>String(s||'').replace(
-  /<<<(STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>[\s\S]*$/,'');
+  /(?:^|\n)[ \t]*(?:```[\w-]*\s*)?<<<(STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>[\s\S]*$/,'');
 const ctas=(links,documents,itemId)=>{
   const external=(links||[]).map(l=>
     `<a class="cta" href="${escAttr(l.url)}" target="_blank" rel="noopener">${esc(l.label)}&nbsp;↗</a>`);
@@ -849,7 +855,7 @@ function syncItemUrl(id){
   // A prefilled question is consumed once; a reload must not re-seed it.
   url.searchParams.delete('ask');
   url.searchParams.delete('file');
-  if(url.searchParams.get('from')==='workspace') url.searchParams.delete('from');
+  if(['workspace','workspace-picker'].includes(url.searchParams.get('from'))) url.searchParams.delete('from');
   history.replaceState(null,'',url);
   const ret=new URLSearchParams();if(id) ret.set('item',id);
   window.setAssistantReturn?.(id?'?'+ret:'');
@@ -915,7 +921,7 @@ let requestedItem=new URLSearchParams(location.search).get('item');
 // composer, never auto-sent, so the user always sees the request before a turn runs.
 const requestedAsk=new URLSearchParams(location.search).get('ask');
 const requestedFiles=[...new Set(new URLSearchParams(location.search).getAll('file').map(workspaceMarkdownPath).filter(Boolean))].slice(0,8);
-const requestedContext=new URLSearchParams(location.search).get('from')==='workspace';
+const pickerReturn=new URLSearchParams(location.search).get('from')==='workspace-picker';
 let requestedFilesUsed=false;
 function contextFor(id,strict=false){
   const paths=readPreference('assistant-context:'+id,[],strict);
@@ -978,7 +984,7 @@ function renderUploads(id){
     +state.busy.map(name=>`<span class="tag text-secondary">Uploading ${esc(name)}…</span>`).join('')
     +state.errors.map((message,index)=>`<span class="text-danger small" role="alert">${esc(message)} <button type="button" class="btn-close" data-dismiss-upload="${index}" aria-label="Dismiss"></button></span>`).join('');
   const sendButton=document.getElementById('send-message');
-  if(sendButton) sendButton.disabled=state.busy.length>0||Boolean(convo(id).invocationPending);
+  if(sendButton) sendButton.disabled=state.busy.length>0||Boolean(convo(id).submissionPending);
   node.onclick=e=>{
     const remove=e.target.closest('[data-remove-upload]'), dismiss=e.target.closest('[data-dismiss-upload]');
     if(remove){ const list=pendingUploads(id); list.splice(Number(remove.dataset.removeUpload),1); setPendingUploads(id,list); }
@@ -1029,17 +1035,28 @@ function setAttachMenu(open){
 function refreshCancelTurn(){
   const cancel=document.getElementById('cancel-turn'), toggle=document.getElementById('context-toggle');
   if(!cancel||!toggle) return;
-  const stream=convos[activeId]?.stream;
-  const submission=stream?._submissionId && Object.entries(chatProgress).find(
-    ([,progress])=>progress.submission_id===stream._submissionId);
-  const item=submission?.[0]||activeId, submittedRun=submission?.[1].run_id;
-  const run=stream ? (!stream._terminal && (submittedRun||stream._run)) : chatProgress[item]?.run_id;
-  // Keep an open menu tied to the reply the user saw when opening it.
-  if(toggle.getAttribute('aria-expanded')!=='true'||(!cancel.dataset.run&&submittedRun)){
-    cancel.dataset.item=item;
-    cancel.dataset.run=run||'';
+  if(toggle.dataset.paneId!==activeId){
+    cancel.classList.add('d-none');
+    cancel.disabled=true;
+    return;
   }
-  cancel.classList.toggle('d-none',!run||cancel.dataset.run!==run||cancel.dataset.item!==item);
+  const stream=convos[activeId]?.stream;
+  const [item,progress]=stream?._submissionId
+    ? Object.entries(chatProgress).find(([key,p])=>p.submission_id===stream._submissionId &&
+        (p.submitted_item_id||key)===activeId) || [activeId]
+    : [activeId,chatProgress[activeId]];
+  const ownProgress=stream?._attemptId && stream._attemptId===progress?.attempt_id &&
+    (!progress.submitted_item_id || progress.submitted_item_id===activeId);
+  const run=stream ? !stream._terminal && (stream._run || (ownProgress && progress.run_id)) : progress?.run_id;
+  // Keep an open menu tied to the reply the user saw when opening it.
+  const open=toggle.getAttribute('aria-expanded')==='true';
+  if(!open) cancel.dataset.attempt=stream?._attemptId||'';
+  if(!open || (!cancel.dataset.run && run && stream?._attemptId && cancel.dataset.attempt===stream._attemptId)){
+    cancel.dataset.run=run||'';
+    cancel.dataset.itemId=item;
+  }
+  cancel.disabled=!run||cancel.dataset.run!==run||cancel.dataset.itemId!==item;
+  cancel.classList.toggle('d-none',cancel.disabled);
   toggle.classList.toggle('d-none',isHireId(activeId)&&!run);
 }
 function setContextMenu(open){
@@ -1155,14 +1172,20 @@ function renderHistory(log,id,start){
       start=boundary.end;
     }
   }
-  renderMessages(log,id,history.slice(start));
+  renderMessages(log,id,history.slice(start),history[start-1]);
 }
-function renderMessages(log,id,messages){
-  messages.forEach(message=>{
+function renderMessages(log,id,messages,prior){
+  messages.forEach((message,index)=>{
+    const previous=index?messages[index-1]:prior;
+    if(message.role==='assistant' && previous?.role==='user' && previous.invocation_receipt &&
+       previous.invocation_failure?.error===message.text){
+      const token=previous.invocation_receipt.split(':',1)[0];
+      if(log.querySelector(`:scope > .msg.you > .bubble[data-draft-token="${CSS.escape(token)}"]`)) return;
+    }
     const role=message.role==='user'?'you':'ai';
     const who=role==='you'?'You':'Assistant';
     const text=role==='ai'
-      ?md(visibleReply(message.text))
+      ?md(message.text)
       :esc(message.text).replace(/\n/g,'<br>');
     const files=role==='you'?attachmentsHtml(id,message.attachments):'';
     const token=message.invocation_receipt?.split(':',1)[0];
@@ -1577,7 +1600,7 @@ function openItem(id){
           <button class="dropdown-item" data-preset="next_monday">Next Monday</button>
         </div>`;
   const contextMenu=aiSetup?'':`
-    <button type="button" class="btn dropdown-toggle" id="context-toggle" aria-controls="context-menu" aria-expanded="false">More</button>
+    <button type="button" class="btn dropdown-toggle" id="context-toggle" data-pane-id="${escAttr(id)}" aria-controls="context-menu" aria-expanded="false">More</button>
     <div class="dropdown-menu snooze-menu" id="context-menu">
       <button class="dropdown-item d-none" id="cancel-turn">Cancel reply</button>
       ${isHire?'':`<button class="dropdown-item" data-context="fresh">Start fresh</button>
@@ -1600,14 +1623,18 @@ function openItem(id){
       </div></div>`;
   if(!requestedFilesUsed&&id===requestedItem){
     requestedFilesUsed=true;
-    if(requestedContext||requestedFiles.length) writeDraftPart('context',id,requestedFiles.length?requestedFiles:null);
+    try{
+      if(pickerReturn || (requestedFiles.length && !contextFor(id,true).length))
+        writeDraftPart('context',id,requestedFiles.length?requestedFiles:null);
+    }catch{ storageNotice(); }
   }
   const contextToggle=document.getElementById('context-toggle');
   if(contextToggle) contextToggle.onclick=()=>setContextMenu(contextToggle.getAttribute('aria-expanded')!=='true');
   refreshCancelTurn();
   const cancelTurn=document.getElementById('cancel-turn');
   if(cancelTurn) cancelTurn.onclick=async()=>{
-    const {item,run}=cancelTurn.dataset;
+    if(activeId!==id || cancelTurn.disabled) return;
+    const {run,itemId}=cancelTurn.dataset;
     setContextMenu(false);
     contextToggle.focus();
     const notice=document.createElement('div');
@@ -1615,7 +1642,7 @@ function openItem(id){
     notice.textContent='Cancelling reply…'; c.log.appendChild(notice); scrollLog(c);
     try{
       const response=await fetch(`/api/board/chat/${encodeURIComponent(run)}/cancel`,{
-        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({item_id:item})});
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({item_id:itemId})});
       if(!response.ok) throw new Error((await response.json()).error||'Check the conversation.');
       notice.remove();
     }catch(error){ notice.textContent='Cancellation could not be confirmed. '+error.message; }
@@ -1706,10 +1733,14 @@ function openItem(id){
   });
   if(requestedAsk&&!requestedAskUsed&&id===requestedItem){
     requestedAskUsed=true;
-    input.value=requestedAsk;
-    writeDraftPart('draft',id,requestedAsk);
-    autosizeComposer(input);
-    input.focus();
+    try{
+      if(!readPreference(draftKey,'',true)){
+        input.value=requestedAsk;
+        writeDraftPart('draft',id,requestedAsk);
+        autosizeComposer(input);
+        input.focus();
+      }
+    }catch{ storageNotice(); }
   }
   window.roostaSkillComposers.attach(input,id);
   renderUploads(id);
@@ -1764,7 +1795,7 @@ function openItem(id){
       controller.clear(binding);
       autosizeComposer(current);
     };
-    if(binding) request.then(accepted=>{ if(accepted) clearSubmitted(); });
+    if(binding || isDocId(id)) request.then(accepted=>{ if(accepted) clearSubmitted(); });
     else clearSubmitted();
     return request;
   };
@@ -1840,8 +1871,8 @@ function dropItem(id){
 // The user has switched to another topic. Per-item busy allows parallel turns.
 function send(id,message,extra={}){
   const c=convo(id);
-  // Ordinary messages may queue; an explicit skill must never be double-dispatched.
-  if(c.invocationPending || (extra.invocation && c.busy)) return false;
+  // A draft still in the composer must not be submitted twice while awaiting acceptance.
+  if(c.submissionPending || (extra.invocation && c.busy)) return false;
   let uploads, context;
   try{
     if(extra.invocation) flushPreferences();
@@ -1851,13 +1882,17 @@ function send(id,message,extra={}){
     storageNotice();
     return false;
   }
-  const payload=JSON.stringify({...extra,item_id:id,message,context_paths:context,
-    ...(uploads.length?{uploads:uploads.map(u=>u.id)}:{})});
-  if(extra.invocation && activeChats.has(id) && c.lostInvocation!==payload) return false;
+  const payload={...extra,item_id:id,message,context_paths:context,
+    ...(uploads.length?{uploads:uploads.map(u=>u.id)}:{})};
+  if(isDocId(id)) payload.canonical_document=true;
+  const replayPayload=extra.invocation && JSON.stringify(payload);
+  if(extra.invocation && activeChats.has(id) && c.lostInvocation!==replayPayload) return false;
+  payload.attempt_id=Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
   const failureKey='assistant-failure:'+id;
   const previousFailure=extra.invocation && readPreference(failureKey,null);
   const sent=Boolean(message||uploads.length);
-  if(uploads.length&&!extra.invocation){ setPendingUploads(id,[]); renderUploads(id); }
+  const keepDraftUntilAccepted=extra.invocation || isDocId(id);
+  if(uploads.length&&!keepDraftUntilAccepted){ setPendingUploads(id,[]); renderUploads(id); }
   const files=attachmentsHtml(id,uploads), label=message||(uploads[0]&&uploads[0].name)||'';
   if(sent) c.log.querySelectorAll('.examples').forEach(el=>el.remove());  // ideas only help an empty chat
   if(isChatId(id)&&sent&&!chats.some(r=>r.id===id)){
@@ -1896,7 +1931,7 @@ function send(id,message,extra={}){
     c.log.querySelector('.server-progress')?.remove();
     ai=document.createElement('div'); ai.className='msg ai';
     ai.innerHTML='<div class="who">Assistant'+stamp(c.log,new Date())+'</div><div><div class="reply-progress" role="status">Sending…</div><div class="bubble"></div></div>';
-    ai._raw='';
+    ai._raw=''; ai._attemptId=payload.attempt_id;
     ai._submissionId=headers['Roosta-Submission-Id'];
     c.stream=ai; c.sequence=sequence;
     c.log.appendChild(ai); scrollLog(c); c.busy=true; activeChats.add(id); renderRail();
@@ -1906,14 +1941,14 @@ function send(id,message,extra={}){
     c.stream=null; c.busy=false; optimisticChats?.delete(id); load();
   }
   if(!queued) startReply();
-  if(extra.invocation){ c.invocationPending=true; renderUploads(id); }
-  const request=fetch('/api/board/chat',{method:'POST',headers,body:payload});
+  if(keepDraftUntilAccepted){ c.submissionPending=true; renderUploads(id); }
+  const request=fetch('/api/board/chat',{method:'POST',headers,body:JSON.stringify(payload)});
   request.then(async res=>{
       if(res.ok && extra.invocation){
         retireDraft(id);
         if(previousFailure && previousFailure.token===readPreference(failureKey,null)?.token) writePreference(failureKey,null);
       }
-      if(res.ok && extra.invocation && uploads.length){
+      if(res.ok && keepDraftUntilAccepted && uploads.length){
         try{
           setPendingUploads(id,pendingUploads(id,true).filter(current=>!uploads.some(sent=>sent.id===current.id)));
         }catch{ storageNotice(); }
@@ -1968,10 +2003,10 @@ function send(id,message,extra={}){
     if(extra.invocation && res.ok) c.lostInvocation=null;
     return res.ok;
   },()=>{
-    if(extra.invocation && extra.draft_token) c.lostInvocation=payload;
+    if(extra.invocation && extra.draft_token) c.lostInvocation=replayPayload;
     return false;
   }).finally(()=>{
-    if(extra.invocation){ c.invocationPending=false; renderUploads(id); }
+    if(keepDraftUntilAccepted){ c.submissionPending=false; renderUploads(id); }
   });
 }
 function clearQueuedNotes(c){
@@ -2015,11 +2050,13 @@ function showLearned(ai,learned,itemId){
 }
 function handle(id,ev,ai){
   const c=convo(id), b=ai.querySelector('.bubble');
-  if(c.stream!==ai||ai._closed||ev.item_id!==id||!ev.run_id||
-      (ai._run&&ev.run_id!==ai._run)) return;
-  ai._run=ev.run_id;
+  if(c.stream!==ai||ai._closed||!ev.run_id||(ai._run&&ev.run_id!==ai._run)) return;
+  if(ev.item_id!==id) return;
   if(ev.kind==='progress'){
-    if(ai._terminal) return;
+    if(ai._terminal || !ai._attemptId || ev.attempt_id!==ai._attemptId ||
+        (ev.submitted_item_id && ev.submitted_item_id!==id)) return;
+    ai._run=ev.run_id;
+    if(activeId===id) refreshCancelTurn();
     let status=ai.querySelector('.reply-progress');
     if(!status){
       status=document.createElement('div'); status.className='reply-progress';
@@ -2029,8 +2066,12 @@ function handle(id,ev,ai){
     return;
   }
   if(ai._terminal&&ev.kind!=='_close') return;
+  // Shutdown can end the stream before its first progress event.
+  if(!ai._run && ev.kind!=='error' && ev.kind!=='_close') return;
   ai.querySelector('.reply-progress')?.remove();
   if(ev.kind!=='text') ai._terminal=true;
+  if(typeof ev.prose==='string') b.innerHTML=md(ev.prose);
+  if(ev.history_saved===true) ai._historySaved=true;
   if(ev.kind==='text'){ ai._got=true; ai._raw+=ev.text; b.innerHTML=md(visibleReply(ai._raw)); }
   else if(ev.kind==='pause'){ renderApproval(id,ai,ev.run_id,ev.payload||{}); }
   else if(ev.kind==='defer'){
@@ -2066,19 +2107,20 @@ function handle(id,ev,ai){
     // else: it just answered - keep the item, conversation continues.
   }
   else if(ev.kind==='error'){
-    ai._interrupted=ev.payload?.interrupted;
     const token=b.dataset?.draftToken, failure=ev.invocation_failure;
     if(token && failure?.error) writePreference('assistant-failure:'+id,{token,message:ai._submittedMessage,error:failure.error});
     if(!ai._got) b.innerHTML='';
     b.insertAdjacentHTML('beforeend',`<div class="err-line">${esc((ev.payload||{}).reason||'Failed')}</div>`);
   }
-  else if(ev.kind==='reply_end'||ev.kind==='_close'){
+  for(const note of ev.payload?.card_notes||[]){
+    b.insertAdjacentHTML('beforeend',`<div class="mt-2 text-secondary" role="status">${esc(note)}</div>`);
+  }
+  if(ev.kind==='reply_end'||ev.kind==='_close'){
     if(ev.payload&&ev.payload.learned) showLearned(ai,ev.payload.learned,id);
     if(!ai._got&&!b.hasChildNodes()) b.innerHTML='<span class="err-line">No reply.</span>';
     if(ev.kind==='_close'){
       ai._closed=true;
-      const visible=visibleReply(ai._raw).trim();
-      if(visible||ai._interrupted) c.historyCount+=1;
+      if(ai._historySaved) c.historyCount+=1;
     }
   }
   scrollLog(c);
@@ -2286,18 +2328,41 @@ function consumeCommandHandoff(){
     showClosedNotice('Open Commands again. No automatic retry was made.',{heading:'Could not start command',error:true});
   }
 }
-load();
-setInterval(load,5000);
-setInterval(()=>{ if(activeChats.size) load(); },2000);
+async function startAssistant(){
+  if(isDocId(requestedItem) && !pickerReturn){
+    try{
+      const response=await fetch(location.href,{method:'HEAD',cache:'no-store'});
+      const canonical=response.ok && response.headers.get('Content-Location');
+      // Uploads and drafts belong to the submitted ID, even before its first server turn.
+      if(canonical && !activeId){
+        const saved=part=>readPreference('assistant-'+part+':'+requestedItem,null,true)!==null;
+        if(!['draft','skill','uploads'].some(saved) && !contextFor(requestedItem,true).length)
+          requestedItem=new URL(canonical,location.href).searchParams.get('item');
+      }
+    }catch{} // Keep the submitted ID when the target or browser storage cannot be verified.
+  }
+  load();
+  setInterval(load,5000);
+  setInterval(()=>{ if(activeChats.size) load(); },2000);
+}
+startAssistant();
 </script>
 <script>
 // Inbox and document widths are the reader's choice; the conversation keeps at least 360px.
 (()=>{
   const main=document.querySelector('.main'),inbox=document.querySelector('.attention-queue'),docpane=document.getElementById('docpane');
+  const toggle=document.getElementById('toggle-rail');
   const conversation=360;
-  roostaColumns.attach(document.getElementById('inbox-divider'),{id:'assistant.inbox',label:'Resize inbox',target:inbox,container:main,
+  const inboxColumn=roostaColumns.attach(document.getElementById('inbox-divider'),{id:'assistant.inbox',label:'Resize inbox',target:inbox,container:main,
     variable:'--inbox-width',min:220,max:width=>Math.min(640,width-conversation-(docpane.hidden?0:docpane.getBoundingClientRect().width))});
-  roostaColumns.attach(document.getElementById('docpane-divider'),{id:'assistant.document',label:'Resize document',target:docpane,container:main,
+  const documentColumn=roostaColumns.attach(document.getElementById('docpane-divider'),{id:'assistant.document',label:'Resize document',target:docpane,container:main,
     variable:'--docpane-width',grow:'left',min:280,max:width=>width-conversation-inbox.getBoundingClientRect().width});
+  toggle.onclick=()=>{
+    inbox.hidden=!inbox.hidden;
+    toggle.setAttribute('aria-expanded',String(!inbox.hidden));
+    toggle.textContent=inbox.hidden?'Show inbox and chats':'Hide inbox and chats';
+    inboxColumn.describe();
+    documentColumn.describe();
+  };
 })();
 </script></body></html>

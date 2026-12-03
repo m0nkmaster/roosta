@@ -542,7 +542,7 @@ def test_board_state_mark_handled_clears_matching_reminder(tmp_path):
     assert state.reminders() == []
 
 
-def test_run_turn_remind_marker_persists_card_and_ends_reply(monkeypatch, tmp_path, fake_chat_connection):
+def card_turn(monkeypatch, tmp_path, reply, *, store=True, item=None):
 
     class FakeProcess:
         returncode = 0
@@ -555,8 +555,7 @@ def test_run_turn_remind_marker_persists_card_and_ends_reply(monkeypatch, tmp_pa
                 yield b'{"type":"thinking","text":"private reasoning"}'
                 event = {
                     "type": "assistant",
-                    "message": {"content": [{"type": "text", "text":
-                        'Added a reminder.\n<<<REMIND>>>{"title":"Chase sign-off","due":null}'}]},
+                    "message": {"content": [{"type": "text", "text": reply}]},
                     "timestamp_ms": 1,
                 }
                 yield (json.dumps(event) + "\n").encode()
@@ -570,18 +569,238 @@ def test_run_turn_remind_marker_persists_card_and_ends_reply(monkeypatch, tmp_pa
 
     monkeypatch.setattr(cmod.asyncio, "create_subprocess_exec", fake_exec)
     router = cmod.ChatRouter(
-        cmod.SessionMap(tmp_path / "sessions.json"), "/workspace", board=BoardState(tmp_path))
+        cmod.SessionMap(tmp_path / "sessions.json"), "/workspace", board=BoardState(tmp_path if store else None),
+        persistent_history=cmod.ConversationHistoryStore(tmp_path / "history.json"))
 
     async def run():
         return [event async for event in router.run_turn(
-            "item-1", {"id": "item-1"}, "Remind me to chase sign-off")]
+            "item-1", item or {"id": "item-1"}, "Remind me to chase sign-off")]
 
     events = asyncio.run(run())
-    assert events[-1]["kind"] == "reply_end"
+    return router, events
+
+
+@pytest.mark.parametrize("suffix", ["\n```", "\nMore prose.", '\n<<<STATE>>>{"thread_summary":"saved"}'])
+def test_chat_creates_promised_card(monkeypatch, tmp_path, fake_chat_connection, suffix):
+    router, events = card_turn(monkeypatch, tmp_path,
+        'On your board.\n```json\n<<<REMIND>>>{"title":"Chase sign-off","due":null}' + suffix)
+    term = events[-1]
+    assert term["kind"] == "reply_end"
+    assert [card["title"] for card in router.board.reminders()] == ["Chase sign-off"]
+    assert term["payload"]["card_notes"] == ["Added to your board: Chase sign-off"]
+    assert router.conversation_history("item-1")[-1]["text"] == (
+        "On your board.\n\nAdded to your board: Chase sign-off")
     assert [e["label"] for e in events if e["kind"] == "progress"] == ["Tool started · read", "Tool finished · read"]
     assert "private" not in json.dumps(events)
-    reminders = router.board.reminders()
-    assert len(reminders) == 1 and reminders[0]["title"] == "Chase sign-off"
+
+
+def test_card_postscript_tolerance_does_not_execute_inline_examples_or_close_items():
+    assert not cmod.extract_markers('Use <<<REMIND>>>{"title":"Example"} to illustrate it.')[1]
+    assert not cmod.extract_markers('Use <<<ERROR>>>{"reason":"example"} in this example.')[1]
+    assert not cmod.extract_markers('Example:\n<<<DONE>>>{"acted":true}\nMore prose.')[1]
+
+
+@pytest.mark.parametrize("suffix", [
+    '\n<<<STATE>>>{}\nThese examples are for reference.',
+    '\n<<<STATE>>>{}',
+    '\n<<<REMIND>>>{"title":"Another card"}',
+])
+@pytest.mark.parametrize("action", ["DONE", "DEFER"])
+def test_only_final_unconflicted_item_action_runs(monkeypatch, tmp_path, fake_chat_connection, action, suffix):
+    until = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    marker = f"<<<{action}>>>" + json.dumps({"acted": True, "until": until})
+    router, events = card_turn(monkeypatch, tmp_path, "Examples:\n" + marker + suffix)
+    assert events[-1]["kind"] not in {"done", "defer"}
+    assert not router.board.handled() and not router.board.snoozed()
+
+
+@pytest.mark.parametrize("gap", ["\n```json\n", "\nMore prose.\n", "\n```\n```json\n"])
+def test_inline_mention_then_standalone_cards(monkeypatch, tmp_path, fake_chat_connection, gap):
+    prose = "The <<<REMIND>>> marker is shown below.\nHere is your card."
+    title = "Document <<<STATE>>> syntax"
+    router, events = card_turn(monkeypatch, tmp_path,
+        prose + '\n```json\n<<<REMIND>>>' + json.dumps({"title": title}) + gap +
+        '<<<PAUSE>>>{"kind":"message","target":"Sam","draft":"Hello"}\n```')
+    assert events[-1]["kind"] == "pause"
+    assert router.pending_approvals()["item-1"][0]["draft"] == "Hello"
+    assert events[-1]["prose"] == prose
+    history = router._persistent_history
+    assert history.read("item-1")[-1]["text"] == prose + "\n\nAdded to your board: " + title
+    assert history.append("item-1", "user", "Next", telegram_message_key="a"*64)
+
+
+@pytest.mark.parametrize("store", [True, False])
+def test_history_write_failure_retains_card_and_approval(monkeypatch, tmp_path, fake_chat_connection, store):
+    append = cmod.ConversationHistoryStore.append
+    def fail_assistant(self, item, role, *args, **kwargs):
+        if role == "assistant":
+            raise OSError("disk full")
+        return append(self, item, role, *args, **kwargs)
+    monkeypatch.setattr(cmod.ConversationHistoryStore, "append", fail_assistant)
+    router, events = card_turn(monkeypatch, tmp_path, '<<<REMIND>>>{"title":"Chase"}\n'
+        '<<<PAUSE>>>{"kind":"message","target":"Sam","draft":"Hello"}', store=store)
+    term = events[-1]
+    assert term["kind"] == "pause" and router.pending_approvals()["item-1"]
+    assert term["payload"]["card_notes"] == [
+        "Added to your board: Chase" if store else "Could not save board card: Chase.",
+        "Could not save the conversation history."]
+    assert bool(router.board.reminders()) == store
+
+
+def test_invocation_history_failure_keeps_known_outcomes(monkeypatch, tmp_path, fake_chat_connection):
+    def fail(*args):
+        raise OSError("disk full")
+    monkeypatch.setattr(cmod.ConversationHistoryStore, "finish_invocation", fail)
+    router, events = card_turn(monkeypatch, tmp_path,
+        '<<<REMIND>>>{"title":"Saved"}\n<<<REMIND>>>{"title":"Bad date","due":"never"}',
+        item={"id": "item-1", "invocation_receipt": "token:digest"})
+    term = events[-1]
+    assert term["kind"] == "error" and term["card_error"]
+    assert term["payload"]["reason"] == "Could not create board card Bad date: invalid reminder time."
+    assert term["payload"]["card_notes"] == ["Added to your board: Saved", "Could not save the invocation outcome."]
+    assert [card["title"] for card in router.board.reminders()] == ["Saved"]
+
+
+@pytest.mark.parametrize(("action", "failed_file", "fail_history"), [
+    ("close", "handled.json", False),
+    ("snooze", "snoozed.json", False),
+    ("close", "snoozed.json", False),
+    ("close", "snoozed.json", True),
+])
+def test_item_write_failure_keeps_receipt(monkeypatch, tmp_path, fake_chat_connection, action, failed_file, fail_history):
+    until = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    partial_close = action == "close" and failed_file == "snoozed.json"
+    if partial_close:
+        BoardState(tmp_path).snooze("item-1", until)
+    write = cmod.paths.write_json
+
+    def fail_write(path, data):
+        if path.name == failed_file or (fail_history and path.name == "history.json"
+                and (len(data["item-1"]) > 1 or not data["item-1"][0].get("invocation_pending"))):
+            raise OSError("disk full")
+        write(path, data)
+
+    monkeypatch.setattr(cmod.paths, "write_json", fail_write)
+    marker = '<<<DONE>>>{"acted":true}' if action == "close" else '<<<DEFER>>>' + json.dumps({"until": until})
+    router, events = card_turn(monkeypatch, tmp_path, '<<<REMIND>>>{"title":"Saved"}\n' + marker,
+        item={"id": "item-1", "invocation_receipt": "token:digest"})
+    term = events[-1]
+    assert term["kind"] == "error" and term["card_error"]
+    reason = term["payload"]["reason"]
+    assert reason == ("Could not finish closing this item." if action == "close" else "Could not snooze this item.")
+    receipt = "Added to your board: Saved"
+    assert [r["title"] for r in BoardState(tmp_path).reminders()] == ["Saved"]
+    assert ("item-1" in router.board.handled()) == partial_close
+    assert ("item-1" in router.board.snoozed()) == partial_close
+    rows = router.conversation_history("item-1", include_receipts=True)
+    if fail_history:
+        assert term["history_saved"] is False
+        assert term["payload"]["card_notes"] == [receipt, "Could not save the conversation history.",
+                                               "Could not save the invocation outcome."]
+        assert rows[0]["invocation_pending"]
+    else:
+        assert term["payload"]["card_notes"] == [receipt]
+        assert rows[-1]["text"] == receipt + "\n\n" + reason
+        assert rows[0]["invocation_failure"] == term["invocation_failure"] == {"error": reason}
+
+
+def test_receipt_with_standalone_literal_is_display_text(tmp_path):
+    history = cmod.ConversationHistoryStore(tmp_path / "history.json")
+    text = 'Added to your board: Document these controls\n<<<STATE>>>{}'
+    history.append("chat", "assistant", text)
+    assert history.append("chat", "user", "Next", telegram_message_key="a"*64)
+    assert history.read("chat")[0]["text"] == text
+
+
+@pytest.mark.parametrize("earlier", ["plain", "long draft", "short draft", "held draft"])
+@pytest.mark.parametrize("with_control", [True, False])
+def test_claude_tool_round_paragraphs_reach_stream_and_store(
+        monkeypatch, tmp_path, fake_chat_connection, with_control, earlier):
+    first = "A paragraph of visible commentary. " * 6 + "First paragraph ends."
+    if earlier == "short draft":
+        first = "Checking."
+    draft = '\n<<<PAUSE>>>{"kind":"message","draft":"Discarded","target":"Secret"}' if earlier != "plain" else ""
+    second = "Second paragraph begins."
+    control = '\n<<<STATE>>>{}' if with_control else ""
+
+    async def stream(run, prompt):
+        run.backend = cmod.ai_backend.CLAUDE
+        for event in [
+            {"type": "message_start"},
+            {"type": "content_block_delta", "delta": {"type": "text_delta", "text": first}},
+            *([{"type": "message_start"}] if earlier == "held draft" else []),
+            {"type": "content_block_delta", "delta": {"type": "text_delta", "text": draft}},
+            {"type": "content_block_start", "content_block": {"type": "tool_use", "name": "Read"}},
+            {"type": "message_start"},
+            {"type": "content_block_delta", "delta": {"type": "text_delta", "text": second + control}},
+            {"type": "message_start"},
+        ]:
+            yield json.dumps({"type": "stream_event", "event": event})
+    monkeypatch.setattr(cmod.ai_backend, "stream", stream)
+    router, events = card_turn(monkeypatch, tmp_path, "")
+    expected = first + "\n\n" + second
+    if earlier == "short draft":
+        expected = second
+    streamed = "".join(e["text"] for e in events if e["kind"] == "text")
+    if earlier == "plain":
+        assert streamed == expected + control
+    assert events[-1]["kind"] == "reply_end" and not router.pending_approvals()
+    if with_control or "Discarded" in streamed:
+        assert events[-1]["prose"] == expected
+    assert router.conversation_history("item-1")[-1]["text"] == expected
+
+
+def test_chat_creates_cards_and_keeps_approval(monkeypatch, tmp_path, fake_chat_connection):
+    due = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    draft = 'Quote <<<REMIND>>>{"title":"Never create this"}'
+    pause = json.dumps({"kind": "message", "draft": draft, "target": "Sam"})
+    router, events = card_turn(monkeypatch, tmp_path,
+        'Draft ready.\n<<<REMIND>>>{"title":"Now"}\n<<<REMIND>>>' +
+        json.dumps({"title": "Tomorrow", "due": due}) + '\n<<<PAUSE>>>' + pause + '\n```')
+    term = events[-1]
+    assert term["kind"] == "pause"
+    approval, = router.pending_approvals()["item-1"]
+    assert approval == {"run_id": term["run_id"], "kind": "message", "draft": draft, "target": "Sam"}
+    active, later = board.split_due_reminders(router.board.reminders())
+    assert [card["title"] for card in active] == ["Now"]
+    assert [card["title"] for card in later] == ["Tomorrow"]
+    assert "Scheduled" in term["payload"]["card_notes"][1]
+
+
+@pytest.mark.parametrize(("marker", "reason"), [
+    ('<<<REMIND>>>{"title":null}', "title"),
+    ('<<<REMIND>>>{"title":"Call","due":"never"}', "time"),
+    ('<<<REMIND>>>{"title":"Call"}', "save"),
+    ('<<<PAUSE>>>{"kind":"message","draft":"Hello"}', "approval"),
+    ('<<<PAUSE>>>{broken', "approval"),
+])
+def test_chat_records_card_failure(monkeypatch, tmp_path, fake_chat_connection, marker, reason):
+    router, events = card_turn(monkeypatch, tmp_path, "Card ready.\n" + marker, store=False)
+    term = events[-1]
+    assert term["kind"] == "error"
+    assert reason in term["payload"]["reason"].lower()
+    assert term["payload"]["reason"] in router.conversation_history("item-1")[-1]["text"]
+    assert not router.board.reminders() and not router.pending_approvals()
+
+
+def test_card_write_failure_preserves_other_card_and_approval(monkeypatch, tmp_path, fake_chat_connection):
+    save = BoardState.add_reminder
+
+    def save_first(self, title, body, due):
+        if title == "Second":
+            raise OSError("disk full")
+        return save(self, title, body, due)
+
+    monkeypatch.setattr(BoardState, "add_reminder", save_first)
+    router, events = card_turn(monkeypatch, tmp_path,
+        '<<<REMIND>>>{"title":"First"}\n<<<REMIND>>>{"title":"Second"}\n'
+        '<<<REMIND>>>{broken\n<<<PAUSE>>>{"kind":"message","target":"Sam","draft":"Hello"}')
+    assert events[-1]["kind"] == "pause" and router.pending_approvals()["item-1"]
+    assert [card["title"] for card in router.board.reminders()] == ["First"]
+    notes = events[-1]["payload"]["card_notes"]
+    assert notes == ["Added to your board: First", "Could not save board card: Second.",
+                     "No board card was created: reminder needs a title."]
+    assert router.conversation_history("item-1")[-1]["text"] == "\n\n".join(notes)
 
 
 def test_split_due_reminders_partitions_now_and_future():
@@ -745,6 +964,24 @@ def test_history_failure_before_replace_preserves_prior_messages(tmp_path, monke
         store.append("chat", "user", "second")
     assert path.read_bytes() == original
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("action", [
+    {"kind": "action", "summary": "Raise ticket"},
+    {"kind": "message", "draft": "Hi"},
+    {"kind": "message", "draft": "Hi", "target": "  "},
+    {"kind": "message", "draft": "Hi", "target": 123},
+], ids=["missing-instruction", "missing-target", "blank-target", "non-string-target"])
+def test_invalid_fixed_approval_fields_consume_pause(tmp_path, fake_chat_connection, action):
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions.json"), str(tmp_path))
+    router._paused["draft"] = {"item_id": "item", "action": action}
+
+    result = asyncio.run(router.approve("draft", True, None))
+
+    assert result == {"ok": False, "reason": "invalid approved action"}
+    assert not router.pending_approvals()
+    assert asyncio.run(router.approve("draft", True, "Edited")) == {"ok": False, "reason": "no paused run"}
+    assert not fake_chat_connection
 
 
 def test_blank_approval_edit_keeps_draft_for_corrected_send(monkeypatch, tmp_path, fake_chat_connection):
@@ -1045,7 +1282,9 @@ def test_persistent_chat_is_not_marked_handled_after_acting(monkeypatch, tmp_pat
     ]
 
 
-def test_item_chat_persists_visible_history(monkeypatch, tmp_path, fake_chat_connection):
+@pytest.mark.parametrize("card", [False, True])
+@pytest.mark.parametrize("fail_summary", [False, True])
+def test_item_chat_persists_visible_history(monkeypatch, tmp_path, fake_chat_connection, fail_summary, card):
     captured = {}
 
 
@@ -1057,7 +1296,8 @@ def test_item_chat_persists_visible_history(monkeypatch, tmp_path, fake_chat_con
                 event = {
                     "type": "assistant",
                     "message": {"content": [{"type": "text", "text":
-                        'It is waiting on review.\n<<<STATE>>>{"thread_summary":"Waiting on review."}'}]},
+                        'It is waiting on review.\n' + ('<<<REMIND>>>{"title":"Review"}' if card else
+                        '<<<STATE>>>{"thread_summary":"Waiting on review."}')}]},
                     "timestamp_ms": 1,
                 }
                 yield (json.dumps(event) + "\n").encode()
@@ -1073,21 +1313,34 @@ def test_item_chat_persists_visible_history(monkeypatch, tmp_path, fake_chat_con
 
     monkeypatch.setattr(cmod.asyncio, "create_subprocess_exec", fake_exec)
     history = cmod.ConversationHistoryStore(tmp_path / "chat-history.json")
+    topics = cmod.TopicStore(tmp_path / "topics.json")
+    if fail_summary:
+        write = topics.write
+        def fail_completion(data):
+            if data["item-1"]["turns"]:
+                raise OSError("topic completion failed")
+            write(data)
+        monkeypatch.setattr(topics, "write", fail_completion)
     router = cmod.ChatRouter(
         cmod.SessionMap(tmp_path / "sessions.json"),
         "/workspace",
-        persistent_history=history,
+        topics, board=BoardState(tmp_path), persistent_history=history,
     )
 
     async def run():
-        return [event async for event in router.run_turn(
-            "item-1", {"id": "item-1"}, "What is the status?")]
+        events = router.start_turn("item-1", {"id": "item-1"}, "What is the status?").events
+        while (event := await events.get())["kind"] != "_close":
+            terminal = event
+        return terminal
 
-    asyncio.run(run())
-
+    terminal = asyncio.run(run())
+    assert terminal["kind"] == ("error" if fail_summary else "reply_end")
+    assert terminal["history_saved"] is True
+    saved_card = card and not fail_summary
+    assert [r["title"] for r in router.board.reminders()] == (["Review"] if saved_card else [])
     assert _texts(history.read("item-1")) == [
         {"role": "user", "text": "What is the status?"},
-        {"role": "assistant", "text": "It is waiting on review."},
+        {"role": "assistant", "text": "It is waiting on review." + ("\n\nAdded to your board: Review" if saved_card else "")},
     ]
     assert "--force" in captured["args"]
     assert fake_chat_connection[-1]["profile"] == "safe"
@@ -1894,7 +2147,7 @@ def test_assistant_frontend_renders_action_badges():
 def test_assistant_history_and_streams_render_sanitised_markdown():
     html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
     assert "const allowedMarkdownTags=new Set" in html
-    assert "?md(visibleReply(message.text))" in html
+    assert "?md(message.text)" in html
     assert "b.innerHTML=md(visibleReply(ai._raw))" in html
     assert "element.removeAttribute(attribute.name)" in html
     assert "['http:','https:'].includes(url.protocol)" in html
@@ -1983,12 +2236,148 @@ def test_thinking_dots_animate_only_when_motion_is_allowed():
     assert re.findall(r'content:"(.*?)"', frames) == [".", "..", "..."]
 
 
-def test_chat_progress_js_rejects_stale_events_and_clears_on_terminal():
+def test_document_pane_stays_with_canonical_chat_after_alias_retargets(tmp_path, monkeypatch, fake_chat_connection):
+    from httpx import ASGITransport, AsyncClient
+    from test_chat_context import router_at
+
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
+    monkeypatch.setattr(appmod, "chat_router", router_at(tmp_path))
+    monkeypatch.setattr(appmod, "CHAT_HISTORY_FILE", tmp_path / "history.json")
+    monkeypatch.setattr(appmod, "ARCHIVED_CHATS_FILE", tmp_path / "archived.json")
+
+    async def stream(run, prompt):
+        yield json.dumps({"type": "assistant", "timestamp_ms": 1,
+                          "message": {"content": [{"type": "text", "text": "Received."}]}})
+
+    monkeypatch.setattr(cmod.ai_backend, "stream", stream)
+    alias = tmp_path / "current.md"
+    for day in ("monday", "tuesday"):
+        (tmp_path / f"{day}.md").write_text(day)
+    alias.write_text("original")
+
+    async def scenario():
+        async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url="http://localhost",
+                               follow_redirects=True) as client:
+            link = "/assistant?item=doc:current.md&file=a.md&file=b.md"
+            original = await client.get(link)
+            assert original.status_code == 200 and "Content-Location" not in original.headers
+            alias.unlink()
+            (tmp_path / "plain.txt").write_text("private contents")
+            alias.symlink_to("plain.txt")
+            recovery = await client.get(link)
+            assert recovery.status_code == 200 and recovery.url == original.url
+            assert "startAssistant()" in recovery.text and "Content-Location" not in recovery.headers
+            assert "Content-Location" not in (await client.head(link)).headers
+            refused = await client.post("/api/board/chat", json={
+                "item_id": "doc:current.md", "message": "Unsent draft", "canonical_document": True})
+            assert refused.status_code == 404
+            alias.unlink()
+            alias.symlink_to("monday.md")
+            pane = await client.get(link)
+            assert pane.status_code == 200 and pane.url.params.get_list("file") == ["a.md", "b.md"]
+            assert pane.url.params["item"] == "doc:current.md"
+            lookup = await client.head(link)
+            assert lookup.status_code == 200 and not lookup.content
+            canonical = pane.url.join(lookup.headers["Content-Location"])
+            assert canonical.params.get_list("file") == ["a.md", "b.md"]
+            thread = canonical.params["item"]
+            refused = await client.post("/api/board/chat", json={
+                "item_id": pane.url.params["item"], "message": "Unsent draft", "canonical_document": True})
+            assert refused.status_code == 409
+            assert thread == "doc:monday.md"
+
+            async def submit(item, message):
+                response = await client.post("/api/board/chat", json={
+                    "item_id": item, "message": message, "canonical_document": True})
+                assert response.status_code == 200
+                events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+                assert not [event for event in events if event["kind"] == "error"], events
+                assert {event["item_id"] for event in events} == {item}
+
+            await submit(thread, "First")
+            alias.unlink()
+            alias.symlink_to("tuesday.md")
+            other = pane.url.join((await client.head(link)).headers["Content-Location"]).params["item"]
+            assert other == "doc:tuesday.md"
+            await submit(other, "Separate")
+            await submit(thread, "Follow-up")
+
+            reload = await client.get(canonical)
+            assert reload.status_code == 200 and reload.url == canonical
+            poll = await client.get("/api/board", params={"thread": reload.url.params["item"]})
+            histories = poll.json()["chat_histories"]
+            assert list(histories) == [thread]
+            assert [row["text"] for row in histories[thread]] == ["First", "Received.", "Follow-up", "Received."]
+
+            archived = await client.post("/api/chats/archive", json={"item_id": thread})
+            assert archived.json() == {"archived": True}
+            (tmp_path / "monday.md").unlink()
+            (tmp_path / "monday.md").symlink_to("tuesday.md")
+            restored = await client.post("/api/chats/restore", json={"item_id": thread})
+            assert restored.json() == {"restored": True}
+            reopened = await client.get("/assistant", params={"item": thread})
+            assert reopened.status_code == 200 and reopened.url.params["item"] == thread
+            assert "Content-Location" not in (await client.head(reopened.url)).headers
+            poll = await client.get("/api/board", params={"thread": reopened.url.params["item"]})
+            assert poll.json()["chat_histories"] == histories
+            refused = await client.post("/api/board/chat", json={
+                "item_id": thread, "message": "Follow-up", "canonical_document": True})
+            assert refused.status_code == 409
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stored", ["{", "[]", '{"doc:current.md":[{}]}', None, "external-link"])
+def test_document_alias_keeps_submitted_id_on_history_read_failure(tmp_path, monkeypatch, stored):
+    from fastapi.testclient import TestClient
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", workspace)
+    history = workspace / "history.json"
+    monkeypatch.setattr(appmod, "CHAT_HISTORY_FILE", history)
+    if stored is None:
+        history.mkdir()  # A real read error, independent of file permissions.
+    elif stored == "external-link":
+        outside = tmp_path / "external.json"
+        outside.write_text("{}")
+        history.symlink_to(outside)
+    else:
+        history.write_text(stored)
+    (workspace / "current.md").symlink_to("target.md")
+    (workspace / "target.md").write_text("target")
+    client = TestClient(appmod.app, base_url="http://localhost")
+    for method in (client.get, client.head):
+        response = method("/assistant?item=doc:current.md", follow_redirects=False)
+        assert response.status_code == 200 and "Content-Location" not in response.headers
+
+
+def test_chat_progress_js_rejects_stale_events_and_clears_on_terminal(monkeypatch, tmp_path):
+    from test_chat_context import router_at
+
     node = shutil.which("node")
     if not node:
         pytest.skip("node not available")
     html = (Path(cmod.__file__).parent / "static" / "assistant.html").read_text()
     handle = re.search(r"function handle\(id,ev,ai\)\{.*?\n\}", html, re.S).group()
+    (tmp_path / "plan.md").write_text("# Plan")
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
+    monkeypatch.setattr(appmod, "chat_router", router_at(tmp_path))
+
+    async def reply(*args):
+        yield {"kind": "text", "text": "Received."}
+        yield {"kind": "reply_end", "history_saved": True}
+
+    monkeypatch.setattr(appmod.chat_router, "run_turn", reply)
+
+    async def document_stream():
+        response = await appmod.api_board_chat(
+            {"item_id": "doc:plan.md", "message": "Review", "attempt_id": "this-tab"})
+        assert response.status_code == 200
+        return [json.loads(chunk.removeprefix("data: ")) async for chunk in response.body_iterator]
+
+    events = asyncio.run(document_stream())
+    assert {ev["item_id"] for ev in events} == {"doc:plan.md"}
     js = _reply_progress_js(html) + handle + """
 const assert=require('node:assert/strict'), chats={};
 const convo=id=>chats[id], scrollLog=()=>{}, md=s=>s, esc=s=>s, visibleReply=s=>s;
@@ -1996,11 +2385,25 @@ function start(id){
   let status=statusNode(); status.remove=()=>{status=null;};
   const bubble={innerHTML:'',insertAdjacentHTML(_,s){this.innerHTML+=s;},
     hasChildNodes(){return !!this.innerHTML;}};
-  const ai={_raw:'',querySelector:s=>s==='.bubble'?bubble:status};
+  const ai={_raw:'',_attemptId:id,querySelector:s=>s==='.bubble'?bubble:status};
   chats[id]={stream:ai,historyCount:0};
   return ai;
 }
-const send=(ai,id,run,kind,data={})=>handle(id,{item_id:id,run_id:run,kind,...data},ai);
+const id='doc:plan.md', activeId=id, refreshCancelTurn=()=>{}, pane=start(id), events=JSON.parse(process.argv[1]);
+pane._attemptId='this-tab';
+const first=events[0];
+handle(id,{...first,attempt_id:'another-tab'},pane);
+handle(id,{...first,submitted_item_id:'doc:elsewhere.md'},pane);
+assert.equal(pane._run,undefined);
+handle(id,first,pane);
+assert.equal(pane._run,first.run_id);
+handle(id,{...first,item_id:'doc:other.md',kind:'text',text:'foreign'},pane);
+handle(id,{...first,run_id:'other-run',kind:'text',text:'stale'},pane);
+for(const ev of events.slice(1)) handle(id,ev,pane);
+assert.equal(pane.querySelector('.bubble').innerHTML,'Received.');
+assert.ok(pane._closed);
+assert.equal(chats[id].historyCount,1);
+const send=(ai,id,run,kind,data={})=>handle(id,{item_id:id,run_id:run,attempt_id:ai._attemptId,kind,...data},ai);
 const a=start('a'), b=start('b');
 send(a,'a','one','progress',{label:'Tool started · Read'});
 send(b,'b','other','progress',{label:'Reply running'});
@@ -2029,7 +2432,7 @@ send(next,'b','new','progress',{label:'late'});
 assert.equal(next.querySelector('.reply-progress'),null);
 assert.match(next.querySelector('.bubble').innerHTML,/Reply stopped/);
 """
-    subprocess.run([node, "-e", js], check=True)
+    subprocess.run([node, "-e", js, json.dumps(events)], check=True)
 
 
 def test_idle_poll_does_not_yank_chat_scroll():
@@ -2745,7 +3148,7 @@ def test_assistant_frontend_hides_control_markers_in_streams_and_history():
     html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
     assert "const visibleReply=" in html
     assert "PAUSE|DEFER|REMIND|DONE|ERROR" in html
-    assert "?md(visibleReply(message.text))" in html
+    assert "?md(message.text)" in html
     assert "b.innerHTML=md(visibleReply(ai._raw))" in html
 
 
@@ -2993,6 +3396,36 @@ def test_board_chat_starts_a_document_thread_off_the_rail(monkeypatch, tmp_path,
     missing = asyncio.run(appmod.api_board_chat(
         {"item_id": "doc:notes/nope.md", "message": "hello"}))
     assert missing.status_code == 404
+
+
+@pytest.mark.parametrize("length", range(497, 501))
+def test_viewable_document_path_opens_chat_at_limit(monkeypatch, tmp_path, length):
+    path = ("a" * 248 + "/").ljust(length - 3, "b") + ".md"
+    target = tmp_path / path
+    target.parent.mkdir()
+    target.write_text("# Plan")
+    router = _StandingChatRouter()
+    monkeypatch.setattr(appmod, "chat_router", router)
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
+    assert asyncio.run(appmod.api_workspace_document(path)).status_code == 200
+    response = asyncio.run(appmod.api_board_chat({"item_id": "doc:" + path, "message": "Review"}))
+    assert response.status_code == 200
+    assert router.turn[0] == "doc:" + path
+
+
+@pytest.mark.parametrize("path", ["a" * 498 + ".md", "./plan.md".ljust(501)])
+def test_board_chat_rejects_oversized_document_alias_before_progress(monkeypatch, path):
+    router = _StandingChatRouter()
+    monkeypatch.setattr(appmod, "chat_router", router)
+    monkeypatch.setattr(appmod, "setup_item", lambda board: None)
+    monkeypatch.setattr(appmod, "document_chat_item", lambda _: pytest.fail("resolved oversized alias"))
+    alias = "doc:" + path
+
+    response = asyncio.run(appmod.api_board_chat({"item_id": alias, "message": "Summarise this."}))
+
+    assert response.status_code == 404
+    assert json.loads(response.body) == {"error": "document not found"}
+    assert router.turn is None  # Board and SSE progress both originate in the turn.
 
 
 def _worker_workspace(tmp_path):
@@ -3676,6 +4109,8 @@ def test_actor_acts_on_workspace_requests_and_points_at_the_approval_button():
     skill = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "skills" / "actor" / "SKILL.md").read_text()
     assert "A workspace change the user asks for is already approved." in skill
     assert "Never ask the same thing twice." in skill
+    assert "PAUSE when offering a new draft" in skill
+    assert "end with STATE" in skill
     assert "Only the button approves." in skill
     assert "Don't phrase the pause as a question" in skill
 

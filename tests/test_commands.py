@@ -237,6 +237,9 @@ def test_invocation_api_validation_duplicate_activation_and_origin(catalogue, mo
             # Browser-origin guard applies to explicit invocations as to approved sends.
             assert (await client.post('/api/board/chat', json=body, headers={'Origin': 'https://other.invalid'})).status_code == 403
             assert not calls
+            for invalid in [None, '', ['attempt'], 'bad!', 'a' * 81]:
+                response = await client.post('/api/board/chat', json={**body, 'attempt_id': invalid})
+                assert response.status_code == 400
             response = await client.post('/api/board/chat', json={**body, 'message': ''})
             assert response.status_code == 400
             response = await client.post('/api/board/chat', json={**body, 'invocation': {'skill_id': 'missing'}})
@@ -245,6 +248,7 @@ def test_invocation_api_validation_duplicate_activation_and_origin(catalogue, mo
             assert sorted(r.status_code for r in responses) == [200, 409]
             assert len(calls) == 1
             item = calls[0][1]
+            assert item['attempt_id']
             assert item['id'] == body['item_id']
             assert item['invoked_skill']['path'] == choice['path']
             assert 'External writes must pause for approval' in item['voice']
@@ -332,11 +336,13 @@ def test_recorded_draft_retry(catalogue, monkeypatch, fake_chat_connection, proj
                 assert router.sessions.binding(item) and not router.sessions.get(item)
                 assert not router.conversation_history(item) and not calls
             # Two destination tabs consumed copies of the same confirmed handoff.
-            responses = await asyncio.gather(post(), post())
+            attempts = ('first-tab', 'second-tab')
+            responses = await asyncio.gather(*(post(attempt_id=attempt) for attempt in attempts))
             statuses = sorted(response.status_code for response in responses)
             accepted = next(response for response in responses if response.status_code == 200)
             progress = json.loads(accepted.text.splitlines()[0].removeprefix('data: '))
             assert progress['kind'] == 'progress' and progress['item_id'] == item and progress['run_id']
+            assert progress['attempt_id'] == attempts[responses.index(accepted)]
             assert statuses in ([200, 409], [200, 204])  # Still active or already recorded.
             # The browser loses the response. A new router sees only durable state.
             restored = router_at(workspace)
@@ -476,7 +482,7 @@ def test_document_receipt_survives_link_retarget(catalogue, monkeypatch, fake_ch
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize('failure_point', ['session', 'session_runtime', 'cancel_skill', 'cancel_project', 'history_failure', 'spawn', 'pi_handshake', 'after_dispatch', 'mid_stream', 'actor_marker'])
+@pytest.mark.parametrize('failure_point', ['session', 'session_runtime', 'cancel_skill', 'cancel_document', 'cancel_project', 'history_failure', 'spawn', 'pi_handshake', 'after_dispatch', 'mid_stream', 'actor_marker'])
 def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, failure_point):
     from roosta import ai_backend
     from test_chat_context import router_at
@@ -488,13 +494,15 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
     readme.parent.mkdir(parents=True)
     readme.write_text('# Pilot')
     item = 'chat:0123456789ab'
-    body = {'item_id': item, 'message': 'Refresh notes', 'invocation': {'project': project}, 'draft_token': 'draft'}
-    if failure_point == 'cancel_skill':
-        (workspace / 'current.md').symlink_to(readme)
-        body['item_id'] = 'doc:current.md'
+    body = {'item_id': item, 'message': 'Refresh notes', 'invocation': {'project': project},
+            'draft_token': 'draft', 'attempt_id': 'first-tab'}
+    if failure_point == 'cancel_document':
+        (workspace / 'current.md').symlink_to(project)
+        body['item_id'] = 'doc:./current.md'
         item = 'doc:' + project
+    if failure_point in ('cancel_skill', 'cancel_document'):
         body['invocation'] = {'skill_id': skills.invocation_catalogue(workspace, core)[0]['id']}
-    cancelled_during_setup = failure_point in ('cancel_skill', 'cancel_project')
+    cancelled_during_setup = failure_point in ('cancel_skill', 'cancel_document', 'cancel_project')
     setting_up = asyncio.Event()
     monkeypatch.setattr(appmod, 'chat_router', router_at(workspace))
     monkeypatch.setattr(appmod, 'setup_item', lambda board: None)
@@ -546,7 +554,15 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
             elif cancelled_during_setup:
                 submitting = asyncio.create_task(post())
                 await asyncio.wait_for(setting_up.wait(), 2)
-                progress = (await client.get('/api/board')).json()['chat_progress']
+                board = (await client.get('/api/board')).json()
+                progress = board['chat_progress'][item]
+                competing = await post(attempt_id='second-tab')
+                assert competing.status_code == 409 and not submitting.done()
+                assert appmod.chat_router.active_progress[item] == progress
+                assert progress['attempt_id'] == 'first-tab' and progress['draft_token'] == body['draft_token']
+                if failure_point == 'cancel_document':
+                    assert progress['submitted_item_id'] == body['item_id']
+                    assert body['item_id'] not in board['chat_progress']
                 html = (Path(appmod.__file__).parent / 'static/assistant.html').read_text()
                 menu = re.search(r'function refreshCancelTurn\(.*?\n\}', html, re.S)[0]
                 click = re.search(r'if\(cancelTurn\) cancelTurn.onclick=.*?\n  \};', html, re.S)[0]
@@ -555,7 +571,7 @@ const assert=require('node:assert/strict'), activeId=process.argv[2], stream={};
 const convos={[activeId]:{stream}}, chatProgress=JSON.parse(process.argv[1]);
 let expanded=false, hidden=true;
 const cancel={dataset:{},classList:{toggle(_,v){hidden=v;}}};
-const toggle={getAttribute:()=>String(expanded),classList:{toggle(){}}};
+const toggle={dataset:{paneId:activeId},getAttribute:()=>String(expanded),classList:{toggle(){}}};
 const document={getElementById:id=>id==='cancel-turn'?cancel:toggle,
   createElement:()=>({setAttribute(){},remove(){}})}, isHireId=()=>false;
 const id=activeId, cancelTurn=cancel, contextToggle={focus(){}}, c={log:{appendChild(){}}};
@@ -565,16 +581,17 @@ async function fetch(url,options){
   return {ok:true};
 }
 """ + click + """
-stream._submissionId='b'.repeat(32);
+stream._attemptId='other'; stream._submissionId='b'.repeat(32);
 refreshCancelTurn(); assert.ok(hidden);
+stream._attemptId='first-tab'; refreshCancelTurn(); assert.ok(hidden);
 expanded=true;
 stream._submissionId='a'.repeat(32);
 refreshCancelTurn(); assert.equal(hidden,false);
 const target={...cancel.dataset};
 cancel.onclick();
-chatProgress[target.item].run_id='later';
+chatProgress[target.itemId].run_id='later';
 refreshCancelTurn(); assert.ok(hidden); assert.deepEqual(cancel.dataset,target);
-""", json.dumps(progress), body['item_id']], text=True)
+""", json.dumps(board['chat_progress']), body['item_id']], text=True)
                 url, payload = json.loads(request)
                 assert payload == {'item_id': item}
                 cancelled = await client.post(url, json=payload)
@@ -585,7 +602,7 @@ refreshCancelTurn(); assert.ok(hidden); assert.deepEqual(cancel.dataset,target);
             run_first = False
             restored = router_at(workspace)
             monkeypatch.setattr(appmod, 'chat_router', restored)
-            replay = await post()
+            replay = await post(attempt_id='replay')
             header = 'Roosta-Invocation-Receipt'
             if failure_point == 'history_failure':
                 assert header not in first.headers and header not in replay.headers
@@ -597,10 +614,12 @@ refreshCancelTurn(); assert.ok(hidden); assert.deepEqual(cancel.dataset,target);
             assert edited.status_code == 409 and header not in edited.headers
             assert replay.headers[header] == body['draft_token']
             if failure_point in ('after_dispatch', 'mid_stream', 'actor_marker'):
-                assert first.status_code == 200 and 'Provider stopped' in first.text
+                reason = 'The Assistant could not finish this reply.' if failure_point == 'actor_marker' else 'Provider stopped'
+                assert first.status_code == 200 and reason in first.text
                 events = [json.loads(line[6:]) for line in first.text.splitlines() if line.startswith('data: ')]
+                assert events[0]['kind'] == 'progress' and events[0]['attempt_id'] == 'first-tab'
                 terminal, = (event for event in events if event['kind'] == 'error')
-                assert terminal['invocation_failure'] == replay.json() == {'error': 'Provider stopped'}
+                assert terminal['invocation_failure'] == replay.json() == {'error': reason}
                 assert replay.status_code == 503
                 assert restored.conversation_history(item)[0]['invocation_failure'] == replay.json()
                 retry = {'draft_token': 'fresh-token', 'message': 'Edited refresh'}
@@ -623,7 +642,7 @@ refreshCancelTurn(); assert.ok(hidden); assert.deepEqual(cancel.dataset,target);
                 assert failure['error'] == 'Could not launch'
             assert restored.conversation_history(item)[0]['invocation_failure'] == failure
             assert not dispatched
-            if failure_point != 'cancel_skill':
+            if failure_point not in ('cancel_skill', 'cancel_document'):
                 assert (await post(draft_token='unrelated')).status_code == 409
             message = body['message'] if cancelled_during_setup else 'Revised task'
             retry = {'draft_token': failure['retry_token'], 'message': message}

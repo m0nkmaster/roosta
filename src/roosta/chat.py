@@ -14,9 +14,11 @@ if TYPE_CHECKING:
     from roosta.board_state import BoardState
 
 _MARKER = re.compile(
-    r"<<<(STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>(\{.*\})\s*(?:>>>)?\s*$",
-    re.DOTALL,
+    r"^[ \t]*(?:```[\w-]*[ \t]*\r?\n[ \t]*)?<<<(STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>(\s*)",
+    re.MULTILINE,
 )
+_CONTROL_END = re.compile(r"\s*(?:>>>\s*)?(?:```\s*)?")
+_JSON = json.JSONDecoder()
 _CURSOR_CHAT_ID = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 )
@@ -201,22 +203,58 @@ class ToolRoundHold:
         return self._out(out) if out.strip() else ""
 
 
-def extract_marker(text: str) -> tuple[str, dict | None]:
-    """Split assembled assistant text into (prose, control-marker-or-None).
+def _control_lines(text: str):
+    """Scan standalone tags, skipping their complete JSON values (including quoted tags)."""
+    pos = 0
+    while tag := _MARKER.search(text, pos):
+        kind = tag[1].lower()
+        try:
+            payload, pos = _JSON.raw_decode(text, tag.end())
+        except ValueError:
+            pos = text.find("\n", tag.start(2))
+            if pos < 0:
+                pos = len(text)
+            payload = None
+        yield tag.start(), pos, kind, payload
 
-    The actor skill ends an actionable turn with a trailing
-    `<<<PAUSE>>>{json}` / `<<<DONE>>>{json}` / `<<<ERROR>>>{json}` marker.
-    """
-    m = _MARKER.search(text)
-    if not m:
-        return text, None
-    prose = text[: m.start()]
-    try:
-        payload = json.loads(m.group(2))
-    except json.JSONDecodeError:
-        payload = {}
-    payload["control"] = m.group(1).lower()
-    return prose, payload
+
+def extract_markers(text: str) -> tuple[str, list[dict]]:
+    lines = list(_control_lines(text))
+    markers = []
+    boundary = len(text)
+    for start, end, kind, payload in lines:
+        if kind not in {"remind", "pause", "error"} and not _CONTROL_END.fullmatch(text, end):
+            if len(lines) == 1:
+                continue  # An example with a postscript cannot act on the current item.
+            kind = "invalid"
+            payload = {"reason": "Non-final chat control. No item action was applied."}
+        if not isinstance(payload, dict):
+            payload = {}
+            if kind not in {"pause", "remind"}:
+                kind = "error" if kind == "error" else "invalid"
+                payload = {"reason": "Invalid chat control."}
+        markers.append({**payload, "control": kind})
+        boundary = min(boundary, start)
+    return text[:boundary], markers
+
+
+def _history_prose(text: str, strict: bool) -> str:
+    """Only legacy rows with a complete trailing sequence need display normalisation."""
+    end = len(text)
+    for start, stop, _, payload in reversed(list(_control_lines(text))):
+        if not _CONTROL_END.fullmatch(text, stop, end):
+            break
+        if not isinstance(payload, dict):
+            if strict:
+                raise ValueError("Invalid conversation history")
+            break
+        end = start
+    return text[:end].rstrip()
+
+
+def extract_marker(text: str) -> tuple[str, dict | None]:
+    prose, markers = extract_markers(text)
+    return prose, markers[-1] if markers else None
 
 
 class JsonFile:
@@ -461,12 +499,14 @@ class ConversationHistoryStore:
             ):
                 continue
             text = entry["text"].strip()
-            if entry["role"] == "assistant":
-                prose, _ = extract_marker(text)
-                text = prose.strip()
+            display = entry["role"] == "assistant" and entry.get("display_text") is True
+            if entry["role"] == "assistant" and not display:
+                text = _history_prose(text, include_replay_key)
             files = self._normalise_attachments(entry.get("attachments")) if entry["role"] == "user" else []
             if text or files:
                 item = {"role": entry["role"], "text": text}
+                if display and include_replay_key:
+                    item["display_text"] = True
                 key = entry.get("telegram_message_key")
                 if (include_replay_key and entry["role"] == "user" and isinstance(key, str)
                         and re.fullmatch(r"[0-9a-f]{64}", key)):
@@ -560,6 +600,8 @@ class ConversationHistoryStore:
         if require_empty and history:
             raise ValueError("Proposed Telegram chat changed before opening")
         entry = {"role": role, "text": clean, "at": datetime.now(timezone.utc).isoformat()}
+        if role == "assistant" and _MARKER.search(clean):
+            entry["display_text"] = True
         if telegram_message_key is not None:
             matches = [row for row in history if row.get("telegram_message_key") == telegram_message_key]
             if any(row["role"] != "user" or row["text"] != clean for row in matches):
@@ -676,6 +718,14 @@ def jira_wiki_to_markdown(instruction: str) -> str:
     return instruction
 
 
+def _editable_message_target(action: dict) -> str | None:
+    if isinstance(action, dict) and action.get("kind") == "message":
+        target = action.get("target")
+        if isinstance(target, str) and target.strip():
+            return target
+    return None
+
+
 def normalise_sender_action(action: dict, edit: str | None = None) -> dict | None:
     """Translate an actor pause payload into the sender's input contract.
 
@@ -686,11 +736,8 @@ def normalise_sender_action(action: dict, edit: str | None = None) -> dict | Non
     # the card, which shows the exact instruction the sender will carry out.
     if not isinstance(action, dict):
         return None
-    if action.get("kind") == "message":
-        target = action.get("target")
+    if target := _editable_message_target(action):
         text = edit if edit is not None else action.get("draft")
-        if not isinstance(target, str) or not target.strip():
-            return None
         if not isinstance(text, str) or not text.strip():
             return None
         if not _EMAIL_TARGET.match(target.strip()):
@@ -765,6 +812,8 @@ def terminal_event(marker: dict | None, now: datetime | None = None) -> dict:
         # The button label is display-only, so keep it to a word or two.
         if isinstance(verb, str) and re.fullmatch(r"[A-Za-z][A-Za-z ]{0,19}", verb.strip()):
             payload["verb"] = verb.strip()
+        if normalise_sender_action(payload) is None:
+            return {"kind": "error", "payload": {"reason": "No approval card was created. The draft is incomplete."}}
         return {"kind": "pause", "payload": payload}
     if c == "defer":
         until = normalise_defer_until(marker.get("until"), now)
@@ -778,8 +827,8 @@ def terminal_event(marker: dict | None, now: datetime | None = None) -> dict:
         # A new board card the user asked the chat to create ("remind me", "put this
         # on my board"). `due` null/"now" surfaces it immediately; a future
         # timezone-aware time parks it in the later lane until it is due.
-        title = str(marker.get("title", "")).strip()
-        if not title:
+        title = marker.get("title")
+        if not isinstance(title, str) or not title.strip():
             return {"kind": "error", "payload": {"reason": "reminder needs a title"}}
         raw_due = marker.get("due")
         due = None
@@ -788,7 +837,7 @@ def terminal_event(marker: dict | None, now: datetime | None = None) -> dict:
             if due is None:
                 return {"kind": "error", "payload": {"reason": "invalid reminder time"}}
         return {"kind": "remind", "payload": {
-            "title": title[:120],
+            "title": title.strip()[:120],
             "body": clip_body(marker.get("body", "")),
             "due": due,
         }}
@@ -800,7 +849,8 @@ def terminal_event(marker: dict | None, now: datetime | None = None) -> dict:
         if learned:
             payload["learned"] = learned
         return {"kind": "done", "payload": payload}
-    return {"kind": "error", "payload": {"reason": marker.get("reason", "failed")}}
+    reason = marker.get("reason")
+    return {"kind": "error", "payload": {"reason": reason if isinstance(reason, str) else "failed"}}
 
 
 CHAT_PROMPT = (
@@ -844,6 +894,7 @@ class TurnHandle:
     position: int = 0
 
 
+FAILED_REPLY = "The Assistant could not finish this reply."
 INTERRUPTED_REPLY = "Reply interrupted. Completed actions still apply."
 
 
@@ -1046,20 +1097,26 @@ class ChatRouter:
         """Queued turns update the same board snapshot without buffering an unread stream."""
         run_id = uuid.uuid4().hex[:12]
 
-        progress_ids = {"run_id": run_id}
-        if submission_id:
-            progress_ids["submission_id"] = submission_id
-
         def publish(event: dict) -> None:
             if events is not None:
                 events.put_nowait({**event, "item_id": item_id, "run_id": run_id})
+
+        progress_ids = {"run_id": run_id}
+        if submission_id:
+            progress_ids["submission_id"] = submission_id
+        if attempt_id := item.get("attempt_id"):
+            progress_ids["attempt_id"] = attempt_id
+        if submitted_id := item.get("submitted_item_id"):
+            progress_ids["submitted_item_id"] = submitted_id
+        if receipt := item.get("invocation_receipt"):
+            progress_ids["draft_token"] = receipt.partition(":")[0]
 
         def progress(label: str) -> None:
             snapshot = {**progress_ids, "label": label}
             if self.active_progress.get(item_id) == snapshot:
                 return
             self.active_progress[item_id] = snapshot
-            publish({"kind": "progress", "label": label})
+            publish({"kind": "progress", **snapshot})
 
         async def produce() -> bool | None:
             owner = worker_processes.WorkerProcesses()
@@ -1096,10 +1153,20 @@ class ChatRouter:
                 if run_id not in self._stopping_turns:
                     raise
                 reason = INTERRUPTED_REPLY
-                event = {"kind": "error", "payload": {"reason": reason, "interrupted": True}}
+                prose = "".join(partial)
+                if tag := _MARKER.search(prose):
+                    prose = prose[:tag.start()]
+                # An interrupted provider can leave an unfinished inline JSON control.
+                for tag in re.finditer(r"<<<(?:STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>\s*(?=\{)", prose):
+                    try:
+                        _JSON.raw_decode(prose, tag.end())
+                    except ValueError:
+                        prose = prose[:tag.start()]
+                        break
+                event = {"kind": "error", "payload": {"reason": reason, "interrupted": True}, "prose": prose.strip()}
                 if self._persistent_history:
-                    prose = re.split(r"<<<(?:STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>>>", "".join(partial), 1)[0]
-                    self._persistent_history.append(item_id, "assistant", (prose.rstrip() + "\n\n" + reason).strip())
+                    event["history_saved"] = self._persistent_history.append(
+                        item_id, "assistant", (prose.rstrip() + "\n\n" + reason).strip())
                     receipt = item.get("invocation_receipt")
                     if receipt and any(row.get("invocation_receipt") == receipt and row.get("invocation_pending")
                                        for row in self.conversation_history(item_id, strict=True, include_receipts=True)):
@@ -1109,7 +1176,7 @@ class ChatRouter:
                 publish(event)
                 return True
             except Exception:
-                publish({"kind": "error", "payload": {"reason": "The Assistant could not finish this reply."}})
+                publish({"kind": "error", "payload": {"reason": FAILED_REPLY}})
             finally:
                 owner.close()
 
@@ -1172,7 +1239,7 @@ class ChatRouter:
             receipt_recorded = False
 
             def turn_error(exc, *, dispatched=False):
-                reason = str(exc) or "The Assistant could not finish this reply."
+                reason = str(exc) or FAILED_REPLY
                 event = {"kind": "error", "payload": {"reason": reason}, "run_id": run_id}
                 if receipt_recorded:
                     failure = invocation_failure(reason, item, dispatched=dispatched)
@@ -1231,7 +1298,8 @@ class ChatRouter:
                 yield turn_error(exc)
                 return
             connection_run.on_dispatch = on_dispatch
-            assembled, visible_text = "", ""
+            assembled = round_text = visible_text = completed_text = ""
+            discarded_control = False
             visible, hold = VisibleReplyFilter(), ToolRoundHold()
             try:
                 if self.shutdown_requested:
@@ -1248,14 +1316,25 @@ class ChatRouter:
                     if (label := progress_label(ev)) is not None:
                         if ev["kind"] == "tool":
                             hold.feed(ev)
+                            # A held short message never reached the display filter.
+                            if tag := _MARKER.search(round_text):
+                                discarded_control = True
+                                visible_text += visible.finish()
+                                control_length = len(round_text[tag.start():].rstrip())
+                                visible_text = visible_text.rstrip()[:-control_length].rstrip()
+                            completed_text += visible_text
+                            visible_text = round_text = ""
+                            assembled = ""  # Only the final answer can request card or item actions.
                         yield {"kind": "progress", "label": label, "run_id": run_id}
                         continue
                     # Claude splits a reply into one message per tool round; keep a
                     # paragraph break between them but never lead with one.
-                    if ev["kind"] == "separator" and (not assembled or assembled.endswith(("\n", " "))):
+                    if ev["kind"] == "separator" and assembled.endswith(("\n", " ")):
                         continue
                     assembled += ev["text"]
-                    text = visible.feed(hold.feed(ev))
+                    chunk = hold.feed(ev)
+                    round_text += chunk
+                    text = visible.feed(chunk)
                     if text:
                         visible_text += text
                         yield {"kind": "text", "text": text, "run_id": run_id}
@@ -1271,14 +1350,67 @@ class ChatRouter:
             if tail:
                 visible_text += tail
                 yield {"kind": "text", "text": tail, "run_id": run_id}
-            if visible_text and self._persistent_history:
-                visible_prose, _ = extract_marker(visible_text)
-                self._persistent_history.append(item_id, "assistant", visible_prose)
-            _, marker = extract_marker(assembled)
-            if self._topics:
-                summary = marker.get("thread_summary") if marker else None
-                self._topics.finish(item_id, summary)
-            term = terminal_event(marker, now)
+            prefix, markers = extract_markers(assembled)
+            prose = visible_text
+            if markers:
+                # Display filters can drop leading narration and trailing blank separators.
+                control_length = len(assembled[len(prefix):].strip())
+                prose = visible_text.rstrip()[:-control_length]
+            prose = (completed_text + prose).strip()
+            controls = [m for m in markers if m["control"] != "remind"]
+            actor_error = any(m["control"] == "error" for m in controls)
+            if actor_error:
+                prose = ""
+                term = {"kind": "error", "payload": {"reason": FAILED_REPLY}}
+            elif len(controls) > 1:
+                term = {"kind": "error", "payload": {"reason": "Conflicting chat controls. No approval or item action was applied."}}
+            else:
+                term = terminal_event(controls[0] if controls else None, now)
+            card_turn = any(m["control"] in {"remind", "pause"} for m in markers)
+            answer = FAILED_REPLY if actor_error else prose
+            history_saved = False
+
+            def storage_error():
+                return {"kind": "error", "payload": {"reason": FAILED_REPLY}, "run_id": run_id,
+                        "prose": prose, "history_saved": history_saved}
+
+            try:
+                if self._persistent_history and not card_turn:
+                    history_saved = self._persistent_history.append(item_id, "assistant", answer)
+                if self._topics:
+                    self._topics.finish(item_id, markers[-1].get("thread_summary") if markers else None)
+            except Exception:
+                if self._persistent_history and card_turn:
+                    # No actions ran, so the finished answer is the entire transcript entry.
+                    try:
+                        history_saved = self._persistent_history.append(item_id, "assistant", answer)
+                    except (OSError, ValueError):
+                        pass
+                yield storage_error()
+                return
+            notes, errors = [], []
+            for marker in markers:
+                if marker["control"] == "remind":
+                    saved, note = self._create_card(marker, now)
+                    (notes if saved else errors).append(note)
+            if errors and term["kind"] == "reply_end":
+                term = {"kind": "error", "payload": {"reason": " ".join(errors)}}
+            else:
+                notes.extend(errors)
+            try:
+                if term["kind"] == "defer":
+                    self.board.snooze(item_id, term["payload"]["until"])
+                elif (term["kind"] == "done" and term["payload"].get("acted")
+                      and not item.get("persistent")):
+                    # Resolve only when the actor actually DID something (acted:true), not
+                    # on a plain answer. Persistent surfaces such as chats remain
+                    # available after acting.
+                    self.board.mark_handled(item_id, term["payload"].get("result", "Done"), item)
+            except (OSError, ValueError):
+                reason = "Could not snooze this item." if term["kind"] == "defer" else "Could not finish closing this item."
+                term = {"kind": "error", "payload": {"reason": reason}}
+            if card_turn and term["kind"] == "error" and not actor_error:
+                term["card_error"] = True
             term["run_id"] = run_id
             if term["kind"] == "pause":
                 self._paused[run_id] = {
@@ -1287,26 +1419,52 @@ class ChatRouter:
                     "item_id": item_id,
                     "persistent": bool(item.get("persistent")),
                 }
-            elif term["kind"] == "defer":
-                self.board.snooze(item_id, term["payload"]["until"])
-            elif term["kind"] == "remind":
-                # Persist the new board card, then end the reply normally: creating
-                # a reminder does not resolve the item the chat is currently about.
-                p = term["payload"]
-                self.board.add_reminder(p["title"], p.get("body", ""), p.get("due"))
-                term = {"kind": "reply_end", "run_id": run_id}
-            elif (term["kind"] == "done" and term["payload"].get("acted")
-                  and not item.get("persistent")):
-                # Resolve only when the actor actually DID something (acted:true), not
-                # on a plain answer. Persistent surfaces such as chats remain
-                # available after acting.
-                self.board.mark_handled(item_id, term["payload"].get("result", "Done"), item)
+            if self._persistent_history and card_turn:
+                transcript = [prose, *notes]
+                if term["kind"] == "error":
+                    transcript.append(term["payload"]["reason"])
+                try:
+                    history_saved = self._persistent_history.append(item_id, "assistant", "\n\n".join(transcript).strip())
+                except (OSError, ValueError):
+                    notes.append("Could not save the conversation history.")
             if receipt_recorded:
                 failure = {"error": term["payload"]["reason"]} if term["kind"] == "error" else None
-                self._persistent_history.finish_invocation(item_id, receipt, failure)
-                if failure:
-                    term["invocation_failure"] = failure
+                try:
+                    self._persistent_history.finish_invocation(item_id, receipt, failure)
+                except (OSError, ValueError):
+                    if not card_turn:
+                        yield storage_error()
+                        return
+                    notes.append("Could not save the invocation outcome.")
+                else:
+                    if failure:
+                        term["invocation_failure"] = failure
+            term["history_saved"] = history_saved
+            if notes or (card_turn and term["kind"] == "error"):
+                # Keep display receipts out of the action retained for approval.
+                term["payload"] = {**term.get("payload", {}), "card_notes": notes}
+            if discarded_control or "<<<" in completed_text or "<<<" in visible_text:
+                term["prose"] = prose
             yield term
+
+    def _create_card(self, marker: dict, now: datetime) -> tuple[bool, str]:
+        event = terminal_event(marker, now)
+        card = event["payload"]
+        if event["kind"] == "error":
+            title = marker.get("title")
+            if isinstance(title, str) and title.strip():
+                return False, f"Could not create board card {title.strip()[:120]}: {card['reason']}."
+            return False, f"No board card was created: {card['reason']}."
+        try:
+            saved = self.board.add_reminder(card["title"], card["body"], card["due"])
+        except OSError:
+            saved = None
+        if not saved:
+            return False, f"Could not save board card: {card['title']}."
+        if card["due"]:
+            due = datetime.fromisoformat(card["due"])
+            return True, f"Scheduled for {due:%d %b %Y at %H:%M} UTC: {card['title']}"
+        return True, f"Added to your board: {card['title']}"
 
     async def approve(self, run_id: str, approved: bool, edit: str | None):
         if self.shutdown_requested:
@@ -1319,6 +1477,8 @@ class ChatRouter:
             return {"ok": True, "sent": False}
         sender_action = normalise_sender_action(action, edit)
         if sender_action is None:
+            if not _editable_message_target(action):
+                return {"ok": False, "reason": "invalid approved action"}
             self._paused[run_id] = paused
             return {"ok": False, "sent": False, "pending": action, "reason": "invalid approved action"}
         # The approved action outlives its HTTP request, just like a chat turn.
