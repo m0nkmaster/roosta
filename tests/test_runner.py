@@ -2612,6 +2612,56 @@ def test_config_edit_before_review_revokes_live_and_saved_offer(tmp_path, monkey
     assert not state.unblock and not runner._command_retries
 
 
+def test_default_connection_read_error_preserves_command_review(tmp_path, monkeypatch):
+    worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path))
+    settings = tmp_path / "connections.json"
+    account = {"id": "a" * 32, "provider": "anthropic"}
+    original = json.dumps({"default": account["id"], "connections": [account]})
+    settings.write_text(original)
+    monkeypatch.setattr(scheduler.ai_connections, "CONNECTIONS_FILE", settings)
+    monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+    runner = make_runner(tmp_path, [worker], None)
+    state = runner._states[worker.id] = runner._load_state(worker)
+    runner._running = True
+    state.status = "blocked"
+    runner._offer_command(state, scheduler.execution_task(worker), ["npm", "install", "yaml"], "Read YAML")
+    runner._save_state(state)
+    proposal = state.unblock["id"]
+
+    async def cancel(argv, purpose, cwd, current):
+        assert settings.read_text() == original and await current()
+        return None
+
+    monkeypatch.setattr(scheduler.worker_terminal, "review", cancel)
+    settings.write_text("{")
+    with pytest.raises(ValueError, match="no longer available"):
+        asyncio.run(runner.review_command(worker.id, proposal))
+    assert state.unblock.get("id") == proposal
+    restored = runner._load_state(worker)
+    assert restored.unblock["binding"] == state.unblock["binding"]
+    assert restored.unblock["id"] != proposal
+
+    async def recover():
+        runner._triggers[worker.id] = asyncio.Event()
+        loop = asyncio.create_task(runner._supervised_loop(worker.id))
+        try:
+            await wait_until(lambda: state.status == "error")
+            settings.write_text(original)
+            await wait_until(lambda: state.status == "blocked")
+        finally:
+            loop.cancel()
+            await asyncio.gather(loop, return_exceptions=True)
+
+    asyncio.run(recover())
+    assert runner._load_state(worker).unblock["purpose"] == "Read YAML"
+    assert "cancelled" in asyncio.run(runner.review_command(worker.id, proposal))
+
+    settings.write_text(json.dumps({"default": "", "connections": [account]}))
+    with pytest.raises(ValueError, match="no longer available"):
+        asyncio.run(runner.review_command(worker.id, state.unblock["id"]))
+    assert not state.unblock and not runner._load_state(worker).unblock
+
+
 @pytest.mark.parametrize("edit", [False, True])
 def test_package_block_recovers_after_config_read_error(tmp_path, monkeypatch, edit):
     async def scenario():

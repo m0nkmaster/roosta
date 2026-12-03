@@ -235,7 +235,7 @@ def execution_task(task: TaskConfig) -> TaskConfig:
     if not task.connection:
         try:
             return replace(task, connection=ai_connections.get(connected=False)["id"])
-        except ValueError:
+        except ai_connections.MissingConnection:
             pass  # run_task reports the missing connection
     return task
 
@@ -406,13 +406,13 @@ class TaskRunner:
                     self._save_state(state)
                 await asyncio.sleep(self._poll_interval)
 
-    def _offer_command(self, state, task, argv, purpose, connector=""):
+    def _offer_command(self, state, task, argv, purpose, connector="", *, binding=None):
         cwd = command_directory(task.dir)
         if not cwd or not valid_purpose(purpose) or not task.skill.isprintable():
             state.unblock = {}
             return
         offer = dict(argv=argv, purpose=purpose, cwd=cwd, skill=task.skill, connector=connector,
-                     binding=command_binding(task))
+                     binding=binding or command_binding(task))
         if any(state.unblock.get(key) != value for key, value in offer.items()):
             state.unblock = dict(offer, id=uuid.uuid4().hex)
 
@@ -427,11 +427,11 @@ class TaskRunner:
                 return None
             try:
                 task = self._load_tasks_map().get(task_id)
+                if not task:
+                    return None
+                task = execution_task(task)
             except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError, yaml.YAMLError):
                 return None
-            if not task:
-                return None
-            task = execution_task(task)
             if not command_matches(offer, task):
                 state.unblock = {}
                 state.command_result = ""
@@ -749,10 +749,15 @@ class TaskRunner:
             state.status = "idle"
         saved, state.unblock = state.unblock, {}  # Revalidate cached arguments and issue a fresh approval ID.
         if state.status in ("blocked", "error") and isinstance(saved, dict) and saved and not saved.get("connector"):
-            task = execution_task(task)
             if (worker_terminal.package_command(saved.get("argv")) and saved.get("skill") == task.skill
-                    and command_matches(saved, task) and valid_purpose(saved.get("purpose"))):
-                self._offer_command(state, task, saved["argv"], saved["purpose"])
+                    and valid_purpose(saved.get("purpose")) and saved.get("binding")
+                    and saved.get("cwd") == command_directory(task.dir)):
+                try:
+                    bound = execution_task(task)
+                except ValueError:
+                    bound = None  # Review and polling will recheck the saved binding.
+                if bound is None or saved["binding"] == command_binding(bound):
+                    self._offer_command(state, task, saved["argv"], saved["purpose"], binding=saved["binding"])
         if isinstance(saved, dict) and saved.get("reviewing"):
             state.command_result = "Review interrupted. Check Terminal before trying again."
         return state

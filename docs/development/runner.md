@@ -145,7 +145,9 @@ Enter to cancel. Login prompts and browser authentication belong to the CLI. Roo
 only the exit status. Exit zero queues this worker through the usual scheduler gates if
 the same proposal, worker configuration, connection and directory are still current. A manual run
 revokes the open review’s retry even if the run is cancelled. Only one terminal review per worker
-can be open at a time. A failed, cancelled or interrupted review queues nothing.
+can be open at a time. If the default AI connection settings cannot be read, the review is refused.
+The same offer can be reviewed once the settings are readable and the worker still matches.
+A failed, cancelled or interrupted review queues nothing.
 
 Connector blocks can offer the configured `msteams login` or `gh auth login` while the connector is signed out. An expired verdict is rechecked before execution. After a successful login the queued worker checks sign-in again. Other login hints remain manual. For a missing
 registry package the worker can return `status: "blocked"`, a short single-line purpose in
