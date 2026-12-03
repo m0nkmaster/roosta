@@ -20,7 +20,7 @@ from pathlib import Path
 
 import yaml
 
-from roosta import ai_backend, ai_connections, ai_runtime, paths, profile, skills, worker_processes, worker_terminal
+from roosta import ai_backend, ai_connections, ai_runtime, paths, profile, skills, worker_cache, worker_processes, worker_terminal
 from roosta import connectors as connectors_mod
 from roosta.activity_log import ActivityLog
 from roosta.ai_settings import check_task_runtime, runtime_unavailable_message
@@ -353,7 +353,6 @@ class TaskRunner:
         else:
             self._revoke_absent_offers(self._tasks)
         self._running = True
-        self._cache_dir.mkdir(parents=True, exist_ok=True)
 
         for task in self._tasks:
             self._spawn(task)
@@ -697,50 +696,37 @@ class TaskRunner:
                 setattr(state, key, key in values)
         return self.get_state(task_id)
 
-    @staticmethod
-    def _read_cache(path):
-        with open(path, opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
-            data = json.load(stream)
-        offer = data.get("unblock", {}) if isinstance(data, dict) else None
-        if (not isinstance(offer, dict) or not isinstance(offer.get("granted", False), bool)
-                or not isinstance(data.get("command_needs_manual_run", False), bool)):
-            raise ValueError("Invalid worker command cache")
-        return data
-
-    @staticmethod
-    def _revoke_cached_offer(path, data):
-        offer = data.get("unblock", {})
-        if offer and not offer.get("granted"):
-            data.update(unblock={}, command_result="")
-            paths.write_json(path, data)
-        path.with_suffix(".revoke").unlink(missing_ok=True)
-
     def _revoke_absent_offers(self, tasks):
         configured = {task.id for task in tasks}
         for task_id in self._unreadable_states.keys() - configured:
             del self._unreadable_states[task_id]
-        for path in self._cache_dir.glob("*.json"):
-            if path.stem in configured or (not path.is_symlink() and not path.is_file()):
-                continue
-            state = self._states.get(path.stem)
-            if state is not None:
-                if ((state.unblock and not state.unblock.get("granted"))
-                        or state.id in self._dormant_offers):
-                    self._revoke_offer(state)
-                continue
+        try:
+            with worker_cache.directory(self._cache_dir) as parent, os.scandir(parent) as entries:
+                for entry in entries:
+                    if (entry.name.endswith(".json") and entry.name[:-5] not in configured
+                            and (entry.is_symlink() or entry.is_file(follow_symlinks=False))):
+                        self._reconcile_absent_cache(parent, entry.name[:-5])
+        except OSError as exc:
+            log.warning("Cannot reconcile the worker cache directory: %s", exc)
+
+    def _reconcile_absent_cache(self, parent, task_id):
+        state = self._states.get(task_id)
+        if state is not None:
+            if ((state.unblock and not state.unblock.get("granted"))
+                    or task_id in self._dormant_offers):
+                self._revoke_offer(state, parent)
+            return
+        try:
+            data = worker_cache.read(parent, task_id)
+            worker_cache.revoke(parent, task_id, data)
+            self._pending_revocations.discard(task_id)
+        except (OSError, ValueError):
+            self._pending_revocations.add(task_id)
             try:
-                data = self._read_cache(path)
-                self._revoke_cached_offer(path, data)
-                self._pending_revocations.discard(path.stem)
-            except (OSError, ValueError):
-                self._pending_revocations.add(path.stem)
-                marker = path.with_suffix(".revoke")
-                try:
-                    if not marker.is_file():
-                        paths.write_atomic(marker, "")
-                except OSError:
-                    log.exception("Could not save pending revocation for %s", path.stem)
-                log.warning("Could not reconcile cached proposals for %s", path.stem)
+                worker_cache.mark(parent, task_id)
+            except OSError:
+                log.exception("Could not save pending revocation for %s", task_id)
+            log.warning("Could not reconcile cached proposals for %s", task_id)
 
     def _spawn_new_tasks(self) -> None:
         """Start a loop for every task id in tasks.yaml that has none yet."""
@@ -838,17 +824,17 @@ class TaskRunner:
     def _load_state(self, task: TaskConfig) -> TaskState:
         state = TaskState(id=task.id, skill=task.skill, interval=task.interval)
         apply_config(state, task)
-        path = self._cache_dir / f"{task.id}.json"
-        pending = path.with_suffix(".revoke").is_file()
-        try:
-            data = self._read_cache(path)
-        except FileNotFoundError:
+        with worker_cache.directory(self._cache_dir) as parent:
+            pending = worker_cache.has_marker(parent, task.id)
+            try:
+                data = worker_cache.read(parent, task.id)
+            except FileNotFoundError:
+                if pending:
+                    raise
+                data = {}
             if pending:
-                raise
-            data = {}
-        if pending:
-            self._revoke_cached_offer(path, data)
-            self._pending_revocations.discard(task.id)
+                worker_cache.revoke(parent, task.id, data)
+                self._pending_revocations.discard(task.id)
         for key in RUN_FIELDS:
             if key in data:
                 setattr(state, key, data[key])
@@ -907,26 +893,35 @@ class TaskRunner:
         else:
             self._revoke_offer(state)
 
-    def _revoke_offer(self, state):
+    def _revoke_offer(self, state, parent=None):
         state.unblock = {}
         self._dormant_offers.pop(state.id, None)
         state.command_result = ""
         self._pending_revocations.add(state.id)
-        self._persist_revocation(state)
+        self._persist_revocation(state, parent)
 
-    def _persist_revocation(self, state):
+    def _persist_revocation(self, state, parent=None):
         try:
-            self._save_state(state)
+            with worker_cache.directory(self._cache_dir, parent) as directory:
+                try:
+                    self._save_state(state, directory)
+                    worker_cache.clear_marker(directory, state.id)
+                except OSError:
+                    worker_cache.mark(directory, state.id)
+                    log.warning("Task %s: command revocation marked for retry", state.id)
+                else:
+                    self._pending_revocations.discard(state.id)
         except OSError:
-            log.exception("Task %s: could not save command revocation, will retry", state.id)
-        else:
-            self._pending_revocations.discard(state.id)
+            state.status = "error"
+            state.last_error = "Cannot save command revocation. Restore write access to the worker cache."
+            log.exception("Task %s: %s", state.id, state.last_error)
 
-    def _save_state(self, state: TaskState) -> None:
+    def _save_state(self, state: TaskState, parent=None) -> None:
         data = asdict(state)
         if state.id in self._dormant_offers:
             data["unblock"] = self._dormant_offers[state.id]
-        paths.write_json(self._cache_dir / f"{state.id}.json", data)
+        with worker_cache.directory(self._cache_dir, parent) as directory:
+            worker_cache.write(directory, worker_cache.filename(state.id, ".json"), json.dumps(data, indent=2))
 
     async def _poll_loop(self, task_id: str) -> None:
         state = self._states.get(task_id)

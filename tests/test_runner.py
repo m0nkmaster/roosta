@@ -2940,7 +2940,7 @@ def test_stale_command_revocation_retries_after_write_failure(tmp_path, monkeypa
     save = runner._save_state
     failures = []
 
-    def fail(state):
+    def fail(state, parent=None):
         if state.id == worker.id:
             failures.append(1)
             raise OSError("read-only cache")
@@ -3304,7 +3304,7 @@ def test_removed_worker_cannot_restore_ungranted_offer(tmp_path, monkeypatch, co
                 assert json.loads((runner._cache_dir / "reader.json").read_text())["unblock"]
                 save = runner._save_state
 
-                def fail_first_write(state):
+                def fail_first_write(state, parent=None):
                     monkeypatch.setattr(runner, "_save_state", save)
                     raise OSError("temporarily read-only cache")
 
@@ -3393,9 +3393,9 @@ def test_absent_cached_workers_reconciled_only_after_schedule_read(tmp_path, mon
         elif initial == "unreadable caches":
             tasks_file.write_text("tasks: []")
             with monkeypatch.context() as patch:
-                def fail_read(path):
+                def fail_read(parent, task_id):
                     raise PermissionError("cache unavailable")
-                patch.setattr(runner, "_read_cache", fail_read)
+                patch.setattr(scheduler.worker_cache, "read", fail_read)
                 runner.start()
         else:
             if initial != "unreadable":
@@ -3452,17 +3452,17 @@ def test_unreadable_cache_waits_for_reconciliation(tmp_path, monkeypatch, fault)
     granted = '{"unblock":{"granted":true}}'
     contents = granted if fault == "permission" else fault
     cache.write_text(contents)
-    read = runner._read_cache
+    read = scheduler.worker_cache.read
 
-    def read_cache(path):
-        if path == cache and fault == "permission":
+    def read_cache(parent, task_id):
+        if task_id == worker.id and fault == "permission":
             raise PermissionError("temporarily unavailable")
-        return read(path)
+        return read(parent, task_id)
 
     async def scenario():
         try:
             with monkeypatch.context() as patch:
-                patch.setattr(runner, "_read_cache", read_cache)
+                patch.setattr(scheduler.worker_cache, "read", read_cache)
                 runner.start()
                 runner._spawn_new_tasks()
                 await wait_until(lambda: "peer" in ran)
@@ -3481,3 +3481,134 @@ def test_unreadable_cache_waits_for_reconciliation(tmp_path, monkeypatch, fault)
             await runner.stop()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("linked", [".roosta", "state", "cache"])
+def test_cache_reconciliation_refuses_linked_directory(tmp_path, linked):
+    workspace = tmp_path / "workspace"
+    cache = workspace / ".roosta/state/cache"
+    cache.mkdir(parents=True)
+    component = next(path for path in (cache, *cache.parents) if path.name == linked)
+    external = tmp_path / "outside"
+    component.rename(external)
+    component.symlink_to(external, target_is_directory=True)
+    contents = '{"unblock":{"argv":["npm","install","yaml"]}}'
+    for name in ("configured", "removed"):
+        (cache / f"{name}.json").write_text(contents)
+        (cache / f"{name}.revoke").touch()
+
+    worker = task_config.TaskConfig(id="configured", skill="read")
+    runner = make_runner(tmp_path, [worker], None)
+    runner._cache_dir = cache
+    async def scenario():
+        runner.start()
+        try:
+            runner._spawn_new_tasks()
+            assert "Restore" in runner.get_state(worker.id)["last_error"]
+            for name in ("configured", "removed"):
+                assert (cache / f"{name}.json").read_text() == contents
+                assert (cache / f"{name}.revoke").exists()
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+def test_cache_swap_during_scan_keeps_writes_in_open_directory(tmp_path, monkeypatch):
+    runner = make_runner(tmp_path, [], None)
+    cache = runner._cache_dir
+    external = tmp_path / "outside"
+    original = tmp_path / "original"
+    contents = '{"unblock":{"purpose":"stale"}}'
+    for directory in (cache, external):
+        directory.mkdir()
+        (directory / "removed.json").write_text(contents)
+        (directory / "removed.revoke").touch()
+    read = scheduler.worker_cache.read
+
+    def swap(parent, task_id):
+        cache.rename(original)
+        cache.symlink_to(external, target_is_directory=True)
+        return read(parent, task_id)
+
+    monkeypatch.setattr(scheduler.worker_cache, "read", swap)
+    runner._revoke_absent_offers([])
+    assert (external / "removed.json").read_text() == contents
+    assert (external / "removed.revoke").exists()
+    assert json.loads((original / "removed.json").read_text())["unblock"] == {}
+    assert not (original / "removed.revoke").exists()
+
+
+@pytest.mark.parametrize("depth", [4000, 12000])
+def test_deep_caches_allow_peer_startup_and_recovery(tmp_path, depth):
+    workers = [task_config.TaskConfig(id=name, skill="read") for name in ("configured", "peer")]
+    ran = []
+
+    async def execute(task):
+        ran.append(task.id)
+        return "success", {}, "", ""
+
+    runner = make_runner(tmp_path, workers, execute)
+    cache = runner._cache_dir
+    cache.mkdir()
+    contents = '{"details":' + '[' * depth + '0' + ']' * depth + '}'
+    for name in ("configured", "removed"):
+        (cache / f"{name}.json").write_text(contents)
+
+    async def scenario():
+        runner.start()
+        try:
+            await wait_until(lambda: ran == ["peer"])
+            assert "Restore" in runner.get_state("configured")["last_error"]
+            assert (cache / "removed.revoke").exists()
+            for name in ("configured", "removed"):
+                assert (cache / f"{name}.json").read_text() == contents
+                (cache / f"{name}.json").write_text('{"unblock":{"granted":true}}')
+            runner._spawn_new_tasks()
+            assert runner.get_state("configured")["command_needs_manual_run"]
+            assert json.loads((cache / "removed.json").read_text())["unblock"]["granted"]
+            assert not (cache / "removed.revoke").exists()
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+def test_live_revocation_survives_restart_after_cache_write_fails(tmp_path, monkeypatch, command_account):
+    worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path))
+    monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+    runner = make_runner(tmp_path, [worker], None)
+    state = runner._load_state(worker)
+    state.status = "blocked"
+    state.run_count = 3
+    runner._offer_command(state, scheduler.execution_task(worker), ["npm", "install", "yaml"], "Read YAML")
+    runner._save_state(state)
+
+    def fail(*args):
+        raise OSError("read-only cache")
+
+    runner._states[worker.id] = state
+    runner._running = True
+    worker.unrestricted = True
+    monkeypatch.setattr(runner, "_save_state", fail)
+    with pytest.raises(ValueError, match="no longer available"):
+        asyncio.run(runner.review_command(worker.id, state.unblock["id"]))
+    marker = runner._cache_dir / "reader.revoke"
+    assert marker.exists()
+    assert json.loads((runner._cache_dir / "reader.json").read_text())["unblock"]
+    worker.unrestricted = False
+    restored = make_runner(tmp_path, [worker], None)._load_state(worker)
+    assert not restored.unblock and restored.run_count == 3
+    assert not marker.exists()
+
+
+def test_revocation_reports_failure_to_save_cache_and_marker(tmp_path, monkeypatch):
+    worker = task_config.TaskConfig(id="reader", skill="read")
+    runner = make_runner(tmp_path, [worker], None)
+    state = runner._load_state(worker)
+    def fail(*args):
+        raise OSError("read-only cache")
+    monkeypatch.setattr(scheduler.worker_cache, "write", fail)
+    runner._revoke_offer(state)
+    assert state.status == "error" and "Cannot save command revocation" in state.last_error
+    assert worker.id in runner._pending_revocations

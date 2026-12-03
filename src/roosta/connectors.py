@@ -230,7 +230,7 @@ class Connectors:
             except Exception as exc:  # a broken check must never take the runner down
                 status, message = "error", f"{connector.label} check crashed: {exc}"
             if self.by_id.get(cid) is not connector or self._locks.get(cid) is not lock:
-                return "error", "Connector check was superseded."
+                return "superseded", "Connector check was superseded."
             self._cache[cid] = (self._clock(), status, message)
             return status, message
 
@@ -257,6 +257,8 @@ class Connectors:
             if connector is None or not connector.check:
                 continue
             status, _ = await self.verdict(cid)
-            if status == "auth-failed":
+            if status == "superseded":
+                out.append(connector.label)
+            elif status == "auth-failed":
                 out.append(f"{connector.label} (run `{connector.login}`)" if connector.login else connector.label)
         return out

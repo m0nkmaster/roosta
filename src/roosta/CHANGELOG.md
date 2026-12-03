@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.29.7 - 2026-12-03
+
+- Workers wait for another sign-in check when theirs is superseded. A failed proposal revocation is marked for recovery after restart.
+- Cache reconciliation refuses linked directories. A deeply nested worker cache no longer interrupts startup for other workers.
+
 ## 0.29.6 - 2026-12-03
 
 - Workers discard superseded sign-in probes before retrying. Removed workers’ pending command revocations survive restart and preserve any saved grant.

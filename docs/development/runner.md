@@ -35,7 +35,7 @@ Workers can cancel the current execution using its activity ID. A stale ID canno
 
 - **Tasks wait for their connectors.** A task with `requires: [...]` stays `blocked` while any of
   those connectors' probes is `auth-failed`, without spawning a harness or advancing its schedule,
-  and runs when the probe recovers. Probe errors do not block. **Any early-`continue` gate in
+  and runs when the probe recovers. A superseded check defers the worker until its next poll. Probe errors do not block. **Any early-`continue` gate in
   `_poll_loop` that a manual run cannot bypass must clear that task's trigger.**
   `_wait_or_trigger` returns without ever awaiting when the trigger is already set, so a leaked
   trigger turns the loop into a tight non-yielding spin that re-reads `tasks.yaml` and every
@@ -151,7 +151,7 @@ A pending offer can be reviewed once the settings are readable and the worker st
 A confirmed configuration mismatch revokes the offer across restarts, even when the worker directory is unavailable.
 Disconnect saves the disconnected state and identity revision before removing credentials. A failed credential cleanup can be retried on the disconnected account. Disconnecting an account, replacing its key or starting sign-in invalidates offers and queued command retries for both pinned workers and workers following that account as default. A replacement manual trigger after cancelling a queued writer checks the current worker settings again.
 Package offers bind both the configured directory and its resolved target, and both the configured connection selection and its resolved account. A saved or live package offer waits for its directory to return. Polling restores review after revalidation and retries failed revocation writes before running the affected worker.
-At startup and reconciliation, the runner requires a list-valued `tasks` field before revoking cached proposals for absent workers. This includes offers waiting for a directory. A per-worker `.revoke` marker preserves pending revocation across restart when a cache cannot be inspected. Reconciliation and restoration both refuse symlinked cache files. Configured workers with unreadable caches stay visible with a recovery reason while reconciliation retries the original file. A saved Terminal grant retains its unknown-outcome record.
+At startup and reconciliation, the runner requires a list-valued `tasks` field before revoking cached proposals for absent workers. This includes offers waiting for a directory. A per-worker `.revoke` marker preserves pending revocation across restart when a cache cannot be inspected or a live revocation cannot be saved. If both writes fail, the worker reports a storage error and retries. Reconciliation and restoration refuse symlinked cache files and directory components. Invalid JSON, including trees with more than 128 nested containers, follows the unreadable-cache recovery path. Configured workers with unreadable caches stay visible with a recovery reason while reconciliation retries the original file. A saved Terminal grant retains its unknown-outcome record.
 If final verification fails after exit zero, the saved result confirms success and offers a manual run.
 Before granting execution, the runner saves the grant. If it loses the result, it reports an unknown outcome and waits for a manual worker run. A failed, cancelled or interrupted review queues nothing. An ineligible package request records the reason as a worker error for board health.
 

@@ -175,3 +175,25 @@ def test_login_invalidates_probe_already_in_flight():
         assert registry.login_offer(["teams"]) == ("", [])
 
     asyncio.run(scenario())
+
+
+def test_superseded_check_defers_ordinary_worker():
+    async def scenario():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def checker(connector):
+            if not started.is_set():
+                started.set()
+                await release.wait()
+            return "auth-failed", ""
+
+        registry = cmod.Connectors([teams()], checker=checker)
+        first = asyncio.create_task(registry.signed_out(["teams"]))
+        await started.wait()
+        registry.forget_verdict("teams")
+        assert await registry.signed_out(["teams"]) == ["Microsoft Teams (run `msteams login`)"]
+        release.set()
+        assert await first == ["Microsoft Teams"]
+        assert await registry.signed_out(["teams"]) == ["Microsoft Teams (run `msteams login`)"]
+
+    asyncio.run(scenario())
