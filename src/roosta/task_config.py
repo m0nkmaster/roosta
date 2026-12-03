@@ -410,8 +410,8 @@ def _task_flag(task: dict, key: str) -> bool:
     return False
 
 
-def load_tasks() -> list[TaskConfig]:
-    if not paths.TASKS_FILE.is_file():
+def load_tasks(*, missing_ok: bool = True) -> list[TaskConfig]:
+    if missing_ok and not paths.TASKS_FILE.is_file():
         log.warning("No tasks.yaml found at %s", paths.TASKS_FILE)
         return []
     with open(paths.TASKS_FILE) as f:

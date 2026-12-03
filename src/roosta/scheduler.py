@@ -364,8 +364,7 @@ class TaskRunner:
         log.info("Task runner started with %d task(s)", len(self._tasks))
 
     def _load_tasks(self) -> list[TaskConfig]:
-        loader = self._task_loader or load_tasks
-        return loader()
+        return self._task_loader() if self._task_loader else load_tasks(missing_ok=False)
 
     def _load_tasks_map(self) -> dict[str, TaskConfig]:
         return {t.id: t for t in self._load_tasks()}
@@ -445,6 +444,8 @@ class TaskRunner:
             try:
                 task = self._load_tasks_map().get(task_id)
                 if not task:
+                    if revoke_mismatch and not offer.get("granted"):
+                        self._revoke_offer(state)
                     return None
                 task = execution_task(task)
                 matches = command_matches(offer, task)
@@ -608,8 +609,10 @@ class TaskRunner:
             remove_task(self._tasks_file, task_id)
         except (OSError, ValueError) as exc:
             raise RuntimeError(str(exc)) from exc
+        if not state.unblock.get("granted") and not state.command_needs_manual_run:
+            (self._cache_dir / f"{task_id}.json").unlink(missing_ok=True)
+        self._dormant_offers.pop(task_id, None)
         self._states.pop(task_id, None)
-        (self._cache_dir / f"{task_id}.json").unlink(missing_ok=True)
         # The skill's own scratch state, named after the worker; kept while another
         # worker still runs a skill of that name (they share it).
         if not any(t.skill == task_id for t in self._load_tasks()):
@@ -862,6 +865,10 @@ class TaskRunner:
             # Re-read config each cycle so interval/skill/dir edits apply live.
             task = self._load_tasks_map().get(task_id)
             if task is None:
+                if (state.unblock and not state.unblock.get("granted")) or task_id in self._dormant_offers:
+                    self._revoke_offer(state)
+                    if task_id in self._pending_revocations:
+                        continue
                 log.info("Task %s: removed from config, stopping loop", task_id)
                 self._states.pop(task_id, None)
                 return
@@ -955,7 +962,9 @@ class TaskRunner:
                         pass
 
             registry = self._connectors
-            down = await registry.signed_out(task.requires) if registry is not None and task.requires else []
+            # A login retry probes its approved connector at dispatch, after any writer wait.
+            requires = [cid for cid in task.requires if not retry or cid != retry["connector"]]
+            down = await registry.signed_out(requires) if registry is not None and requires else []
             if state.unblock.get("reviewing") and not self.is_queued(task_id):
                 continue
             if not triggered and self.is_queued(task_id):
@@ -1032,7 +1041,7 @@ class TaskRunner:
                     return
                 if task_id in self._cancelled and self.is_queued(task_id):
                     continue  # The replacement trigger needs a fresh poll through every gate.
-                if retry and task.writer and (cid := retry["connector"]):
+                if retry and (cid := retry["connector"]):
                     registry.refresh()
                     definition = retry["connector_definition"]
                     verdict = ""

@@ -235,6 +235,8 @@ def update(connection_id: str, **changes) -> dict:
     connection = next((c for c in data["connections"] if c["id"] == connection_id), None)
     if connection is None:
         raise ValueError("Unknown connection")
+    if changes.get("connected") is False and connection.get("connected"):
+        connection["identity_revision"] = uuid.uuid4().hex
     connection.update(changes)
     connection.pop("model", None)
     save(data)

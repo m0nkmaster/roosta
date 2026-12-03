@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.29.3 - 2026-12-03
+
+- Disconnecting an AI account invalidates open Terminal reviews. Every login-triggered worker retry verifies the approved connector and its sign-in before running.
+- Removing a worker from the schedule revokes pending command proposals and preserves the record of commands already granted.
+
 ## 0.29.2 - 2026-12-03
 
 - Worker command reviews survive temporary directory outages and retry failed revocations. If Terminal received approval and its result is lost, check Terminal and run the worker manually.
