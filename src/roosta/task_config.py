@@ -43,6 +43,8 @@ class TaskConfig:
     precheck: str = ""  # cheap command; exit 1 means nothing changed, so skip the model run
     idle_timeout: float = 0   # override TASK_IDLE_TIMEOUT for this task (0 = default)
     max_timeout: float = 0    # override TASK_MAX_TIMEOUT for this task (0 = default)
+    configured_dir: str = ""  # YAML path before resolving directory symlinks
+    configured_connection: str | None = None  # original selection once bound at dispatch
     identity_revision: str = ""  # bound at dispatch, never read from tasks.yaml
 
 
@@ -66,6 +68,7 @@ class TaskState:
     requires: list[str] = field(default_factory=list)
     status: str = "idle"  # idle, running, success, error, auth-failed, blocked
     unblock: dict = field(default_factory=dict)
+    command_needs_manual_run: bool = False
     command_result: str = ""
     last_run: str = ""
     last_duration: float = 0.0
@@ -418,7 +421,8 @@ def load_tasks() -> list[TaskConfig]:
         if t.get("script"):
             log.warning("Task %s has a 'script:' key; script tasks are no longer supported", t.get("id"))
             continue
-        working_dir = str((paths.WORKSPACE / Path(t.get("dir", ".")).expanduser()).resolve())
+        configured_dir = t.get("dir", ".")
+        working_dir = str((paths.WORKSPACE / Path(configured_dir).expanduser()).resolve())
         custom_description = str(t.get("description", "") or "").strip()
         connection = str(t.get("connection") or "")
         for key in OBSOLETE_PRIVILEGE_FIELDS:
@@ -437,6 +441,7 @@ def load_tasks() -> list[TaskConfig]:
             custom_description=custom_description,
             interval=t.get("interval", 1800),
             dir=working_dir,
+            configured_dir=configured_dir,
             connection=connection,
             model=str(t.get("model") or ""),
             run_at=t.get("run_at", ""),

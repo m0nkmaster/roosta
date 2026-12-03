@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.29.2 - 2026-12-03
+
+- Worker command reviews survive temporary directory outages and retry failed revocations. If Terminal received approval and its result is lost, check Terminal and run the worker manually.
+- Worker retries recheck the selected account and queued connector sign-in. Package requests that cannot open a review now explain the failure on the Assistant board.
+
 ## 0.29.1 - 2026-12-03
 
 - Queued workers use their current permissions after cancellation. Changing an AI account invalidates its worker command reviews and retries.

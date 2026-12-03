@@ -150,11 +150,11 @@ can be open at a time. If the default AI connection settings cannot be read, the
 A pending offer can be reviewed once the settings are readable and the worker still matches.
 A confirmed configuration mismatch revokes the offer across restarts, even when the worker directory is unavailable.
 Key replacement and account sign-in invalidate offers and queued command retries for both pinned workers and workers following that account as default. A replacement manual trigger after cancelling a queued writer checks the current worker settings again.
-A saved package offer waits for its directory to return. Polling restores review after revalidation and retries failed revocation writes before running the affected worker.
+Package offers bind both the configured directory and its resolved target, and both the configured connection selection and its resolved account. A saved or live package offer waits for its directory to return. Polling restores review after revalidation and retries failed revocation writes before running the affected worker.
 If final verification fails after exit zero, the saved result confirms success and offers a manual run.
-A failed, cancelled or interrupted review queues nothing.
+Before granting execution, the runner saves the grant. If it loses the result, it reports an unknown outcome and waits for a manual worker run. A failed, cancelled or interrupted review queues nothing. An ineligible package request records the reason as a worker error for board health.
 
-Connector blocks can offer the configured `msteams login` or `gh auth login` while the connector is signed out. An expired verdict is rechecked before execution. A successful login clears the cached verdict so the next sign-in check probes again, including on a manual run. Other login hints remain manual. For a missing
+Connector blocks can offer the configured `msteams login` or `gh auth login` while the connector is signed out. An expired verdict is rechecked before execution. A login-triggered writer rechecks the approved connector definition and probes sign-in after taking the writer slot. A changed definition or inconclusive probe leaves the worker blocked for manual recovery. A successful login clears the cached verdict so the next sign-in check probes again, including on a manual run. Other login hints remain manual. For a missing
 registry package the worker can return `status: "blocked"`, a short single-line purpose in
 `summary`, and `details.command` as an argv array such as `["npm", "install", "yaml"]` or
 `["python3", "-I", "-m", "pip", "install", "requests"]`. Only one named package is accepted.
