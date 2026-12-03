@@ -214,7 +214,7 @@ TASK_STATUS_ALIASES = {
 
 # Settings a task's state mirrors from tasks.yaml, and what a run records in its cache file.
 CONFIG_FIELDS = tuple(f.name for f in fields(TaskState) if f.name in {c.name for c in fields(TaskConfig)})
-RUN_FIELDS = ("status", "last_run", "last_duration", "verified_at", "last_completed_error", "last_failure_at", "output_at", "last_output", "run_count", "last_error", "retry_at")
+RUN_FIELDS = ("status", "last_run", "last_duration", "verified_at", "last_completed_error", "last_failure_at", "legacy_failure_at", "output_at", "last_output", "run_count", "last_error", "retry_at")
 
 
 def apply_config(state: TaskState, task: TaskConfig) -> None:
@@ -356,14 +356,19 @@ class TaskRunner:
                 if state is not None:
                     prefix = "Scheduler loop crashed and restarted: "
                     error = f"{prefix}{type(exc).__name__}: {exc}"
-                    if state.last_failure_at:
-                        repeated = state.last_completed_error == error
-                    else:
-                        # Older supervisors saved repr(exc) in last_error and used last_run for the card ID.
-                        repeated = (state.status == "error" and state.last_run
-                                    and state.last_error in (error, f"{prefix}{exc!r}"))
-                    if not repeated:
+                    repeated = state.last_completed_error == error
+                    if state.legacy_failure_at and not repeated:
+                        previous = state.last_completed_error
+                        legacy = f"{prefix}{exc!r}"
+                        if isinstance(exc, yaml.MarkedYAMLError):
+                            # Old PyYAML reprs included process-local Mark addresses.
+                            mark = r"<yaml\.error\.Mark object at 0x[0-9a-fA-F]+>"
+                            previous = re.sub(mark, "<Mark>", str(previous))
+                            legacy = re.sub(mark, "<Mark>", legacy)
+                        repeated = previous == legacy
+                    if not repeated or not (state.last_failure_at or state.legacy_failure_at):
                         state.last_failure_at = datetime.now(timezone.utc).isoformat()
+                        state.legacy_failure_at = ""
                     state.status = "error"
                     state.last_error = state.last_completed_error = error
                     self._save_state(state)
@@ -600,8 +605,12 @@ class TaskRunner:
                 state.verified_at = state.output_at
             elif state.status != "error":
                 state.verified_at = state.last_run
-        if state.status == "error" and "last_completed_error" not in data:
-            state.last_completed_error = state.last_error or "last run failed"
+        if state.status == "error" and not state.last_failure_at:
+            # Older supervisors updated only last_error. A retry clears it before running.
+            state.last_completed_error = state.last_error or state.last_completed_error or "last run failed"
+            state.legacy_failure_at = state.legacy_failure_at or state.last_run
+        elif state.status == "interrupted" and state.last_completed_error and not state.last_failure_at:
+            state.legacy_failure_at = state.legacy_failure_at or state.output_at or state.last_run
         if state.status == "running":  # a restart ended that run
             state.status = "idle"
         return state
@@ -712,6 +721,7 @@ class TaskRunner:
                     state.last_run = datetime.now(timezone.utc).isoformat()
                     state.verified_at = state.last_run
                     state.last_completed_error = ""
+                    state.legacy_failure_at = ""
                     state.last_duration = round(time.monotonic() - started, 1)
                     state.last_output = output
                     state.run_count += 1
@@ -800,9 +810,11 @@ class TaskRunner:
         previous_stamp = state.output_at or state.last_run
         state.last_run = datetime.now(timezone.utc).isoformat()
         if status == "success":
+            state.legacy_failure_at = ""
             state.verified_at = state.last_run
             state.last_completed_error = ""
         elif status == "error":
+            state.legacy_failure_at = ""
             state.last_failure_at = state.last_run
             state.last_completed_error = error or "last run failed"
         state.output_at = previous_stamp if status == "interrupted" else state.last_run
@@ -825,6 +837,7 @@ class TaskRunner:
             state.last_error = error = f"Could not save interrupted worker state: {exc}"
             state.last_completed_error = error
             state.last_failure_at = state.last_run
+            state.legacy_failure_at = ""
             state.last_output.update(status=status, summary=error)
             try:
                 self._save_state(state)

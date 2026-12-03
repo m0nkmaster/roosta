@@ -69,6 +69,7 @@ class TaskState:
     verified_at: str = ""  # most recent successful run or unchanged-input check
     last_completed_error: str = ""  # failed check retained until the next successful check
     last_failure_at: str = ""  # run that produced the last completed error
+    legacy_failure_at: str = ""  # timestamp of a minute-based engineer failure card
     output_at: str = ""  # board precedence of the carried or newly produced output
     last_output: dict = field(default_factory=dict)
     run_count: int = 0

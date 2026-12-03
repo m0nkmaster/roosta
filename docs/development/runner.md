@@ -57,7 +57,9 @@ Workers can cancel the current execution using its activity ID. A stale ID canno
   loop after an unexpected exception. Repeated polls with the same exception type and message keep the
   first failure timestamp until recovery or a changed diagnostic. Engineer failure IDs use its full
   precision and a hash of the saved diagnostic so distinct failures can share a clock reading.
-  Caches without a failure timestamp keep their minute-based IDs. If a task looks stuck, check `runner.log` for "poll loop crashed".
+  For older caches the runner retains the original minute-based failure timestamp in `legacy_failure_at`
+  across retries and cancellation. The first repeated YAML error from such a cache is matched using
+  the saved exception arguments, ignoring PyYAML mark addresses. If a task looks stuck, check `runner.log` for "poll loop crashed".
 
 - **Missed weekly slots catch up once.** Daily `run_at` tasks already run later the same day. A
   `days_of_week` task whose latest scheduled slot passed while the runner was down runs once on the

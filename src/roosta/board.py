@@ -348,7 +348,8 @@ def roosta_engineer_item(states: list[dict]) -> dict | None:
     carried_error = state.get("status") == "interrupted" and state.get("last_completed_error")
     failed = state.get("status") == "error" or carried_error
     failure_at = state.get("last_failure_at") if failed else None
-    timestamp = failure_at or timestamp
+    if failed:
+        timestamp = failure_at or state.get("legacy_failure_at") or timestamp
     if not timestamp:
         return None
     stamp = re.sub(r"[^0-9]", "", str(timestamp)) or "latest"
