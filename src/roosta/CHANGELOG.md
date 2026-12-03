@@ -2,6 +2,12 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.29.1 - 2026-12-03
+
+- Queued workers use their current permissions after cancellation. Changing an AI account invalidates its worker command reviews and retries.
+- Workers recover saved package reviews when their directory returns. A cache write failure stays local to the affected worker, and the Assistant board shows workers waiting for package approval.
+- A pinned worker can use a healthy AI account while another account record needs repair.
+
 ## 0.29.0 - 2026-12-03
 
 - Review a blocked worker’s sign-in or package installation command on Workers. Approve it in Terminal to run it and retry that worker after success.

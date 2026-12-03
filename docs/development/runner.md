@@ -149,6 +149,8 @@ revokes the open review’s retry even if the run is cancelled. Only one termina
 can be open at a time. If the default AI connection settings cannot be read, the review is refused.
 A pending offer can be reviewed once the settings are readable and the worker still matches.
 A confirmed configuration mismatch revokes the offer across restarts, even when the worker directory is unavailable.
+Key replacement and account sign-in invalidate offers and queued command retries for both pinned workers and workers following that account as default. A replacement manual trigger after cancelling a queued writer checks the current worker settings again.
+A saved package offer waits for its directory to return. Polling restores review after revalidation and retries failed revocation writes before running the affected worker.
 If final verification fails after exit zero, the saved result confirms success and offers a manual run.
 A failed, cancelled or interrupted review queues nothing.
 

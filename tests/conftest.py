@@ -47,7 +47,7 @@ def fake_chat_connection(monkeypatch):
     from roosta import ai_backend, ai_connections, cursor_agent
 
     connection = {"id": "c" * 32, "label": "Cursor", "provider": "cursor", "auth": "api_key", "connected": True}
-    monkeypatch.setattr(ai_connections, "load", lambda: {"default": connection["id"], "connections": [connection]})
+    monkeypatch.setattr(ai_connections, "_read_settings", lambda: {"default": connection["id"], "connections": [connection]})
     runs = []
 
     def prepare(connection_id, workspace, *, model="", session_id="", profile="safe", **_kwargs):

@@ -1159,6 +1159,34 @@ def test_cancel_queued_clears_manual_trigger(tmp_path):
     asyncio.run(scenario())
 
 
+def test_cancelled_writer_replacement_uses_fresh_permissions(tmp_path):
+    async def scenario():
+        grants = []
+        worker = task_config.TaskConfig(id="writer", skill="read", writer=True, unrestricted=True)
+        tasks = [worker]
+
+        async def execute(task):
+            grants.append(task.unrestricted)
+            return "success", {}, "", ""
+
+        runner = make_runner(tmp_path, tasks, execute)
+        cached_state(runner._cache_dir, worker.id)
+        runner.start()
+        try:
+            async with runner._writer_slot("other"):
+                runner.trigger(worker.id)
+                await wait_until(lambda: runner.waiting_behind(worker.id) == "other")
+                assert runner.cancel_queued(worker.id)
+                tasks[0] = scheduler.replace(worker, unrestricted=False)
+                runner.trigger(worker.id)
+            await wait_until(lambda: runner.get_state(worker.id)["run_count"] == 2)
+            assert grants == [False] and not runner.is_queued(worker.id)
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
 def test_cancel_queued_rejects_running_task(tmp_path):
     async def scenario():
         release = asyncio.Event()
@@ -2564,6 +2592,7 @@ def test_cached_offer_binding_checked_with_unavailable_directory(tmp_path, monke
     monkeypatch.setattr(scheduler.paths, "WORKSPACE", root)
     state = runner._load_state(worker)
     state.status = "blocked"
+    state.last_run = datetime.now(timezone.utc).isoformat()
     runner._offer_command(state, worker, ["npm", "install", "yaml"], "Read YAML")
     runner._save_state(state)
 
@@ -2571,16 +2600,28 @@ def test_cached_offer_binding_checked_with_unavailable_directory(tmp_path, monke
     alias.symlink_to(tmp_path)
     if change_connection:
         worker.connection = "replacement"
-    assert not runner._load_state(worker).unblock
-    alias.unlink()
-    alias.symlink_to(root)
-    worker.connection = "original"
-    restored = runner._load_state(worker)
-    if change_connection:
-        assert not restored.unblock
-    else:
-        assert restored.unblock["binding"] == state.unblock["binding"]
-        assert restored.unblock["id"] != state.unblock["id"]
+
+    async def scenario():
+        runner.start()
+        try:
+            assert not runner.get_state(worker.id)["unblock"]
+            await asyncio.sleep(2 * runner._poll_interval)
+            alias.unlink()
+            alias.symlink_to(root)
+            worker.connection = "original"
+            if change_connection:
+                await asyncio.sleep(2 * runner._poll_interval)
+                assert not runner.get_state(worker.id)["unblock"]
+            else:
+                await wait_until(lambda: runner.get_state(worker.id)["unblock"])
+                restored = runner.get_state(worker.id)["unblock"]
+                assert restored["binding"] == state.unblock["binding"]
+                assert restored["id"] != state.unblock["id"]
+            assert runner.get_state(worker.id)["run_count"] == 0
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("change", ["skill", "default connection", "unrestricted"])
@@ -2842,5 +2883,105 @@ def test_expired_login_is_reprobed_before_execution(tmp_path, monkeypatch, expir
         else:
             assert "cancelled" in await runner.review_command(worker.id, state.unblock["id"])
         assert checker.await_count == 2 and not runner._command_retries
+
+    asyncio.run(scenario())
+
+
+def test_stale_command_revocation_retries_after_startup_write_failure(tmp_path, monkeypatch):
+    worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path))
+    other = task_config.TaskConfig(id="other", skill="other")
+    ran = []
+
+    async def execute(task):
+        ran.append(task.id)
+        return "success", {}, "", ""
+
+    runner = make_runner(tmp_path, [worker, other], execute)
+    monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+    state = runner._load_state(worker)
+    state.status = "blocked"
+    state.last_run = datetime.now(timezone.utc).isoformat()
+    runner._offer_command(state, worker, ["npm", "install", "yaml"], "Read YAML")
+    proposal = state.unblock["id"]
+    runner._save_state(state)
+    worker.unrestricted = True
+    save = runner._save_state
+    failures = []
+
+    def fail(state):
+        if state.id == worker.id:
+            failures.append(1)
+            raise OSError("read-only cache")
+        save(state)
+
+    async def scenario():
+        monkeypatch.setattr(runner, "_save_state", fail)
+        runner.start()
+        try:
+            worker.unrestricted = False  # A confirmed revocation must survive this reversal.
+            runner.trigger(worker.id)
+            await wait_until(lambda: ran == ["other"] and len(failures) >= 2)
+            assert not runner.get_state(worker.id)["unblock"] and not runner.is_queued(worker.id)
+            with pytest.raises(ValueError, match="no longer available"):
+                await runner.review_command(worker.id, proposal)
+            monkeypatch.setattr(runner, "_save_state", save)
+            cache = runner._cache_dir / "reader.json"
+            await wait_until(lambda: not json.loads(cache.read_text())["unblock"])
+            assert not runner._load_state(worker).unblock and ran == ["other"]
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+@pytest.mark.parametrize("operation", ["replace key", "login"])
+def test_worker_command_identity_change_revokes_offer_and_queued_retry(tmp_path, monkeypatch, pinned, operation):
+    from unittest.mock import AsyncMock, Mock
+
+    connections = scheduler.ai_connections
+    monkeypatch.setattr(connections, "CONNECTIONS_FILE", tmp_path / "accounts.json")
+    store = Mock()
+    monkeypatch.setattr(connections, "_keyring", lambda: store)
+    account = connections.create({"provider": "openai", "auth": "cli" if operation == "login" else "api_key",
+                                  "api_key": "old", "default_if_unset": True})
+    tasks = [task_config.TaskConfig(id=name, skill="read", dir=str(tmp_path), writer=True,
+                                    connection=account["id"] if pinned else "") for name in ("offer", "retry")]
+    calls = []
+
+    async def execute(task):
+        calls.append(task.id)
+        return "blocked", {"details": {"command": ["npm", "install", "yaml"]}}, "Read YAML", ""
+
+    monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+    monkeypatch.setattr(appmod, "load_tasks", lambda: tasks)
+    monkeypatch.setattr(ai_settings, "jobs", {})
+    monkeypatch.setattr(ai_settings, "job_tasks", {})
+    monkeypatch.setattr(ai_settings, "run_operation", AsyncMock())
+    monkeypatch.setattr(scheduler.worker_terminal, "review", AsyncMock(return_value=0))
+    runner = make_runner(tmp_path, tasks, execute)
+
+    async def scenario():
+        runner.start()
+        try:
+            await wait_until(lambda: all(runner.get_state(t.id)["unblock"] for t in tasks))
+            proposal = runner.get_state("offer")["unblock"]["id"]
+            async with runner._writer_slot("other"):
+                await runner.review_command("retry", runner.get_state("retry")["unblock"]["id"])
+                await wait_until(lambda: runner.waiting_behind("retry") == "other")
+                if operation == "login":
+                    result = await appmod.api_ai_operation({"id": account["id"], "operation": "login"})
+                    assert result.status_code == 202
+                    await ai_settings.job_tasks[account["id"]]
+                else:
+                    result = await appmod.api_ai_change(account["id"], {"api_key": "new"})
+                    assert result.status_code == 200
+                    store.set_password.assert_called_with("Roosta AI", account["credential_ref"], "new")
+                with pytest.raises(ValueError, match="no longer available"):
+                    await runner.review_command("offer", proposal)
+            await wait_until(lambda: not runner.is_queued("retry"))
+            assert not runner.get_state("offer")["unblock"] and sorted(calls) == ["offer", "retry"]
+        finally:
+            await runner.stop()
 
     asyncio.run(scenario())

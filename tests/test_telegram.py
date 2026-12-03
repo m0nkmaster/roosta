@@ -932,7 +932,7 @@ def test_new_chat_requires_ready_account_before_binding(tmp_path, server, monkey
     router, history = server
     account = {"id": "a" * 32, "provider": "cursor", "connected": True}
     accounts = [account] if missing == "runtime" else []
-    monkeypatch.setattr(tg.ai_connections, "load", lambda: {"default": account["id"], "connections": accounts})
+    monkeypatch.setattr(tg.ai_connections, "_read_settings", lambda: {"default": account["id"], "connections": accounts})
     monkeypatch.setattr(app.ai_runtime, "find", lambda _: None)
     state = tg.State.load(tmp_path / tg.STATE)
     start = Mock()
@@ -990,7 +990,7 @@ def test_existing_chat_saves_update_on_account_error(tmp_path, server, monkeypat
     router, history = server
     item = "chat:123456789abc"
     account = {"id": "a" * 32, "provider": "cursor", "label": "Test", "connected": False}
-    monkeypatch.setattr(tg.ai_connections, "load", lambda: {
+    monkeypatch.setattr(tg.ai_connections, "_read_settings", lambda: {
         "default": account["id"], "connections": [] if missing else [account]})
     router.sessions.bind(item, account["id"])
     path = tmp_path / tg.STATE

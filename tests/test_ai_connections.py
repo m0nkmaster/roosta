@@ -2262,3 +2262,19 @@ def test_exited_probe_still_signals_its_group(accounts, tmp_path, monkeypatch):
         assert signals == [(pid, signal.SIGKILL)]
 
     asyncio.run(scenario())
+
+
+def test_pinned_worker_ignores_unrelated_malformed_account(accounts, tmp_path):
+    account = accounts[0](default_if_unset=True)
+    data = connections.load()
+    data["connections"].append({"id": "b" * 32})
+    connections.save(data)
+    worker = task_config.TaskConfig(id="worker", skill="read", connection=account["id"])
+    assert asyncio.run(ai_settings.check_task_runtime(worker))
+    assert task_config.connection_task_model(worker, connections.get(account["id"])) == "gpt-5.4"
+    assert ai_backend.prepare(account["id"], str(tmp_path)).connection == account
+    with pytest.raises(ValueError, match="Invalid AI connection settings"):
+        connections.get()
+    with pytest.raises(ValueError, match="Invalid AI connection settings"):
+        connections.change(account["id"], {"api_key": "replacement"})
+    assert accounts[1][account["credential_ref"]] == "first-test-key"

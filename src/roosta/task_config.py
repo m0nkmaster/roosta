@@ -43,6 +43,7 @@ class TaskConfig:
     precheck: str = ""  # cheap command; exit 1 means nothing changed, so skip the model run
     idle_timeout: float = 0   # override TASK_IDLE_TIMEOUT for this task (0 = default)
     max_timeout: float = 0    # override TASK_MAX_TIMEOUT for this task (0 = default)
+    identity_revision: str = ""  # bound at dispatch, never read from tasks.yaml
 
 
 @dataclass

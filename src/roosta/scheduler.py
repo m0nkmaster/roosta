@@ -232,16 +232,18 @@ def valid_purpose(text):
 
 
 def execution_task(task: TaskConfig) -> TaskConfig:
-    if not task.connection:
-        try:
-            return replace(task, connection=ai_connections.get(connected=False)["id"])
-        except ai_connections.MissingConnection:
-            pass  # run_task reports the missing connection
-    return task
+    try:
+        account = ai_connections.get(connection_id=task.connection, connected=False)
+    except ai_connections.MissingConnection:
+        return task  # run_task reports the missing connection
+    return replace(task, connection=account["id"], identity_revision=account.get("identity_revision", ""))
 
 
 def command_binding(task: TaskConfig) -> str:
-    return hashlib.sha256(json.dumps(asdict(task), sort_keys=True).encode()).hexdigest()
+    config = asdict(task)
+    if not task.identity_revision:
+        del config["identity_revision"]  # Keep bindings issued before the first identity change.
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
 
 
 def command_matches(offer, task):
@@ -311,6 +313,8 @@ class TaskRunner:
         self._active_runs: dict[str, tuple[str, asyncio.Task, asyncio.Future, asyncio.Task]] = {}
         self._cancelled: set[str] = set()
         self._terminal_reviews: set[str] = set()
+        self._dormant_offers: dict[str, dict] = {}
+        self._pending_revocations: set[str] = set()
         self._command_retries: dict[str, dict] = {}
         self._writer_lock = asyncio.Lock()  # serialises workspace-writing tasks against each other only
         self._writer_holder: str | None = None
@@ -385,6 +389,7 @@ class TaskRunner:
     def _spawn(self, task: TaskConfig) -> None:
         """Register a task's state and start its poll loop."""
         self._command_retries.pop(task.id, None)
+        self._dormant_offers.pop(task.id, None)
         self._states[task.id] = self._load_state(task)
         self._triggers[task.id] = asyncio.Event()
         self._loop_tasks.append(
@@ -521,7 +526,6 @@ class TaskRunner:
         state = self._states.get(task_id)
         if not ev.is_set() and (state is None or state.status != "running"):
             self._command_retries.pop(task_id, None)
-            self._cancelled.discard(task_id)
             if state and state.unblock.get("reviewing"):
                 state.unblock["id"] = uuid.uuid4().hex
                 state.command_result = ""
@@ -756,22 +760,41 @@ class TaskRunner:
         if (state.status in ("blocked", "error") and isinstance(saved, dict) and not saved.get("connector")
                 and worker_terminal.package_command(saved.get("argv")) and valid_purpose(saved.get("purpose"))
                 and saved.get("binding")):
-            cwd = command_directory(task.dir)
-            if saved.get("skill") == task.skill and (cwd is None or saved.get("cwd") == cwd):
-                try:
-                    binding = command_binding(execution_task(task))
-                except (ValueError, TypeError):
-                    binding = None  # Review and polling will recheck the saved binding.
-                if binding is None or saved["binding"] == binding:
-                    if cwd is not None:
-                        self._offer_command(state, task, saved["argv"], saved["purpose"], binding=saved["binding"])
-                    return state
-            state.command_result = ""
-            self._save_state(state)
+            self._restore_offer(task, state, saved)
         return state
 
+    def _restore_offer(self, task, state, saved):
+        cwd = command_directory(task.dir)
+        try:
+            binding = command_binding(execution_task(task))
+        except (ValueError, TypeError):
+            binding = None  # Review and polling will recheck the saved binding.
+        if (saved.get("skill") == task.skill and (binding is None or saved["binding"] == binding)
+                and (cwd is None or saved.get("cwd") == cwd)):
+            if cwd is None or (binding is None and task.id in self._dormant_offers):
+                self._dormant_offers[task.id] = saved
+            else:
+                self._dormant_offers.pop(task.id, None)
+                self._offer_command(state, task, saved["argv"], saved["purpose"], binding=saved["binding"])
+            return
+        self._dormant_offers.pop(task.id, None)
+        state.command_result = ""
+        self._pending_revocations.add(task.id)
+        self._persist_revocation(state)
+
+    def _persist_revocation(self, state):
+        try:
+            self._save_state(state)
+        except OSError:
+            log.exception("Task %s: could not save command revocation, will retry", state.id)
+        else:
+            self._pending_revocations.discard(state.id)
+
     def _save_state(self, state: TaskState) -> None:
-        paths.write_json(self._cache_dir / f"{state.id}.json", asdict(state))
+        data = asdict(state)
+        if state.id in self._dormant_offers:
+            data["unblock"] = self._dormant_offers[state.id]
+        paths.write_json(self._cache_dir / f"{state.id}.json", data)
 
     async def _poll_loop(self, task_id: str) -> None:
         state = self._states.get(task_id)
@@ -781,6 +804,12 @@ class TaskRunner:
         await asyncio.sleep(self._startup_delay)
 
         while self._running and self._states.get(task_id) is state:
+            if task_id in self._pending_revocations:
+                self._triggers[task_id].clear()
+                self._persist_revocation(state)
+                if task_id in self._pending_revocations:
+                    await asyncio.sleep(self._poll_interval)
+                    continue
             # Re-read config each cycle so interval/skill/dir edits apply live.
             task = self._load_tasks_map().get(task_id)
             if task is None:
@@ -789,8 +818,17 @@ class TaskRunner:
                 return
             apply_config(state, task)
 
+            if task_id in self._dormant_offers:
+                self._restore_offer(task, state, self._dormant_offers[task_id])
+            if task_id in self._pending_revocations or task_id in self._dormant_offers:
+                self._triggers[task_id].clear()
+                await self._wait_or_trigger(task_id, self._poll_interval)
+                continue
+
             triggered = self._triggers[task_id].is_set()
-            if not triggered:
+            if triggered:
+                self._cancelled.discard(task_id)
+            else:
                 self._command_retries.pop(task_id, None)
             retry = self._command_retries.get(task_id)
             if retry and not command_matches(retry, execution_task(task)):
@@ -937,6 +975,8 @@ class TaskRunner:
             async with lock_cm:
                 if self._states.get(task_id) is not state:
                     return
+                if task_id in self._cancelled and self.is_queued(task_id):
+                    continue  # The replacement trigger needs a fresh poll through every gate.
                 if retry:
                     latest = self._load_tasks_map().get(task_id)
                     if latest:

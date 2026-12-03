@@ -575,7 +575,7 @@ async def api_ai_operation(body: dict):
         if operation == "install":
             ai_runtime.INSTALLING.add(key)
         elif operation == "login":
-            ai_connections.update(key, tested=False)
+            ai_connections.update(key, tested=False, identity_revision=uuid.uuid4().hex)
         ai_settings.jobs[key] = {"status": "running", "operation": operation, "run_id": uuid.uuid4().hex}
         ai_settings.job_tasks[key] = asyncio.create_task(ai_settings.run_operation(key, operation))
         return ai_settings_result({"status": "running"}, 202)

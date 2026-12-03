@@ -4691,3 +4691,15 @@ const fetch = async (url, opts) => {
     assert.equal(refreshed, 2);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """], check=True, capture_output=True, text=True)
+
+
+def test_board_health_reports_package_waits_and_engineer_attention():
+    worker = {**_sensor("worker", status="blocked"), "sensor": False, "last_error": "Read YAML",
+              "unblock": {"id": "proposal", "connector": "", "argv": ["npm", "install", "yaml"]}}
+    engineer = {**worker, "id": "roosta-engineer"}
+    login = {**worker, "id": "login", "unblock": {"connector": "gh", "argv": ["gh", "auth", "login"]}}
+    health = board.board_health([worker, engineer, login], now=_NOW)
+    assert health["ok"] and health["automation_failures"] == [{"id": "worker", "nickname": "", "reason": "Read YAML"}]
+    attention = board.roosta_engineer_item([engineer])
+    assert attention["situation"] == "Read YAML" and attention["action_label"] == "Review package"
+    assert not board.roosta_engineer_item([{**login, "id": "roosta-engineer"}])
