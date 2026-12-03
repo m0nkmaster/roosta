@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.27.3 - 2026-12-02
+
+- Approving a draft with a missing action instruction or invalid message destination dismisses its unusable approval card.
+
 ## 0.27.2 - 2026-12-02
 
 - Sending a blank approval edit keeps the original draft available to correct and send.
