@@ -146,3 +146,32 @@ def test_optional_teams_reference_ignores_a_lapsed_messaging_token():
                          "messaging": {"available": False}, "session": {"likelyExpired": False}})
     assert cmod.verdict(shipped, 0, lapsed)[0] == "success"
     assert cmod.verdict(shipped, 0, status(expired=True))[0] != "success"
+
+
+def test_only_supported_signins_become_terminal_offers():
+    for hint in ("gh auth login", "msteams login"):
+        assert teams(login=hint).login_argv == hint.split()
+    for hint in ("tool login", "gh auth login --with-token", "msteams login && echo ok"):
+        assert not teams(login=hint).login_argv
+
+
+def test_login_invalidates_probe_already_in_flight():
+    async def scenario():
+        started, release = asyncio.Event(), asyncio.Event()
+        async def checker(connector):
+            if not started.is_set():
+                started.set()
+                await release.wait()
+                return "auth-failed", ""
+            return "success", ""
+
+        registry = cmod.Connectors([teams()], checker=checker)
+        older = asyncio.create_task(registry.verdict("teams"))
+        await started.wait()
+        registry.forget_verdict("teams")
+        assert await registry.verdict("teams") == ("success", "")
+        release.set()
+        await older
+        assert registry.login_offer(["teams"]) == ("", [])
+
+    asyncio.run(scenario())

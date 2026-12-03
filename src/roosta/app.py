@@ -772,6 +772,17 @@ async def api_task_delete(task_id: str):
     return JSONResponse({"removed": True})
 
 
+@app.post("/api/tasks/{task_id}/command/{proposal_id}", dependencies=[Depends(local_ai_settings)])
+async def api_review_worker_command(task_id: str, proposal_id: str):
+    try:
+        result = await runner.review_command(task_id, proposal_id, admitted=lambda: not shutting_down)
+    except ValueError as exc:
+        return ai_settings_result({"error": str(exc)}, 409)
+    except OSError:
+        return ai_settings_result({"error": "Could not save the command review. Check Terminal and the worker status."}, 500)
+    return ai_settings_result({"result": result})
+
+
 @app.post("/api/tasks/{task_id}/run")
 async def api_task_run(task_id: str):
     """Trigger an immediate run of a task, bypassing its interval gate."""

@@ -71,6 +71,9 @@ class FakeConnectors:
         self._status = status or (lambda: "success")
         self._on_check = on_check or (lambda: None)
 
+    def login_offer(self, requires):
+        return "teams", ["msteams", "login"]
+
     async def signed_out(self, requires):
         if "teams" not in requires:
             return []
@@ -556,6 +559,7 @@ def test_failed_run_keeps_the_previous_board_items(tmp_path, failed_output):
             await wait_until(lambda: runner.get_state("assistant")["run_count"] == 2)
             state = runner.get_state("assistant")
             assert state["status"] == "error" and state["last_error"] == "AI request failed"
+            assert runner._activity().events[-1]["status"] == "error"
             assert state["last_output"]["details"]["items"] == [item]
             assert "merges" not in state["last_output"]["details"]
         finally:
@@ -1249,6 +1253,7 @@ def test_activity_records_session_id_from_task_run(tmp_path):
             start = next(e for e in activity.events if e["event"] == "start")
             assert start["backend"] == "connection"  # no AI connection is configured here
             finish = next(e for e in activity.events if e["event"] == "finish")
+            assert finish["status"] == "success"
             assert finish["summary"] == "ran"
         finally:
             await runner.stop()
@@ -2317,3 +2322,262 @@ def test_linux_orphan_with_exited_peer_marker(tmp_path, monkeypatch, peer_first)
         if peer_first:
             second.close()
         first.close()
+
+
+@pytest.mark.parametrize("outcome", [0, 7, None, "lost", "unavailable"])
+def test_worker_command_review_retries_only_original_block(tmp_path, monkeypatch, outcome):
+    async def scenario():
+        argv = ["npm", "install", "yaml"]
+        output = {"status": "blocked", "summary": "Read the YAML feed", "details": {"command": argv}}
+        fake_connection_run(monkeypatch, f"<task-output>{json.dumps(output)}</task-output>")
+        worker = task_config.TaskConfig(id="reader", skill="read-feed", dir=str(tmp_path))
+        other = task_config.TaskConfig(id="other", skill="archive", dir=str(tmp_path))
+        monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+        cached_state(tmp_path / "cache", other.id)
+        attempts = []
+        async def execute(task):
+            attempts.append(task.id)
+            if len(attempts) == 1:
+                return await scheduler.run_task(task)
+            return "success", {"summary": "done"}, "", ""
+
+        runner = make_runner(tmp_path, [worker, other], execute)
+        async def review(command, purpose, cwd, current):
+            assert (command, purpose, cwd) == (argv, "Read the YAML feed", str(tmp_path))
+            assert current()
+            with pytest.raises(ValueError):
+                await runner.review_command(worker.id, proposal)
+            if outcome == "unavailable":
+                raise scheduler.worker_terminal.TerminalUnavailable("private CLI diagnostic")
+            if outcome == "lost":
+                raise OSError("private CLI diagnostic")
+            return outcome
+
+        monkeypatch.setattr(scheduler.worker_terminal, "review", review)
+        runner.start()
+        try:
+            await wait_until(lambda: runner.get_state(worker.id)["status"] == "blocked")
+            proposal = runner.get_state(worker.id)["unblock"]["id"]
+            assert runner._activity().events[-1]["status"] == "blocked"
+            result = await runner.review_command(worker.id, proposal)
+            with pytest.raises(ValueError):
+                await runner.review_command(worker.id, proposal)
+            if outcome == 0:
+                await wait_until(lambda: runner.get_state(worker.id)["status"] == "success")
+                assert attempts == [worker.id, worker.id]
+            else:
+                assert attempts == [worker.id] and not runner.is_queued(worker.id)
+                assert "private CLI diagnostic" not in result
+                if outcome == "unavailable":
+                    assert "Could not open" in result
+            assert not runner.is_queued(other.id)
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+def test_changed_connector_or_escaped_directory_revokes_review(tmp_path, monkeypatch):
+    from roosta import connectors
+    root = tmp_path / "workspace"
+    root.mkdir()
+    alias = root / "project"
+    alias.symlink_to(root)
+    worker = task_config.TaskConfig(id="reader", skill="read", dir=str(alias), requires=["gh"])
+    monkeypatch.setattr(scheduler.paths, "WORKSPACE", root)
+    registry = connectors.Connectors([connectors.Connector("gh", login="gh auth login")])
+    runner = scheduler.TaskRunner(task_loader=lambda: [worker], cache_dir=tmp_path, connector_registry=registry)
+    state = runner._states[worker.id] = runner._load_state(worker)
+    state.status = "blocked"
+    runner._offer_command(state, worker, ["gh", "auth", "login"], "Read issues", "gh")
+    proposal = state.unblock["id"]
+    runner._running = True
+    registry._cache["gh"] = (0, "auth-failed", "")
+
+    async def review(_argv, _purpose, _cwd, current):
+        assert current()
+        registry._cache["gh"] = (0, "success", "")
+        assert not current()
+        registry._cache["gh"] = (0, "auth-failed", "")
+        registry.by_id["gh"] = connectors.Connector("gh", login="different login")
+        assert not current()
+        return None
+
+    monkeypatch.setattr(scheduler.worker_terminal, "review", review)
+    assert "cancelled" in asyncio.run(runner.review_command(worker.id, proposal))
+    alias.unlink()
+    alias.symlink_to(tmp_path)
+    runner._offer_command(state, worker, ["gh", "auth", "login"], "Read issues", "gh")
+    assert not state.unblock
+
+
+def test_approved_connector_login_rechecks_signin_for_one_worker(tmp_path, monkeypatch):
+    from roosta import connectors
+
+    async def scenario():
+        checked, ran = [], []
+        async def checker(connector):
+            checked.append(connector.id)
+            return ("auth-failed" if len(checked) == 1 else "success"), ""
+
+        async def execute(task):
+            ran.append(task.id)
+            return "success", {"summary": "done"}, "", ""
+
+        tasks = [task_config.TaskConfig(id=id, skill="reader", dir=str(tmp_path), requires=["teams"])
+                 for id in ("first", "second")]
+        registry = connectors.Connectors([connectors.Connector("teams", ["probe"], login="msteams login")],
+                                         checker=checker)
+        runner = make_runner(tmp_path, tasks, execute)
+        runner._connectors = registry
+        runner._auth_retry_interval = 3600
+        monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+
+        async def review(argv, purpose, cwd, current):
+            assert current() and argv == ["msteams", "login"] and "reader" in purpose
+            return 0
+
+        monkeypatch.setattr(scheduler.worker_terminal, "review", review)
+        runner.start()
+        try:
+            await wait_until(lambda: all(s["status"] == "blocked" for s in runner.get_states()))
+            proposal = runner.get_state("second")["unblock"]["id"]
+            await runner.review_command("second", proposal)
+            await wait_until(lambda: runner.get_state("second")["status"] == "success")
+            assert ran == ["second"] and checked == ["teams", "teams"]
+            assert runner.get_state("first")["status"] == "blocked"
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+def test_command_review_route_rejects_cross_origin_and_unknown_proposal():
+    import httpx
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=appmod.app),
+                                     base_url="http://localhost") as client:
+            url = "/api/tasks/missing/command/stale"
+            assert (await client.post(url, headers={"Origin": "https://example.org"})).status_code == 403
+            assert (await client.post(url, json={"argv": ["npm", "install", "yaml"]})).status_code == 409
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("change", ["storage", "config", "manual", "protected", "shutdown"])
+def test_worker_command_success_must_still_belong_to_worker(tmp_path, monkeypatch, change):
+    from dataclasses import replace
+    worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path))
+    tasks = [worker]
+    runner = make_runner(tmp_path, tasks, None)
+    monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+    runner._running = True
+    state = runner._states[worker.id] = runner._load_state(worker)
+    runner._triggers[worker.id] = asyncio.Event()
+    state.status = "blocked"
+    runner._offer_command(state, worker, ["npm", "install", "yaml"], "Read YAML")
+    proposal = state.unblock["id"]
+    admitted = True
+
+    async def review(_argv, _purpose, _cwd, current):
+        nonlocal admitted
+        assert current()
+        if change == "config":
+            tasks[0] = replace(worker, unrestricted=True)
+        elif change == "manual":
+            runner.trigger(worker.id)
+            runner.cancel_queued(worker.id)
+        elif change == "storage":
+            def fail(_state):
+                raise OSError("private path")
+            monkeypatch.setattr(runner, "_save_state", fail)
+            return 0
+        elif change == "protected":
+            monkeypatch.setattr(scheduler.ai_connections, "CONNECTIONS_DIR", tmp_path)
+        else:
+            admitted = False
+        assert not current()
+        return 0
+
+    monkeypatch.setattr(scheduler.worker_terminal, "review", review)
+    job = runner.review_command(worker.id, proposal, admitted=lambda: admitted)
+    if change == "storage":
+        with pytest.raises(OSError):
+            asyncio.run(job)
+    else:
+        assert "changed" in asyncio.run(job)
+    assert not runner.is_queued(worker.id)
+    assert not runner._command_retries
+
+
+def test_worker_command_cache_validates_before_reoffer(tmp_path, monkeypatch):
+    worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path))
+    runner = make_runner(tmp_path, [worker], None)
+    monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+    state = runner._load_state(worker)
+    state.status = "blocked"
+    runner._offer_command(state, worker, ["npm", "install", "yaml"], "Read YAML")
+    state.unblock["reviewing"] = True
+    runner._save_state(state)
+    restored = runner._load_state(worker)
+    assert restored.unblock["id"] != state.unblock["id"]
+    assert restored.unblock["purpose"] == "Read YAML" and not restored.unblock.get("reviewing")
+    assert "interrupted" in restored.command_result.lower()
+    state.unblock["argv"] = ["unsupported"]
+    runner._save_state(state)
+    assert not runner._load_state(worker).unblock
+
+
+def test_command_retry_rechecks_worker_after_writer_queue(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    async def scenario():
+        ran = []
+        argv = ["npm", "install", "yaml"]
+
+        async def execute(task):
+            ran.append(task.skill)
+            return "blocked", {"details": {"command": argv}}, "Read YAML", ""
+
+        async def approve(*args):
+            return 0
+
+        tasks = [task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path), writer=True)]
+        monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+        monkeypatch.setattr(scheduler.worker_terminal, "review", approve)
+        runner = make_runner(tmp_path, tasks, execute)
+        runner.start()
+        try:
+            await wait_until(lambda: runner.get_state("reader")["status"] == "blocked")
+            async with runner._writer_slot("other"):
+                proposal = runner.get_state("reader")["unblock"]["id"]
+                await runner.review_command("reader", proposal)
+                assert runner.trigger("reader")
+                await wait_until(lambda: runner.waiting_behind("reader") == "other")
+                tasks[0] = replace(tasks[0], skill="replacement")
+            await wait_until(lambda: runner.get_state("reader")["skill"] == "replacement")
+            assert ran == ["read"] and not runner.is_queued("reader")
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+def test_worker_command_route_redacts_storage_failure(monkeypatch):
+    import httpx
+
+    async def fail(*args, **kwargs):
+        raise OSError("private diagnostic")
+
+    monkeypatch.setattr(appmod.runner, "review_command", fail)
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=appmod.app),
+                                     base_url="http://localhost") as client:
+            response = await client.post("/api/tasks/reader/command/ticket")
+            assert response.status_code == 500
+            assert "Check Terminal" in response.json()["error"]
+            assert "private diagnostic" not in response.text
+
+    asyncio.run(scenario())

@@ -64,6 +64,8 @@ class TaskState:
     sensor: bool = False
     requires: list[str] = field(default_factory=list)
     status: str = "idle"  # idle, running, success, error, auth-failed, blocked
+    unblock: dict = field(default_factory=dict)
+    command_result: str = ""
     last_run: str = ""
     last_duration: float = 0.0
     verified_at: str = ""  # most recent successful run or unchanged-input check

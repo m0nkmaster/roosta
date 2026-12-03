@@ -54,6 +54,14 @@ class Connector:
     def label(self) -> str:
         return self.name or self.id
 
+    @property
+    def login_argv(self) -> list[str]:
+        argv = _command(self.login)
+        # Workspace YAML supplies the hint. Only known sign-in actions become executable offers.
+        if argv in (["gh", "auth", "login"], ["msteams", "login"]):
+            return argv
+        return []
+
 
 def _command(raw) -> list[str]:
     if isinstance(raw, str):
@@ -221,8 +229,22 @@ class Connectors:
                 status, message = await self._checker(connector)
             except Exception as exc:  # a broken check must never take the runner down
                 status, message = "error", f"{connector.label} check crashed: {exc}"
-            self._cache[cid] = (self._clock(), status, message)
+            if self.by_id.get(cid) is connector and self._locks.get(cid) is lock:
+                self._cache[cid] = (self._clock(), status, message)
             return status, message
+
+    def login_offer(self, requires):
+        self.refresh()
+        for cid in requires:
+            connector = self.by_id.get(cid)
+            if connector and self._cache.get(cid, (0, "", ""))[1] == "auth-failed":
+                if connector.login_argv:
+                    return cid, connector.login_argv
+        return "", []
+
+    def forget_verdict(self, cid):
+        self._cache.pop(cid, None)
+        self._locks.pop(cid, None)  # An older in-flight probe cannot refill the cache after sign-in.
 
     async def signed_out(self, requires: list[str]) -> list[str]:
         """Labels of required connectors whose check says signed out, with how to sign in."""

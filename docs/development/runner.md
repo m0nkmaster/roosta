@@ -81,7 +81,7 @@ Workers can cancel the current execution using its activity ID. A stale ID canno
   forward (an unchanged pre-check) drop any old `details.error`, because the assistant task reads
   every sensor cache and would re-raise it as a board card.
 
-- **A failed run keeps its last cards.** When an `error` run omits `details.items` or returns an empty list, the
+- **A failed run keeps its last cards.** When an `error` or `blocked` run omits `details.items` or returns an empty list, the
   runner keeps the previous items (not the old `details.error`), so one AI failure cannot empty
   the Assistant board or blind the assistant task's next pass. A failed assistant pass also keeps its
   previous cards when the model returns a partial list.
@@ -136,6 +136,22 @@ actions on manual and scheduled runs. Both profiles retain Roosta’s protected 
 grants are ignored and never turn on Unrestricted. The loader and `roosta doctor` warn about
 enabled `allow_git_push` and `push_on_schedule` fields in `tasks.yaml`. Doctor does not inspect
 per-connection `issue-grants.json` files.
+
+## Reviewing a blocked worker command
+
+On Workers, expand the blocked worker and choose **Review in Terminal**. The terminal shows
+the purpose, resolved working directory and exact command. Type `yes` to run it, or press
+Enter to cancel. Login prompts and browser authentication belong to the CLI. Roosta receives
+only the exit status. Exit zero queues this worker through the usual scheduler gates if
+the same proposal is still current. A failed, cancelled or interrupted review queues nothing.
+
+Connector blocks can offer the configured `msteams login` or `gh auth login` while the connector is signed out. Other login hints remain manual. For a missing
+registry package the worker can return `status: "blocked"`, a short single-line purpose in
+`summary`, and `details.command` as an argv array such as `["npm", "install", "yaml"]` or
+`["python3", "-I", "-m", "pip", "install", "requests"]`. Only one named package is accepted.
+Approval applies once, in the worker's directory inside the workspace. The local-only review
+endpoint accepts an existing proposal ID. Terminal on macOS and x-terminal-emulator on Linux
+launch a private review session. A runner restart requires a fresh review.
 
 ## Adding a task
 

@@ -222,7 +222,7 @@ def carry_forward_board_items(details, previous) -> None:
 
 def reconcile_board_output(task_id: str, status: str, output: dict, previous) -> dict:
     details = output.get("details") if isinstance(output.get("details"), dict) else {}
-    if status == "error" and task_id == "assistant":
+    if status in ("blocked", "error") and task_id == "assistant":
         # Publish assistant edits as a unit. A partial merge can hide a preserved card.
         details = details.copy()
         for key in ("items", "merges", "done_today"):
@@ -232,7 +232,7 @@ def reconcile_board_output(task_id: str, status: str, output: dict, previous) ->
         output = {**output, "details": details}
     elif task_id == "assistant":
         carry_forward_board_items(details, previous)
-    elif (status == "error" and isinstance(previous, dict) and isinstance(previous.get("items"), list)
+    elif (status in ("blocked", "error") and isinstance(previous, dict) and isinstance(previous.get("items"), list)
           and (not isinstance(details.get("items"), list) or not details["items"])):
         output = {**output, "details": {**details, "items": previous["items"]}}
     return output

@@ -197,7 +197,7 @@ def test_project_and_requested_documents_share_limits(catalogue):
 
 
 def test_trigger_coalesces_running_and_queued_work():
-    runner = TaskRunner.__new__(TaskRunner)
+    runner = TaskRunner()
     runner._triggers = {'worker': asyncio.Event()}
     runner._states = {'worker': TaskState(id='worker', skill='test', interval=1800, status='idle')}
     assert runner.trigger('unknown') is False
