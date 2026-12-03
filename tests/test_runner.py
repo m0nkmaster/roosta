@@ -1755,6 +1755,7 @@ def test_engineer_delivery_survives_cancel_and_reload(tmp_path, monkeypatch, com
 
             if fail_first_save:
                 monkeypatch.setattr(runner, "_save_state", fail_once)
+            expected_output_at = delivered
             for attempt in range(2):
                 runner.trigger(task.id)
                 await wait_until(lambda: runner.get_state(task.id)["run_id"])
@@ -1764,13 +1765,20 @@ def test_engineer_delivery_survives_cancel_and_reload(tmp_path, monkeypatch, com
                         await cancel
                     failure = roosta_engineer_item(runner.get_states())
                     assert failure["title"] == "Dashboard engineer needs attention"
-                    assert "disk full" in failure["situation"]
+                    state = runner.get_state(task.id)
+                    expected_output_at = state["last_run"]
+                    stamp = datetime.fromisoformat(expected_output_at).strftime("%Y%m%d%H%M")
+                    assert failure["id"] == f"roosta-engineer-failed-{stamp}"
+                    assert failure["situation"] == "Could not save interrupted worker state: disk full"
+                    assert state["last_completed_error"] == failure["situation"]
+                    assert state["output_at"] == expected_output_at
+                    card = failure
                     continue
                 assert await cancel is None
                 state = runner.get_state(task.id)
                 assert state["status"] == "interrupted"
                 assert state["last_output"]["summary"] == "Run interrupted. Completed actions still apply."
-                assert state["output_at"] == delivered < state["last_run"]
+                assert state["output_at"] == expected_output_at < state["last_run"]
                 assert roosta_engineer_item([state]) == card
         finally:
             await runner.stop()

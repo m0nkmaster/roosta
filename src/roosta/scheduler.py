@@ -812,6 +812,8 @@ class TaskRunner:
                 raise
             state.status = status = "error"
             state.last_error = error = f"Could not save interrupted worker state: {exc}"
+            state.last_completed_error = error
+            state.output_at = state.last_run
             state.last_output.update(status=status, summary=error)
             try:
                 self._save_state(state)

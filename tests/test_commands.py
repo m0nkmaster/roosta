@@ -490,6 +490,9 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
     item = 'chat:0123456789ab'
     body = {'item_id': item, 'message': 'Refresh notes', 'invocation': {'project': project}, 'draft_token': 'draft'}
     if failure_point == 'cancel_skill':
+        (workspace / 'current.md').symlink_to(readme)
+        body['item_id'] = 'doc:current.md'
+        item = 'doc:' + project
         body['invocation'] = {'skill_id': skills.invocation_catalogue(workspace, core)[0]['id']}
     cancelled_during_setup = failure_point in ('cancel_skill', 'cancel_project')
     setting_up = asyncio.Event()
@@ -543,27 +546,38 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
             elif cancelled_during_setup:
                 submitting = asyncio.create_task(post())
                 await asyncio.wait_for(setting_up.wait(), 2)
-                progress = (await client.get('/api/board')).json()['chat_progress'][item]
+                progress = (await client.get('/api/board')).json()['chat_progress']
                 html = (Path(appmod.__file__).parent / 'static/assistant.html').read_text()
                 menu = re.search(r'function refreshCancelTurn\(.*?\n\}', html, re.S)[0]
-                run_id = subprocess.check_output(['node', '-e', menu + """
-const assert=require('node:assert/strict'), activeId='chat', stream={};
-const convos={chat:{stream}}, chatProgress={chat:JSON.parse(process.argv[1])};
+                click = re.search(r'if\(cancelTurn\) cancelTurn.onclick=.*?\n  \};', html, re.S)[0]
+                request = subprocess.check_output(['node', '-e', menu + """
+const assert=require('node:assert/strict'), activeId=process.argv[2], stream={};
+const convos={[activeId]:{stream}}, chatProgress=JSON.parse(process.argv[1]);
 let expanded=false, hidden=true;
 const cancel={dataset:{},classList:{toggle(_,v){hidden=v;}}};
 const toggle={getAttribute:()=>String(expanded),classList:{toggle(){}}};
-const document={getElementById:id=>id==='cancel-turn'?cancel:toggle}, isHireId=()=>false;
+const document={getElementById:id=>id==='cancel-turn'?cancel:toggle,
+  createElement:()=>({setAttribute(){},remove(){}})}, isHireId=()=>false;
+const id=activeId, cancelTurn=cancel, contextToggle={focus(){}}, c={log:{appendChild(){}}};
+function setContextMenu(){} function scrollLog(){} function load(){}
+async function fetch(url,options){
+  process.stdout.write(JSON.stringify([url,JSON.parse(options.body)]));
+  return {ok:true};
+}
+""" + click + """
 stream._submissionId='b'.repeat(32);
 refreshCancelTurn(); assert.ok(hidden);
 expanded=true;
 stream._submissionId='a'.repeat(32);
 refreshCancelTurn(); assert.equal(hidden,false);
-const target=cancel.dataset.run;
-chatProgress.chat.run_id='later';
-refreshCancelTurn(); assert.ok(hidden); assert.equal(cancel.dataset.run,target);
-process.stdout.write(target);
-""", json.dumps(progress)], text=True)
-                cancelled = await client.post(f'/api/board/chat/{run_id}/cancel', json={'item_id': item})
+const target={...cancel.dataset};
+cancel.onclick();
+chatProgress[target.item].run_id='later';
+refreshCancelTurn(); assert.ok(hidden); assert.deepEqual(cancel.dataset,target);
+""", json.dumps(progress), body['item_id']], text=True)
+                url, payload = json.loads(request)
+                assert payload == {'item_id': item}
+                cancelled = await client.post(url, json=payload)
                 assert cancelled.json() == {'cancelled': True}
                 first = await submitting
             else:

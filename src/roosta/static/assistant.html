@@ -1030,12 +1030,16 @@ function refreshCancelTurn(){
   const cancel=document.getElementById('cancel-turn'), toggle=document.getElementById('context-toggle');
   if(!cancel||!toggle) return;
   const stream=convos[activeId]?.stream;
-  const progress=chatProgress[activeId];
-  const submittedRun=stream?._submissionId && stream._submissionId===progress?.submission_id && progress.run_id;
-  const run=stream ? (!stream._terminal && (stream._run||submittedRun)) : progress?.run_id;
+  const submission=stream?._submissionId && Object.entries(chatProgress).find(
+    ([,progress])=>progress.submission_id===stream._submissionId);
+  const item=submission?.[0]||activeId, submittedRun=submission?.[1].run_id;
+  const run=stream ? (!stream._terminal && (submittedRun||stream._run)) : chatProgress[item]?.run_id;
   // Keep an open menu tied to the reply the user saw when opening it.
-  if(toggle.getAttribute('aria-expanded')!=='true'||(!cancel.dataset.run&&submittedRun)) cancel.dataset.run=run||'';
-  cancel.classList.toggle('d-none',!run||cancel.dataset.run!==run);
+  if(toggle.getAttribute('aria-expanded')!=='true'||(!cancel.dataset.run&&submittedRun)){
+    cancel.dataset.item=item;
+    cancel.dataset.run=run||'';
+  }
+  cancel.classList.toggle('d-none',!run||cancel.dataset.run!==run||cancel.dataset.item!==item);
   toggle.classList.toggle('d-none',isHireId(activeId)&&!run);
 }
 function setContextMenu(open){
@@ -1603,7 +1607,7 @@ function openItem(id){
   refreshCancelTurn();
   const cancelTurn=document.getElementById('cancel-turn');
   if(cancelTurn) cancelTurn.onclick=async()=>{
-    const run=cancelTurn.dataset.run;
+    const {item,run}=cancelTurn.dataset;
     setContextMenu(false);
     contextToggle.focus();
     const notice=document.createElement('div');
@@ -1611,7 +1615,7 @@ function openItem(id){
     notice.textContent='Cancelling reply…'; c.log.appendChild(notice); scrollLog(c);
     try{
       const response=await fetch(`/api/board/chat/${encodeURIComponent(run)}/cancel`,{
-        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({item_id:id})});
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({item_id:item})});
       if(!response.ok) throw new Error((await response.json()).error||'Check the conversation.');
       notice.remove();
     }catch(error){ notice.textContent='Cancellation could not be confirmed. '+error.message; }
