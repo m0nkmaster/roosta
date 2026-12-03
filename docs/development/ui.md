@@ -146,6 +146,8 @@ Skill and project confirmation show task/context before starting a fresh actor c
 account identity, safe permissions and Send/Cancel external-write approvals. No task/schedule is
 created. See [Assistant invocation contract](assistant.md#explicit-one-off-skill-invocations).
 
+Assistant provisionally hides standalone control lines while a reply streams. The terminal event supplies the router's final prose when the text contains marker syntax. On stream close the page counts an assistant history row only when the router confirms its append with `history_saved`. History renders the server's normalised display text, including literal inline control names in prose and receipt titles. A failed invocation receipt displays the error for an immediately following assistant row whose entire text matches it. Both rows count toward the history position.
+
 Static regression fixtures in `tests/test_command_ui.py` use the actual shared header, commands,
 Assistant and local styles with mocked APIs at 1440 and 480 pixels; no live harness or connected
 service is exercised. Run Python tests from a worktree with `PYTHONPATH="$PWD/src"` when reusing

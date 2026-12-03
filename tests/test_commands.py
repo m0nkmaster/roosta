@@ -561,10 +561,11 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
             assert edited.status_code == 409 and header not in edited.headers
             assert replay.headers[header] == body['draft_token']
             if failure_point in ('after_dispatch', 'mid_stream', 'actor_marker'):
-                assert first.status_code == 200 and 'Provider stopped' in first.text
+                reason = 'The Assistant could not finish this reply.' if failure_point == 'actor_marker' else 'Provider stopped'
+                assert first.status_code == 200 and reason in first.text
                 events = [json.loads(line[6:]) for line in first.text.splitlines() if line.startswith('data: ')]
                 terminal, = (event for event in events if event['kind'] == 'error')
-                assert terminal['invocation_failure'] == replay.json() == {'error': 'Provider stopped'}
+                assert terminal['invocation_failure'] == replay.json() == {'error': reason}
                 assert replay.status_code == 503
                 assert restored.conversation_history(item)[0]['invocation_failure'] == replay.json()
                 retry = {'draft_token': 'fresh-token', 'message': 'Edited refresh'}
