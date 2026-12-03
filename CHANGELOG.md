@@ -6,6 +6,7 @@ Record each release newest first. Bump minor for features and visible behaviour,
 
 - Chats confirm each saved board card and explain failed card creation. Approval drafts and reminders now appear even when a reply wraps its controls in a code fence or adds text after them.
 - Chat preserves inline control examples and paragraph breaks across tool calls. Conflicting controls cannot close or defer the current item. Web and Telegram report saved cards even when closing or snoozing the item fails or chat history cannot be written. Replies omit discarded drafts from earlier tool rounds. Chat and Telegram show a generic failure and any card receipts when the actor reports an error, even if prose follows it. Completed answers stay in history if saving the topic summary fails, including turns that requested a card. Refreshing the board or reopening a failed project refresh shows the saved actor failure once.
+- Approving a draft with a missing action instruction or invalid message destination dismisses its unusable approval card.
 
 ## 0.27.2 - 2026-12-02
 

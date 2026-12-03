@@ -966,6 +966,24 @@ def test_history_failure_before_replace_preserves_prior_messages(tmp_path, monke
     assert list(tmp_path.iterdir()) == [path]
 
 
+@pytest.mark.parametrize("action", [
+    {"kind": "action", "summary": "Raise ticket"},
+    {"kind": "message", "draft": "Hi"},
+    {"kind": "message", "draft": "Hi", "target": "  "},
+    {"kind": "message", "draft": "Hi", "target": 123},
+], ids=["missing-instruction", "missing-target", "blank-target", "non-string-target"])
+def test_invalid_fixed_approval_fields_consume_pause(tmp_path, fake_chat_connection, action):
+    router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions.json"), str(tmp_path))
+    router._paused["draft"] = {"item_id": "item", "action": action}
+
+    result = asyncio.run(router.approve("draft", True, None))
+
+    assert result == {"ok": False, "reason": "invalid approved action"}
+    assert not router.pending_approvals()
+    assert asyncio.run(router.approve("draft", True, "Edited")) == {"ok": False, "reason": "no paused run"}
+    assert not fake_chat_connection
+
+
 def test_blank_approval_edit_keeps_draft_for_corrected_send(monkeypatch, tmp_path, fake_chat_connection):
     captured = {}
 

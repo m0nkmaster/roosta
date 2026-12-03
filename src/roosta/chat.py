@@ -718,6 +718,14 @@ def jira_wiki_to_markdown(instruction: str) -> str:
     return instruction
 
 
+def _editable_message_target(action: dict) -> str | None:
+    if isinstance(action, dict) and action.get("kind") == "message":
+        target = action.get("target")
+        if isinstance(target, str) and target.strip():
+            return target
+    return None
+
+
 def normalise_sender_action(action: dict, edit: str | None = None) -> dict | None:
     """Translate an actor pause payload into the sender's input contract.
 
@@ -728,11 +736,8 @@ def normalise_sender_action(action: dict, edit: str | None = None) -> dict | Non
     # the card, which shows the exact instruction the sender will carry out.
     if not isinstance(action, dict):
         return None
-    if action.get("kind") == "message":
-        target = action.get("target")
+    if target := _editable_message_target(action):
         text = edit if edit is not None else action.get("draft")
-        if not isinstance(target, str) or not target.strip():
-            return None
         if not isinstance(text, str) or not text.strip():
             return None
         if not _EMAIL_TARGET.match(target.strip()):
@@ -1461,6 +1466,8 @@ class ChatRouter:
             return {"ok": True, "sent": False}
         sender_action = normalise_sender_action(action, edit)
         if sender_action is None:
+            if not _editable_message_target(action):
+                return {"ok": False, "reason": "invalid approved action"}
             self._paused[run_id] = paused
             return {"ok": False, "sent": False, "pending": action, "reason": "invalid approved action"}
         # The approved action outlives its HTTP request, just like a chat turn.
