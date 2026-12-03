@@ -1627,6 +1627,8 @@ async def assistant_page(request: Request):
         path = item[len(DOCUMENT_CHAT_PREFIX):]
         if len(path) > MAX_DOCUMENT_PATH:
             raise HTTPException(404, "document not found")
+        if ConversationHistoryStore(CHAT_HISTORY_FILE).read(item):
+            return FileResponse(pages.page_file("assistant"))
         try:
             target = resolve_workspace_markdown(path)
         except FileNotFoundError:

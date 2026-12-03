@@ -31,7 +31,10 @@ starting `assistant/` are under the workspace's `.roosta/state/`. Also see
 - **Documents can open their own chat.** The viewer's *Chat about this* opens
   `/assistant?item=doc:<workspace path>`, a persistent standing thread like `person:` (no Close or
   Not now). `document_chat_item` resolves it through `resolve_workspace_markdown`, so an invented or
-  escaping path 404s. The submitted path has a 500-character limit before trimming, excluding `doc:`. Opening a document alias redirects to its validated canonical chat URL. The pane polls history and sends subsequent messages with that ID, even if the alias moves. The item sets `project_ref` when the document sits under `projects/<slug>/`.
+  escaping path 404s on document lookup. The submitted path has a 500-character limit before trimming, excluding `doc:`.
+  Opening a saved chat keeps the submitted ID and its transcript. An alias without its own history redirects to its validated canonical chat URL.
+  The pane polls history with that ID. Sending returns 409 if the path now resolves to a different document.
+  The item sets `project_ref` when the document sits under `projects/<slug>/`.
 
 - **The chat shows its document alongside.** `showDocPane` in `static/assistant.html` renders the
   first linked workspace document (a `doc:` thread's own path, or an item's first `documents` entry) in a

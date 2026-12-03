@@ -1989,6 +1989,8 @@ def test_document_pane_stays_with_canonical_chat_after_alias_retargets(tmp_path,
 
     monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
     monkeypatch.setattr(appmod, "chat_router", router_at(tmp_path))
+    monkeypatch.setattr(appmod, "CHAT_HISTORY_FILE", tmp_path / "history.json")
+    monkeypatch.setattr(appmod, "ARCHIVED_CHATS_FILE", tmp_path / "archived.json")
 
     async def stream(run, prompt):
         yield json.dumps({"type": "assistant", "timestamp_ms": 1,
@@ -2032,9 +2034,16 @@ def test_document_pane_stays_with_canonical_chat_after_alias_retargets(tmp_path,
             assert list(histories) == [thread]
             assert [row["text"] for row in histories[thread]] == ["First", "Received.", "Follow-up", "Received."]
 
-            # Even replacing the canonical file with a link cannot redirect this pane's next send.
+            archived = await client.post("/api/chats/archive", json={"item_id": thread})
+            assert archived.json() == {"archived": True}
             (tmp_path / "monday.md").unlink()
             (tmp_path / "monday.md").symlink_to("tuesday.md")
+            restored = await client.post("/api/chats/restore", json={"item_id": thread})
+            assert restored.json() == {"restored": True}
+            reopened = await client.get("/assistant", params={"item": thread})
+            assert reopened.status_code == 200 and reopened.url.params["item"] == thread
+            poll = await client.get("/api/board", params={"thread": reopened.url.params["item"]})
+            assert poll.json()["chat_histories"] == histories
             refused = await client.post("/api/board/chat", json={
                 "item_id": thread, "message": "Follow-up", "canonical_document": True})
             assert refused.status_code == 409
