@@ -1305,6 +1305,8 @@ async def api_board_chat(body: dict, request: Request = None):
             selected["invocation_receipt"] = receipt
             if submitted_document:
                 selected["invocation_document"] = submitted_document
+                if body["item_id"] != item_id:
+                    selected["submitted_item_id"] = body["item_id"]
             if fresh_only:
                 selected["invocation_project"] = body["invocation"]["project"]
         if item.get("voice"):

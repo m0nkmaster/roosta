@@ -132,7 +132,7 @@ or invoking a harness. Existing conversations keep their history.
   `start_turn` owns the run in a background task and puts events on a queue consumed by SSE, so
   changing page or losing the browser stream cannot cancel the model process. `GET /api/board`
   exposes active item ids and `chat_progress`, keyed by item id with the current `run_id` and
-  display `label`. Explicit invocations also include the submitted `draft_token` in progress so the submitting tab can identify its run during provider setup. SSE events carry both ids. A transient `progress` event reports running
+  display `label`. Explicit invocations also include the submitted `draft_token` in progress so the submitting tab can identify its run during provider setup. When a submitted document ID differs from the resolved item key, progress includes `submitted_item_id`. An open More menu can acquire a target only for its local draft token. Cancellation uses the resolved key and run ID. SSE events carry both ids. A transient `progress` event reports running
   status, tool activity or an explicit harness tool summary. Streamed and polled generic progress
   displays as “Thinking” with decorative dots that stay still under reduced motion. Specific
   labels such as tool activity and “Writing reply” stay static. Tool inputs, results and reasoning

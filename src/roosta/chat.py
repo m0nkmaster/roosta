@@ -1052,6 +1052,8 @@ class ChatRouter:
         progress_ids = {"run_id": run_id}
         if receipt := item.get("invocation_receipt"):
             progress_ids["draft_token"] = receipt.partition(":")[0]
+            if submitted_id := item.get("submitted_item_id"):
+                progress_ids["submitted_item_id"] = submitted_id
 
         def progress(label: str) -> None:
             snapshot = {**progress_ids, "label": label}

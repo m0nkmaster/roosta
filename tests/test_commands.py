@@ -474,7 +474,7 @@ def test_document_receipt_survives_link_retarget(catalogue, monkeypatch, fake_ch
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize('failure_point', ['session', 'session_runtime', 'cancel_skill', 'cancel_project', 'history_failure', 'spawn', 'pi_handshake', 'after_dispatch', 'mid_stream', 'actor_marker'])
+@pytest.mark.parametrize('failure_point', ['session', 'session_runtime', 'cancel_skill', 'cancel_document', 'cancel_project', 'history_failure', 'spawn', 'pi_handshake', 'after_dispatch', 'mid_stream', 'actor_marker'])
 def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, failure_point):
     from roosta import ai_backend
     from test_chat_context import router_at
@@ -487,9 +487,13 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
     readme.write_text('# Pilot')
     item = 'chat:0123456789ab'
     body = {'item_id': item, 'message': 'Refresh notes', 'invocation': {'project': project}, 'draft_token': 'draft'}
-    if failure_point == 'cancel_skill':
+    if failure_point == 'cancel_document':
+        (workspace / 'current.md').symlink_to(project)
+        body['item_id'] = 'doc:./current.md'
+        item = 'doc:' + project
+    if failure_point in ('cancel_skill', 'cancel_document'):
         body['invocation'] = {'skill_id': skills.invocation_catalogue(workspace, core)[0]['id']}
-    cancelled_during_setup = failure_point in ('cancel_skill', 'cancel_project')
+    cancelled_during_setup = failure_point in ('cancel_skill', 'cancel_document', 'cancel_project')
     setting_up = asyncio.Event()
     monkeypatch.setattr(appmod, 'chat_router', router_at(workspace))
     monkeypatch.setattr(appmod, 'setup_item', lambda board: None)
@@ -543,6 +547,9 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
                 board = (await client.get('/api/board')).json()
                 progress = board['chat_progress'][item]
                 assert progress['draft_token'] == body['draft_token'] and not submitting.done()
+                if failure_point == 'cancel_document':
+                    assert progress['submitted_item_id'] == body['item_id']
+                    assert body['item_id'] not in board['chat_progress']
                 run_id = progress['run_id']
                 cancelled = await client.post(f'/api/board/chat/{run_id}/cancel', json={'item_id': item})
                 assert cancelled.json() == {'cancelled': True}
@@ -590,7 +597,7 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
                 assert failure['error'] == 'Could not launch'
             assert restored.conversation_history(item)[0]['invocation_failure'] == failure
             assert not dispatched
-            if failure_point != 'cancel_skill':
+            if failure_point not in ('cancel_skill', 'cancel_document'):
                 assert (await post(draft_token='unrelated')).status_code == 409
             message = body['message'] if cancelled_during_setup else 'Revised task'
             retry = {'draft_token': failure['retry_token'], 'message': message}

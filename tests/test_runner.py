@@ -2258,6 +2258,38 @@ def test_shutdown_joins_manual_writer_cleanup(tmp_path, monkeypatch, isolated_ac
     asyncio.run(scenario())
 
 
+def test_cancel_run_during_shutdown_cleanup(tmp_path, monkeypatch):
+    from roosta import worker_processes
+
+    async def scenario():
+        started, cleaning, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def execute(task):
+            started.set()
+            await asyncio.Future()
+
+        async def stop(owner):
+            cleaning.set()
+            await release.wait()
+
+        monkeypatch.setattr(worker_processes.WorkerProcesses, "stop", stop)
+        runner = make_runner(tmp_path, [task_config.TaskConfig(id="w", skill="w", writer=True)], execute)
+        runner.start()
+        await asyncio.wait_for(started.wait(), 1)
+        run_id = runner.get_state("w")["run_id"]
+        shutdown = asyncio.create_task(runner.stop())
+        try:
+            await asyncio.wait_for(cleaning.wait(), 1)
+            assert await asyncio.wait_for(runner.cancel_run("w", run_id), 1) == "This run has already ended."
+            assert not shutdown.done() and runner._writer_lock.locked()
+        finally:
+            release.set()
+            await asyncio.wait_for(shutdown, 1)
+        assert not runner._active_runs and not runner._writer_lock.locked()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("peer_first", [False, True])
 def test_linux_orphan_with_exited_peer_marker(tmp_path, monkeypatch, peer_first):
     from roosta import worker_processes as processes

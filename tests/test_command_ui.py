@@ -874,6 +874,46 @@ assert.equal(scrolls,2);assert.equal(line.textContent,row.invocation_failure.err
 """], check=True)
 
 
+def test_open_cancel_menu_pins_local_document_invocation():
+    html = (STATIC / 'assistant.html').read_text()
+    refresh = re.search(r'function refreshCancelTurn\(.*?\n\}', html, re.S)[0]
+    click = html[html.index('  if(cancelTurn) cancelTurn.onclick'):html.index("  pane.querySelectorAll('[data-context]')")]
+    subprocess.run(['node', '-e', refresh + """
+const assert=require('node:assert/strict');
+const activeId='doc:current.md', id=activeId, resolved='doc:monday.md';
+const convos={[id]:{}}, chatProgress={}, isHireId=()=>false, isDocId=()=>true;
+let expanded='false', request;
+const cancelTurn={dataset:{},classList:{toggle(_,hidden){cancelTurn.hidden=hidden;}}};
+const contextToggle={getAttribute:()=>expanded,classList:{toggle(){}},focus(){}};
+const document={getElementById:key=>key==='cancel-turn'?cancelTurn:contextToggle,
+  createElement:()=>({setAttribute(){},remove(){}})};
+const c={log:{appendChild(){}}}, setContextMenu=()=>{}, scrollLog=()=>{}, load=()=>{};
+const fetch=async(url, options)=>{request=[url,JSON.parse(options.body)];return {ok:true};};
+""" + click + """
+(async()=>{
+  refreshCancelTurn();
+  expanded='true';
+  chatProgress[id]={run_id:'other'};
+  refreshCancelTurn();assert.ok(cancelTurn.hidden);assert.equal(cancelTurn.dataset.run,'');
+  expanded='false';
+  refreshCancelTurn();assert.equal(cancelTurn.hidden,false);assert.equal(cancelTurn.dataset.run,'other');
+  delete chatProgress[id];
+  refreshCancelTurn();
+  expanded='true';
+  convos[id].stream={_draftToken:'mine'};
+  chatProgress[resolved]={run_id:'run',draft_token:'theirs',submitted_item_id:id};
+  refreshCancelTurn();assert.ok(cancelTurn.hidden);
+  chatProgress[resolved].draft_token='mine';
+  chatProgress[resolved].submitted_item_id='doc:other.md';
+  refreshCancelTurn();assert.ok(cancelTurn.hidden);
+  chatProgress[resolved].submitted_item_id=id;
+  refreshCancelTurn();assert.equal(cancelTurn.hidden,false);
+  await cancelTurn.onclick();
+  assert.deepEqual(request,['/api/board/chat/run/cancel',{item_id:resolved}]);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""], check=True)
+
+
 def test_failed_replay_recovers_without_board_history():
     html = (STATIC / 'assistant.html').read_text()
     send = html[html.index('function send(id,message,extra='):html.index('function clearQueuedNotes(')]
@@ -896,7 +936,7 @@ const rows=[],createRow=()=>({
   bubble:{dataset:{},insertAdjacentHTML(){}},querySelector(sel){return sel==='.bubble'?this.bubble:null;},
   remove(){rows.splice(rows.indexOf(this),1);}
 });
-const isHireId=()=>false, chatProgress={};
+const isHireId=()=>false, isDocId=()=>false, chatProgress={};
 const cancel={dataset:{},classList:{toggle(_,hidden){cancel.hidden=hidden;}}};
 const toggle={getAttribute:()=>'true',classList:{toggle(){}}};
 const document={createElement:createRow,getElementById:id=>({'cancel-turn':cancel,'context-toggle':toggle})[id]};

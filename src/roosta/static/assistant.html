@@ -1030,12 +1030,21 @@ function refreshCancelTurn(){
   const cancel=document.getElementById('cancel-turn'), toggle=document.getElementById('context-toggle');
   if(!cancel||!toggle) return;
   const stream=convos[activeId]?.stream;
-  const progress=chatProgress[activeId];
+  let itemId=activeId;
+  if(stream?._draftToken && isDocId(activeId)){
+    const match=Object.entries(chatProgress).find(([,p])=>
+      p.submitted_item_id===activeId && p.draft_token===stream._draftToken);
+    if(match) itemId=match[0];
+  }
+  const progress=chatProgress[itemId];
   const ownProgress=stream?._draftToken && stream._draftToken===progress?.draft_token;
   const run=stream ? !stream._terminal && (stream._run || (ownProgress && progress.run_id)) : progress?.run_id;
   // Keep an open menu tied to the reply the user saw when opening it.
-  if(!cancel.dataset.run||toggle.getAttribute('aria-expanded')!=='true') cancel.dataset.run=run||'';
-  cancel.classList.toggle('d-none',!run||cancel.dataset.run!==run);
+  if(toggle.getAttribute('aria-expanded')!=='true' || (!cancel.dataset.run && ownProgress && run===progress.run_id)){
+    cancel.dataset.run=run||'';
+    cancel.dataset.itemId=itemId;
+  }
+  cancel.classList.toggle('d-none',!run||cancel.dataset.run!==run||cancel.dataset.itemId!==itemId);
   toggle.classList.toggle('d-none',isHireId(activeId)&&!run);
 }
 function setContextMenu(open){
@@ -1611,7 +1620,7 @@ function openItem(id){
     notice.textContent='Cancelling reply…'; c.log.appendChild(notice); scrollLog(c);
     try{
       const response=await fetch(`/api/board/chat/${encodeURIComponent(run)}/cancel`,{
-        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({item_id:id})});
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({item_id:cancelTurn.dataset.itemId})});
       if(!response.ok) throw new Error((await response.json()).error||'Check the conversation.');
       notice.remove();
     }catch(error){ notice.textContent='Cancellation could not be confirmed. '+error.message; }
