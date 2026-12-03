@@ -1983,12 +1983,33 @@ def test_thinking_dots_animate_only_when_motion_is_allowed():
     assert re.findall(r'content:"(.*?)"', frames) == [".", "..", "..."]
 
 
-def test_chat_progress_js_rejects_stale_events_and_clears_on_terminal():
+def test_chat_progress_js_rejects_stale_events_and_clears_on_terminal(monkeypatch, tmp_path):
+    from test_chat_context import router_at
+
     node = shutil.which("node")
     if not node:
         pytest.skip("node not available")
     html = (Path(cmod.__file__).parent / "static" / "assistant.html").read_text()
     handle = re.search(r"function handle\(id,ev,ai\)\{.*?\n\}", html, re.S).group()
+    (tmp_path / "plan.md").write_text("# Plan")
+    (tmp_path / "current.md").symlink_to("plan.md")
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
+    monkeypatch.setattr(appmod, "chat_router", router_at(tmp_path))
+
+    async def reply(*args):
+        yield {"kind": "text", "text": "Received."}
+        yield {"kind": "reply_end"}
+
+    monkeypatch.setattr(appmod.chat_router, "run_turn", reply)
+
+    async def document_stream():
+        response = await appmod.api_board_chat(
+            {"item_id": "doc:./current.md", "message": "Review", "attempt_id": "this-tab"})
+        assert response.status_code == 200
+        return [json.loads(chunk.removeprefix("data: ")) async for chunk in response.body_iterator]
+
+    events = asyncio.run(document_stream())
+    assert {ev["item_id"] for ev in events} == {"doc:plan.md"}
     js = _reply_progress_js(html) + handle + """
 const assert=require('node:assert/strict'), chats={};
 const convo=id=>chats[id], scrollLog=()=>{}, md=s=>s, esc=s=>s, visibleReply=s=>s;
@@ -2000,6 +2021,21 @@ function start(id){
   chats[id]={stream:ai,historyCount:0};
   return ai;
 }
+const isDocId=id=>id.startsWith('doc:');
+const alias='doc:./current.md', pane=start(alias), events=JSON.parse(process.argv[1]);
+pane._attemptId='this-tab';
+const first=events[0];
+handle(alias,{...first,attempt_id:'another-tab'},pane);
+handle(alias,{...first,submitted_item_id:'doc:elsewhere.md'},pane);
+assert.equal(pane._run,undefined);
+handle(alias,first,pane);
+assert.equal(pane._run,first.run_id);
+handle(alias,{...first,item_id:'doc:other.md',kind:'text',text:'foreign'},pane);
+handle(alias,{...first,run_id:'other-run',kind:'text',text:'stale'},pane);
+for(const ev of events.slice(1)) handle(alias,ev,pane);
+assert.equal(pane.querySelector('.bubble').innerHTML,'Received.');
+assert.ok(pane._closed);
+assert.equal(chats[alias].historyCount,1);
 const send=(ai,id,run,kind,data={})=>handle(id,{item_id:id,run_id:run,kind,...data},ai);
 const a=start('a'), b=start('b');
 send(a,'a','one','progress',{label:'Tool started · Read'});
@@ -2029,7 +2065,7 @@ send(next,'b','new','progress',{label:'late'});
 assert.equal(next.querySelector('.reply-progress'),null);
 assert.match(next.querySelector('.bubble').innerHTML,/Reply stopped/);
 """
-    subprocess.run([node, "-e", js], check=True)
+    subprocess.run([node, "-e", js, json.dumps(events)], check=True)
 
 
 def test_idle_poll_does_not_yank_chat_scroll():
@@ -2995,13 +3031,28 @@ def test_board_chat_starts_a_document_thread_off_the_rail(monkeypatch, tmp_path,
     assert missing.status_code == 404
 
 
-def test_board_chat_rejects_oversized_document_alias_before_progress(monkeypatch, tmp_path):
-    (tmp_path / "plan.md").write_text("# Plan", encoding="utf-8")
+@pytest.mark.parametrize("length", range(497, 501))
+def test_viewable_document_path_opens_chat_at_limit(monkeypatch, tmp_path, length):
+    path = ("a" * 248 + "/").ljust(length - 3, "b") + ".md"
+    target = tmp_path / path
+    target.parent.mkdir()
+    target.write_text("# Plan")
+    router = _StandingChatRouter()
+    monkeypatch.setattr(appmod, "chat_router", router)
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
+    assert asyncio.run(appmod.api_workspace_document(path)).status_code == 200
+    response = asyncio.run(appmod.api_board_chat({"item_id": "doc:" + path, "message": "Review"}))
+    assert response.status_code == 200
+    assert router.turn[0] == "doc:" + path
+
+
+@pytest.mark.parametrize("path", ["a" * 498 + ".md", "./plan.md".ljust(501)])
+def test_board_chat_rejects_oversized_document_alias_before_progress(monkeypatch, path):
     router = _StandingChatRouter()
     monkeypatch.setattr(appmod, "chat_router", router)
     monkeypatch.setattr(appmod, "setup_item", lambda board: None)
-    monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
-    alias = "doc:./plan.md".ljust(501)
+    monkeypatch.setattr(appmod, "document_chat_item", lambda _: pytest.fail("resolved oversized alias"))
+    alias = "doc:" + path
 
     response = asyncio.run(appmod.api_board_chat({"item_id": alias, "message": "Summarise this."}))
 

@@ -84,7 +84,7 @@ from roosta.task_config import (
 )
 from roosta.pulse import build_pulse, project_brief, review_project
 from roosta.usage import UsageStore
-from roosta.workspace import (SOURCE_SUFFIXES, build_catalogue, context_documents, markdown_path, markdown_title,
+from roosta.workspace import (MAX_DOCUMENT_PATH, SOURCE_SUFFIXES, build_catalogue, context_documents, markdown_path, markdown_title,
                               read_document, resolve_workspace_text, source_as_markdown, split_front_matter)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -1186,7 +1186,7 @@ async def api_board_chat(body: dict, request: Request = None):
         item = {**GENERAL_CHAT_ITEM, "id": item_id}
     elif item_id.startswith(DOCUMENT_CHAT_PREFIX):
         # Likewise a document thread is opened from the viewer, not the rail.
-        if len(item_id) > 500:
+        if len(item_id) > len(DOCUMENT_CHAT_PREFIX) + MAX_DOCUMENT_PATH:
             return JSONResponse({"error": "document not found"}, status_code=404)
         if "invocation" in body and body.get("draft_token") is not None:
             relative = markdown_path(item_id[len(DOCUMENT_CHAT_PREFIX):])

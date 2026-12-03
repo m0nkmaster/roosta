@@ -920,6 +920,16 @@ const fetch=async(url, options)=>{request=[url,JSON.parse(options.body)];return 
   await cancelTurn.onclick();
   assert.deepEqual(request,['/api/board/chat/run/cancel',{item_id:resolved}]);
   request=null;
+  delete chatProgress[resolved];
+  expanded='false';refreshCancelTurn();
+  expanded='true';refreshCancelTurn();
+  assert.ok(cancelTurn.hidden);
+  Object.assign(convos[id].stream,{_run:'stream-run',_resolvedId:resolved});
+  refreshCancelTurn();
+  assert.equal(cancelTurn.hidden,false);
+  await cancelTurn.onclick();
+  assert.deepEqual(request,['/api/board/chat/stream-run/cancel',{item_id:resolved}]);
+  request=null;
   chatProgress[next]={run_id:'next-run'};
   assert.equal(openItem(next),false);
   assert.equal(activeId,next);

@@ -1035,8 +1035,8 @@ function refreshCancelTurn(){
     return;
   }
   const stream=convos[activeId]?.stream;
-  let itemId=activeId;
-  if(stream?._attemptId && isDocId(activeId)){
+  let itemId=stream?._resolvedId || activeId;
+  if(!stream?._resolvedId && stream?._attemptId && isDocId(activeId)){
     const match=Object.entries(chatProgress).find(([,p])=>
       p.submitted_item_id===activeId && p.attempt_id===stream._attemptId);
     if(match) itemId=match[0];
@@ -1047,7 +1047,8 @@ function refreshCancelTurn(){
   // Keep an open menu tied to the reply the user saw when opening it.
   const open=toggle.getAttribute('aria-expanded')==='true';
   if(!open) cancel.dataset.attempt=stream?._attemptId||'';
-  if(!open || (!cancel.dataset.run && ownProgress && cancel.dataset.attempt===stream._attemptId && run===progress.run_id)){
+  if(!open || (!cancel.dataset.run && run && cancel.dataset.attempt===stream?._attemptId &&
+      (stream?._resolvedId || (ownProgress && run===progress.run_id)))){
     cancel.dataset.run=run||'';
     cancel.dataset.itemId=itemId;
   }
@@ -2025,8 +2026,12 @@ function showLearned(ai,learned,itemId){
 }
 function handle(id,ev,ai){
   const c=convo(id), b=ai.querySelector('.bubble');
-  if(c.stream!==ai||ai._closed||ev.item_id!==id||!ev.run_id||
-      (ai._run&&ev.run_id!==ai._run)) return;
+  if(c.stream!==ai||ai._closed||!ev.run_id||(ai._run&&ev.run_id!==ai._run)) return;
+  if(ev.item_id!==(ai._resolvedId || id)){
+    if(ai._run || ev.kind!=='progress' || !isDocId(id) || !isDocId(ev.item_id) ||
+        ev.submitted_item_id!==id || !ai._attemptId || ev.attempt_id!==ai._attemptId) return;
+    ai._resolvedId=ev.item_id;
+  }
   ai._run=ev.run_id;
   if(ev.kind==='progress'){
     if(ai._terminal) return;
