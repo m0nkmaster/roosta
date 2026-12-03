@@ -346,9 +346,10 @@ def roosta_engineer_item(states: list[dict]) -> dict | None:
         timestamp = state.get("output_at") or timestamp
     stamp = re.sub(r"[^0-9]", "", str(timestamp))[:12] or "latest"
 
-    if state.get("status") == "error":
+    carried_error = state.get("status") == "interrupted" and state.get("last_completed_error")
+    if state.get("status") == "error" or carried_error:
         summary = str(output.get("summary", "") if isinstance(output, dict) else "").strip()
-        reason = str(state.get("last_error", "")).strip() or summary or "The pass did not finish."
+        reason = str(carried_error or state.get("last_error", "")).strip() or summary or "The pass did not finish."
         return {
             "id": f"roosta-engineer-failed-{stamp}",
             "project_ref": None,
@@ -694,7 +695,7 @@ def board_health(states: list[dict], now: datetime | None = None) -> dict:
     for s in states:
         sid = s.get("id", "")
         sensor = sid in BOARD_SENSOR_IDS or s.get("sensor")
-        reason = s.get("last_completed_error") if sensor else ""
+        reason = s.get("last_completed_error") if sensor or s.get("status") == "interrupted" else ""
         if s.get("status") == "error":
             reason = s.get("last_error") or reason or "last run failed"
         if reason:

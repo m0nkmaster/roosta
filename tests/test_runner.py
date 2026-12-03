@@ -2083,6 +2083,46 @@ def test_sensor_error_survives_cancelled_retry_and_reload(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("task_id", ["maintenance", "roosta-engineer"])
+def test_failed_card_survives_cancelled_retry(tmp_path, task_id):
+    from roosta.board import board_health, roosta_engineer_item
+
+    failed_at = "2024-01-01T00:00:00+00:00"
+    task = task_config.TaskConfig(id=task_id, skill=task_id, interval=3600)
+
+    async def execute(_task):
+        await asyncio.Future()
+
+    def failure(states):
+        if task_id == "roosta-engineer":
+            return roosta_engineer_item(states)
+        return board_health(states)["automation_failures"]
+
+    async def scenario():
+        runner = make_runner(tmp_path, [task], execute)
+        runner._cache_dir.mkdir()
+        (runner._cache_dir / f"{task_id}.json").write_text(json.dumps({
+            "status": "error", "last_run": failed_at, "output_at": failed_at,
+            "last_error": "build failed", "last_completed_error": "build failed",
+        }))
+        runner.start()
+        try:
+            card = failure(runner.get_states())
+            if task_id == "roosta-engineer":
+                assert card["id"] == "roosta-engineer-failed-202401010000"
+                assert card["situation"] == "build failed"
+            else:
+                assert card[0]["reason"] == "build failed"
+            await wait_until(lambda: runner.get_state(task_id)["run_id"])
+            assert await runner.cancel_run(task_id, runner.get_state(task_id)["run_id"]) is None
+            assert failure(runner.get_states()) == card
+        finally:
+            await runner.stop()
+        assert failure([vars(runner._load_state(task))]) == card
+
+    asyncio.run(scenario())
+
+
 def test_worker_cleanup_excludes_exited_overlapping_chat_root(monkeypatch):
     from roosta import worker_processes as processes
 
@@ -2214,11 +2254,14 @@ def test_shutdown_joins_manual_writer_cleanup(tmp_path, monkeypatch):
             await release.wait()
 
         monkeypatch.setattr(worker_processes.WorkerProcesses, "stop", check)
-        runner = make_runner(tmp_path, [task_config.TaskConfig(id="w", skill="w", interval=3600, writer=True)], execute)
+        task = task_config.TaskConfig(id="w", skill="w", interval=3600, writer=True)
+        runner = make_runner(tmp_path, [task], execute)
+        runner._activity_log = ActivityLog()
         runner.start()
         await asyncio.wait_for(started.wait(), 1)
         owner, = worker_processes._active_roots
-        cancel = asyncio.create_task(runner.cancel_run("w", runner.get_state("w")["run_id"]))
+        run_id = runner.get_state("w")["run_id"]
+        cancel = asyncio.create_task(runner.cancel_run("w", run_id))
         await asyncio.wait_for(checking.wait(), 1)
         shutdown = asyncio.create_task(runner.stop())
         try:
@@ -2230,6 +2273,28 @@ def test_shutdown_joins_manual_writer_cleanup(tmp_path, monkeypatch):
             await asyncio.wait_for(asyncio.gather(cancel, shutdown), 1)
         assert not runner._writer_lock.locked() and owner not in worker_processes._active_roots
         assert not runner._active_runs
+        assert cancel.result() is None
+        restored = ActivityLog()
+        restored.hydrate()
+        assert restored.get(run_id)["status"] == "interrupted"
+        started.clear()
+        restarted = make_runner(tmp_path, [task], execute)
+        waiting = asyncio.Event()
+
+        async def interval_wait(task_id, timeout):
+            waiting.set()
+            await asyncio.Future()
+
+        monkeypatch.setattr(restarted, "_wait_or_trigger", interval_wait)
+        restarted.start()
+        try:
+            state = restarted.get_state("w")
+            assert state["status"] == "interrupted" and state["last_run"]
+            await asyncio.wait_for(waiting.wait(), 1)
+            assert not started.is_set()
+            assert restarted.get_state("w")["run_count"] == 1
+        finally:
+            await restarted.stop()
 
     asyncio.run(scenario())
 

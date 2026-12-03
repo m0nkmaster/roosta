@@ -2,6 +2,8 @@
 import asyncio
 import json
 import os
+import re
+import subprocess
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -529,7 +531,8 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
         nonlocal run_first
         async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url='http://localhost') as client:
             async def post(**changes):
-                return await client.post('/api/board/chat', json={**body, **changes})
+                return await client.post('/api/board/chat', json={**body, **changes},
+                                         headers={'Roosta-Submission-Id': 'a' * 32})
 
             if failure_point == 'history_failure':
                 def disk_full(*args):
@@ -540,7 +543,26 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
             elif cancelled_during_setup:
                 submitting = asyncio.create_task(post())
                 await asyncio.wait_for(setting_up.wait(), 2)
-                run_id = appmod.chat_router.active_progress[item]['run_id']
+                progress = (await client.get('/api/board')).json()['chat_progress'][item]
+                html = (Path(appmod.__file__).parent / 'static/assistant.html').read_text()
+                menu = re.search(r'function refreshCancelTurn\(.*?\n\}', html, re.S)[0]
+                run_id = subprocess.check_output(['node', '-e', menu + """
+const assert=require('node:assert/strict'), activeId='chat', stream={};
+const convos={chat:{stream}}, chatProgress={chat:JSON.parse(process.argv[1])};
+let expanded=false, hidden=true;
+const cancel={dataset:{},classList:{toggle(_,v){hidden=v;}}};
+const toggle={getAttribute:()=>String(expanded),classList:{toggle(){}}};
+const document={getElementById:id=>id==='cancel-turn'?cancel:toggle}, isHireId=()=>false;
+stream._submissionId='b'.repeat(32);
+refreshCancelTurn(); assert.ok(hidden);
+expanded=true;
+stream._submissionId='a'.repeat(32);
+refreshCancelTurn(); assert.equal(hidden,false);
+const target=cancel.dataset.run;
+chatProgress.chat.run_id='later';
+refreshCancelTurn(); assert.ok(hidden); assert.equal(cancel.dataset.run,target);
+process.stdout.write(target);
+""", json.dumps(progress)], text=True)
                 cancelled = await client.post(f'/api/board/chat/{run_id}/cancel', json={'item_id': item})
                 assert cancelled.json() == {'cancelled': True}
                 first = await submitting

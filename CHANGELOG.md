@@ -2,6 +2,12 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.27.3 - 2026-12-02
+
+- Quitting while a cancelled worker finishes cleanup saves its interruption in Activity and keeps its next run on schedule.
+- Cancel reply is available in the submitting tab while a skill or project refresh is still connecting.
+- Cancelling a retry keeps the previous maintenance failure visible on the board, including the original dashboard engineer card.
+
 ## 0.27.2 - 2026-12-02
 
 - Sending a blank approval edit keeps the original draft available to correct and send.

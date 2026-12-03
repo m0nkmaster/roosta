@@ -1030,9 +1030,11 @@ function refreshCancelTurn(){
   const cancel=document.getElementById('cancel-turn'), toggle=document.getElementById('context-toggle');
   if(!cancel||!toggle) return;
   const stream=convos[activeId]?.stream;
-  const run=stream ? (!stream._terminal && stream._run) : chatProgress[activeId]?.run_id;
+  const progress=chatProgress[activeId];
+  const submittedRun=stream?._submissionId && stream._submissionId===progress?.submission_id && progress.run_id;
+  const run=stream ? (!stream._terminal && (stream._run||submittedRun)) : progress?.run_id;
   // Keep an open menu tied to the reply the user saw when opening it.
-  if(toggle.getAttribute('aria-expanded')!=='true') cancel.dataset.run=run||'';
+  if(toggle.getAttribute('aria-expanded')!=='true'||(!cancel.dataset.run&&submittedRun)) cancel.dataset.run=run||'';
   cancel.classList.toggle('d-none',!run||cancel.dataset.run!==run);
   toggle.classList.toggle('d-none',isHireId(activeId)&&!run);
 }
@@ -1868,6 +1870,11 @@ function send(id,message,extra={}){
   });
   const boardActive=activeChats.has(id);
   const queued=!extra.invocation && (c.busy||boardActive), sequence=++sendSequence;
+  const headers={'Content-Type':'application/json'};
+  if(extra.invocation){
+    headers['Roosta-Submission-Id']=Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      byte=>byte.toString(16).padStart(2,'0')).join('');
+  }
   let note, ai, userRow;
   const optimisticChats=boardActive ? null : activeChats; // Only remove a run this request added.
   if(sent){
@@ -1886,6 +1893,7 @@ function send(id,message,extra={}){
     ai=document.createElement('div'); ai.className='msg ai';
     ai.innerHTML='<div class="who">Assistant'+stamp(c.log,new Date())+'</div><div><div class="reply-progress" role="status">Sending…</div><div class="bubble"></div></div>';
     ai._raw='';
+    ai._submissionId=headers['Roosta-Submission-Id'];
     c.stream=ai; c.sequence=sequence;
     c.log.appendChild(ai); scrollLog(c); c.busy=true; activeChats.add(id); renderRail();
   }
@@ -1895,7 +1903,7 @@ function send(id,message,extra={}){
   }
   if(!queued) startReply();
   if(extra.invocation){ c.invocationPending=true; renderUploads(id); }
-  const request=fetch('/api/board/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:payload});
+  const request=fetch('/api/board/chat',{method:'POST',headers,body:payload});
   request.then(async res=>{
       if(res.ok && extra.invocation){
         retireDraft(id);

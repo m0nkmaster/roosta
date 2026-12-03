@@ -1028,7 +1028,7 @@ class ChatRouter:
         self._message_queues.clear()
         return [*self._active_runs.values(), *self._sending]
 
-    def start_turn(self, item_id: str, item: dict, message: str) -> TurnHandle:
+    def start_turn(self, item_id: str, item: dict, message: str, *, submission_id: str = "") -> TurnHandle:
         """Start a turn immediately, or queue it until the current turn finishes."""
         if self.shutdown_requested:
             raise ChatShuttingDown("Chat router is shutting down. Your message was not started. Retry after restart.")
@@ -1038,19 +1038,24 @@ class ChatRouter:
             queue.append((item, message))
             return TurnHandle(queued=True, position=len(queue))
         events = asyncio.Queue()
-        self._launch_turn(item_id, item, message, events)
+        self._launch_turn(item_id, item, message, events, submission_id=submission_id)
         return TurnHandle(events=events)
 
-    def _launch_turn(self, item_id: str, item: dict, message: str, events: asyncio.Queue | None = None) -> None:
+    def _launch_turn(self, item_id: str, item: dict, message: str, events: asyncio.Queue | None = None,
+                     *, submission_id: str = "") -> None:
         """Queued turns update the same board snapshot without buffering an unread stream."""
         run_id = uuid.uuid4().hex[:12]
+
+        progress_ids = {"run_id": run_id}
+        if submission_id:
+            progress_ids["submission_id"] = submission_id
 
         def publish(event: dict) -> None:
             if events is not None:
                 events.put_nowait({**event, "item_id": item_id, "run_id": run_id})
 
         def progress(label: str) -> None:
-            snapshot = {"run_id": run_id, "label": label}
+            snapshot = {**progress_ids, "label": label}
             if self.active_progress.get(item_id) == snapshot:
                 return
             self.active_progress[item_id] = snapshot
@@ -1082,7 +1087,7 @@ class ChatRouter:
                     else:
                         if event["kind"] == "text":
                             partial.append(event["text"])
-                            self.active_progress[item_id] = {"run_id": run_id, "label": "Writing reply"}
+                            self.active_progress[item_id] = {**progress_ids, "label": "Writing reply"}
                         else:
                             self.active_progress.pop(item_id, None)
                         publish(event)

@@ -913,12 +913,16 @@ const c={historyCount:0,seeded:true,log:{
 }};
 const convos={chat:c},load=()=>{}; // The board is unavailable.
 let confirmed=false, offline=false, stream=false, replay=false, calls=0;
-const attempts=[];
+const attempts=[], submissions=new Set();
 const retireDraft=()=>{},setPendingUploads=()=>{};
 const streamBody=(id,res,ai)=>handle(id,{kind:'error',item_id:id,run_id:'r',
   invocation_failure:{error:'Stream failed'},payload:{reason:'Stream failed'}},ai);
 const fetch=async(_,options)=>{
   calls++;
+  const submission=options.headers['Roosta-Submission-Id'];
+  assert.match(submission,/^[a-f0-9]{32}$/);
+  assert.equal(c.stream._submissionId,submission);
+  assert.ok(!submissions.has(submission)); submissions.add(submission);
   attempts.push(options.body);
   if(confirmed)activeChats=new Set(['chat']); // A newer board response identified another live turn.
   if(offline)throw Error('Network unavailable');
