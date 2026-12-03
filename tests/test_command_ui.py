@@ -526,7 +526,10 @@ window.addEventListener('load',async()=>{
   if(retryField.value!=='Use the attachment')throw Error('Lost response cleared the draft');
   chatStatus=204;document.querySelector('#send-message').click();
   const attempts=requests.filter(r=>r.url==='/api/board/chat');
-  if(attempts.length!==2||!posts[0].body.draft_token||JSON.stringify(attempts[1].body)!==JSON.stringify(posts[0].body))throw Error('Retry must resend the original submission');
+  const {attempt_id:firstAttempt,...firstDraft}=posts[0].body;
+  const {attempt_id:retryAttempt,...retryDraft}=attempts[1].body;
+  if(attempts.length!==2||!firstDraft.draft_token||JSON.stringify(retryDraft)!==JSON.stringify(firstDraft))throw Error('Retry must resend the original draft');
+  if(!retryAttempt||!firstAttempt||retryAttempt===firstAttempt)throw Error('Retry must have a fresh attempt ID');
   for(let i=0;i<80;i++)await Promise.resolve();
   chatStatus=200;openItem(restored);
   const next=document.querySelector('#input');
@@ -878,16 +881,22 @@ def test_open_cancel_menu_pins_local_document_invocation():
     html = (STATIC / 'assistant.html').read_text()
     refresh = re.search(r'function refreshCancelTurn\(.*?\n\}', html, re.S)[0]
     click = html[html.index('  if(cancelTurn) cancelTurn.onclick'):html.index("  pane.querySelectorAll('[data-context]')")]
-    subprocess.run(['node', '-e', refresh + """
+    opening = html[html.index('function openItem(id)'):html.index('async function closeItem(id)')]
+    subprocess.run(['node', '-e', opening + refresh + """
 const assert=require('node:assert/strict');
-const activeId='doc:current.md', id=activeId, resolved='doc:monday.md';
+let activeId='doc:current.md'; const id=activeId, resolved='doc:monday.md';
 const convos={[id]:{}}, chatProgress={}, isHireId=()=>false, isDocId=()=>true;
 let expanded='false', request;
-const cancelTurn={dataset:{},classList:{toggle(_,hidden){cancelTurn.hidden=hidden;}}};
-const contextToggle={getAttribute:()=>expanded,classList:{toggle(){}},focus(){}};
+const cancelTurn={dataset:{},classList:{add(){cancelTurn.hidden=true;},toggle(_,hidden){cancelTurn.hidden=hidden;}}};
+const contextToggle={dataset:{paneId:id},getAttribute:()=>expanded,classList:{toggle(){}},focus(){}};
 const document={getElementById:key=>key==='cancel-turn'?cancelTurn:contextToggle,
   createElement:()=>({setAttribute(){},remove(){}})};
-const c={log:{appendChild(){}}}, setContextMenu=()=>{}, scrollLog=()=>{}, load=()=>{};
+const c={log:{appendChild(){}}}, setContextMenu=()=>{}, scrollLog=()=>{};
+let finishHistory, railTab;
+const load=()=>new Promise(resolve=>{finishHistory=resolve;});
+const next='chat:222222222222', chats=[{id:next}], chatHistories={}, historyFetched=new Set(), openedChats=new Set();
+const NEW_CHAT='new', NEW_HIRE='hire', isChatId=()=>true, isGeneralChatId=()=>true, isWorkerId=()=>false;
+const docEditor={leave:()=>true}, renderRail=refreshCancelTurn, syncItemUrl=()=>{}, itemById=()=>null;
 const fetch=async(url, options)=>{request=[url,JSON.parse(options.body)];return {ok:true};};
 """ + click + """
 (async()=>{
@@ -898,18 +907,27 @@ const fetch=async(url, options)=>{request=[url,JSON.parse(options.body)];return 
   expanded='false';
   refreshCancelTurn();assert.equal(cancelTurn.hidden,false);assert.equal(cancelTurn.dataset.run,'other');
   delete chatProgress[id];
+  convos[id].stream={_attemptId:'second'};
   refreshCancelTurn();
   expanded='true';
-  convos[id].stream={_draftToken:'mine'};
-  chatProgress[resolved]={run_id:'run',draft_token:'theirs',submitted_item_id:id};
+  chatProgress[resolved]={run_id:'run',draft_token:'shared',attempt_id:'first',submitted_item_id:id};
   refreshCancelTurn();assert.ok(cancelTurn.hidden);
-  chatProgress[resolved].draft_token='mine';
+  chatProgress[resolved].attempt_id='second';
   chatProgress[resolved].submitted_item_id='doc:other.md';
   refreshCancelTurn();assert.ok(cancelTurn.hidden);
   chatProgress[resolved].submitted_item_id=id;
   refreshCancelTurn();assert.equal(cancelTurn.hidden,false);
   await cancelTurn.onclick();
   assert.deepEqual(request,['/api/board/chat/run/cancel',{item_id:resolved}]);
+  request=null;
+  chatProgress[next]={run_id:'next-run'};
+  assert.equal(openItem(next),false);
+  assert.equal(activeId,next);
+  expanded='false';refreshCancelTurn(); // More on the old pane while history is pending.
+  expanded='true';refreshCancelTurn();
+  assert.ok(cancelTurn.hidden && cancelTurn.disabled);
+  await cancelTurn.onclick();assert.equal(request,null);
+  finishHistory();await Promise.resolve();
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """], check=True)
 
@@ -938,7 +956,7 @@ const rows=[],createRow=()=>({
 });
 const isHireId=()=>false, isDocId=()=>false, chatProgress={};
 const cancel={dataset:{},classList:{toggle(_,hidden){cancel.hidden=hidden;}}};
-const toggle={getAttribute:()=>'true',classList:{toggle(){}}};
+let expanded=false; const toggle={dataset:{paneId:activeId},getAttribute:()=>String(expanded),classList:{toggle(){}}};
 const document={createElement:createRow,getElementById:id=>({'cancel-turn':cancel,'context-toggle':toggle})[id]};
 const c={historyCount:0,seeded:true,log:{
   querySelectorAll:()=>[],querySelector(sel){
@@ -964,11 +982,12 @@ const streamBody=(id,res,ai)=>handle(id,{kind:'error',item_id:id,run_id:'r',
 const fetch=async(_,options)=>{
   calls++;
   if(calls===1){
-    chatProgress.chat={run_id:'stale',draft_token:'older-draft'};
+    refreshCancelTurn();expanded=true;
+    chatProgress.chat={run_id:'stale',draft_token:'draft',attempt_id:'other-tab'};
     refreshCancelTurn();assert.ok(cancel.hidden);
-    chatProgress.chat={run_id:'current',draft_token:'draft'};
+    chatProgress.chat={run_id:'current',draft_token:'draft',attempt_id:JSON.parse(options.body).attempt_id};
     refreshCancelTurn();assert.equal(cancel.hidden,false);assert.equal(cancel.dataset.run,'current');
-    chatProgress.chat={run_id:'replacement',draft_token:'draft'};
+    chatProgress.chat.run_id='replacement';
     refreshCancelTurn();assert.ok(cancel.hidden);assert.equal(cancel.dataset.run,'current');
   }
   attempts.push(options.body);
@@ -1015,7 +1034,10 @@ const fetch=async(_,options)=>{
   assert.equal(attempts.length,lost);
   replay=true;
   assert.equal(await send(activeId,'Run task',{invocation:{skill_id:'skill'},draft_token:'draft'}),true);
-  assert.equal(attempts.length,lost+1);assert.equal(attempts[lost],attempts[lost-1]);
+  assert.equal(attempts.length,lost+1);
+  const {attempt_id:first,...sent}=JSON.parse(attempts[lost-1]);
+  const {attempt_id:second,...retried}=JSON.parse(attempts[lost]);
+  assert.ok(first && second);assert.notEqual(first,second);assert.deepEqual(sent,retried);
   assert.equal(c.busy,false);assert.equal(c.stream,null);
   replay=false;
   confirmed=true;

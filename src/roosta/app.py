@@ -1168,6 +1168,12 @@ async def api_board_chat(body: dict, request: Request = None):
         return chat_unavailable()
     if not isinstance(body, dict) or "item_id" not in body:
         return JSONResponse({"error": "need item_id"}, status_code=400)
+    if "attempt_id" in body:
+        attempt_id = body["attempt_id"]
+        if not isinstance(attempt_id, str) or not re.fullmatch(r"[a-zA-Z0-9-]{1,80}", attempt_id):
+            return JSONResponse({"error": "Invalid attempt ID."}, status_code=400)
+    else:
+        attempt_id = uuid.uuid4().hex
     item_id = str(body["item_id"])
     if item_id == AI_SETUP_ITEM_ID or (
         (setup_item(board) or {}).get("id") == AI_SETUP_ITEM_ID
@@ -1305,13 +1311,14 @@ async def api_board_chat(body: dict, request: Request = None):
             selected["invocation_receipt"] = receipt
             if submitted_document:
                 selected["invocation_document"] = submitted_document
-                if body["item_id"] != item_id:
-                    selected["submitted_item_id"] = body["item_id"]
             if fresh_only:
                 selected["invocation_project"] = body["invocation"]["project"]
         if item.get("voice"):
             selected["voice"] = item["voice"] + "\n\n" + selected["voice"]
         item = {**item, **selected}
+    item = {**item, "attempt_id": attempt_id}
+    if item["id"].startswith(DOCUMENT_CHAT_PREFIX) and body["item_id"] != item["id"]:
+        item["submitted_item_id"] = body["item_id"]
     try:
         handle = chat_router.start_turn(item["id"], item, str(body.get("message", "")))
     except ChatShuttingDown as exc:
