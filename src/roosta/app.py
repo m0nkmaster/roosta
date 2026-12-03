@@ -1186,6 +1186,8 @@ async def api_board_chat(body: dict, request: Request = None):
         item = {**GENERAL_CHAT_ITEM, "id": item_id}
     elif item_id.startswith(DOCUMENT_CHAT_PREFIX):
         # Likewise a document thread is opened from the viewer, not the rail.
+        if len(item_id) > 500:
+            return JSONResponse({"error": "document not found"}, status_code=404)
         if "invocation" in body and body.get("draft_token") is not None:
             relative = markdown_path(item_id[len(DOCUMENT_CHAT_PREFIX):])
             if relative:

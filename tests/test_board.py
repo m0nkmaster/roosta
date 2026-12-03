@@ -2995,6 +2995,21 @@ def test_board_chat_starts_a_document_thread_off_the_rail(monkeypatch, tmp_path,
     assert missing.status_code == 404
 
 
+def test_board_chat_rejects_oversized_document_alias_before_progress(monkeypatch, tmp_path):
+    (tmp_path / "plan.md").write_text("# Plan", encoding="utf-8")
+    router = _StandingChatRouter()
+    monkeypatch.setattr(appmod, "chat_router", router)
+    monkeypatch.setattr(appmod, "setup_item", lambda board: None)
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
+    alias = "doc:./plan.md".ljust(501)
+
+    response = asyncio.run(appmod.api_board_chat({"item_id": alias, "message": "Summarise this."}))
+
+    assert response.status_code == 404
+    assert json.loads(response.body) == {"error": "document not found"}
+    assert router.turn is None  # Board and SSE progress both originate in the turn.
+
+
 def _worker_workspace(tmp_path):
     skill = tmp_path / ".claude" / "skills" / "team-wins-watch" / "SKILL.md"
     skill.parent.mkdir(parents=True, exist_ok=True)
