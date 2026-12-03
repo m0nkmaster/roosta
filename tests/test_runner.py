@@ -2327,6 +2327,45 @@ def test_cancel_legacy_supervisor_retry(tmp_path, monkeypatch, old_output, compl
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("output_at", ["", "2024-01-01T00:00:00+00:00"])
+def test_cancel_undated_legacy_scheduler_failure_keeps_dismissal(tmp_path, monkeypatch, output_at):
+    from roosta import board
+
+    task = task_config.TaskConfig(id="roosta-engineer", skill="roosta-engineer", run_at="25:00")
+
+    async def execute(_task):
+        await asyncio.Future()
+
+    runner = make_runner(tmp_path, [task], execute)
+    runner._cache_dir.mkdir()
+    (runner._cache_dir / f"{task.id}.json").write_text(json.dumps({
+        "status": "error", "last_run": "", "output_at": output_at,
+        "last_error": "Scheduler loop crashed and restarted: ValueError('hour must be in 0..23')",
+    }))
+    closed = board.BoardState(tmp_path / "board")
+    monkeypatch.setattr(board, "setup_item", lambda _: None)
+
+    async def scenario():
+        runner.start()
+        try:
+            assert runner.trigger(task.id)
+            await wait_until(lambda: runner.get_state(task.id)["run_id"])
+            assert await runner.cancel_run(task.id, runner.get_state(task.id)["run_id"]) is None
+            (card,), _ = board.board_lanes([], runner.get_states(), closed)
+            stamp = datetime.fromisoformat(output_at or runner.get_state(task.id)["last_run"])
+            assert card["id"] == f"roosta-engineer-failed-{stamp:%Y%m%d%H%M}"
+            closed.mark_handled(card["id"], "Closed", card)
+
+            await wait_until(lambda: runner.get_state(task.id)["status"] == "error")
+            for state in (runner.get_state(task.id), vars(runner._load_state(task))):
+                assert board.roosta_engineer_item([state])["id"] == card["id"]
+                assert board.board_lanes([], [state], closed) == ([], [])
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("elapsed_us", [0, 1])
 def test_engineer_run_failure_after_dismissed_supervisor_error(tmp_path, monkeypatch, elapsed_us):
     from unittest.mock import AsyncMock, Mock

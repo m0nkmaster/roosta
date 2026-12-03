@@ -817,6 +817,8 @@ class TaskRunner:
             state.legacy_failure_at = ""
             state.last_failure_at = state.last_run
             state.last_completed_error = error or "last run failed"
+        elif status == "interrupted" and state.last_completed_error and not state.last_failure_at:
+            state.legacy_failure_at = state.legacy_failure_at or previous_stamp or state.last_run
         state.output_at = previous_stamp if status == "interrupted" else state.last_run
         state.last_duration = round(duration, 1)
         previous = (state.last_output or {}).get("details")
