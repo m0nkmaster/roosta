@@ -1035,24 +1035,18 @@ function refreshCancelTurn(){
     return;
   }
   const stream=convos[activeId]?.stream;
-  let itemId=stream?._resolvedId || activeId;
-  if(!stream?._resolvedId && stream?._attemptId && isDocId(activeId)){
-    const match=Object.entries(chatProgress).find(([,p])=>
-      p.submitted_item_id===activeId && p.attempt_id===stream._attemptId);
-    if(match) itemId=match[0];
-  }
-  const progress=chatProgress[itemId];
-  const ownProgress=stream?._attemptId && stream._attemptId===progress?.attempt_id;
+  const progress=chatProgress[activeId];
+  const ownProgress=stream?._attemptId && stream._attemptId===progress?.attempt_id &&
+    (!progress.submitted_item_id || progress.submitted_item_id===activeId);
   const run=stream ? !stream._terminal && (stream._run || (ownProgress && progress.run_id)) : progress?.run_id;
   // Keep an open menu tied to the reply the user saw when opening it.
   const open=toggle.getAttribute('aria-expanded')==='true';
   if(!open) cancel.dataset.attempt=stream?._attemptId||'';
-  if(!open || (!cancel.dataset.run && run && cancel.dataset.attempt===stream?._attemptId &&
-      (stream?._resolvedId || (ownProgress && run===progress.run_id)))){
+  if(!open || (!cancel.dataset.run && run && stream?._attemptId && cancel.dataset.attempt===stream._attemptId)){
     cancel.dataset.run=run||'';
-    cancel.dataset.itemId=itemId;
+    cancel.dataset.itemId=activeId;
   }
-  cancel.disabled=!run||cancel.dataset.run!==run||cancel.dataset.itemId!==itemId;
+  cancel.disabled=!run||cancel.dataset.run!==run||cancel.dataset.itemId!==activeId;
   cancel.classList.toggle('d-none',cancel.disabled);
   toggle.classList.toggle('d-none',isHireId(activeId)&&!run);
 }
@@ -1868,6 +1862,7 @@ function send(id,message,extra={}){
   }
   const payload={...extra,item_id:id,message,context_paths:context,
     ...(uploads.length?{uploads:uploads.map(u=>u.id)}:{})};
+  if(isDocId(id)) payload.canonical_document=true;
   const replayPayload=extra.invocation && JSON.stringify(payload);
   if(extra.invocation && activeChats.has(id) && c.lostInvocation!==replayPayload) return false;
   payload.attempt_id=Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
@@ -2027,14 +2022,12 @@ function showLearned(ai,learned,itemId){
 function handle(id,ev,ai){
   const c=convo(id), b=ai.querySelector('.bubble');
   if(c.stream!==ai||ai._closed||!ev.run_id||(ai._run&&ev.run_id!==ai._run)) return;
-  if(ev.item_id!==(ai._resolvedId || id)){
-    if(ai._run || ev.kind!=='progress' || !isDocId(id) || !isDocId(ev.item_id) ||
-        ev.submitted_item_id!==id || !ai._attemptId || ev.attempt_id!==ai._attemptId) return;
-    ai._resolvedId=ev.item_id;
-  }
-  ai._run=ev.run_id;
+  if(ev.item_id!==id) return;
   if(ev.kind==='progress'){
-    if(ai._terminal) return;
+    if(ai._terminal || !ai._attemptId || ev.attempt_id!==ai._attemptId ||
+        (ev.submitted_item_id && ev.submitted_item_id!==id)) return;
+    ai._run=ev.run_id;
+    if(activeId===id) refreshCancelTurn();
     let status=ai.querySelector('.reply-progress');
     if(!status){
       status=document.createElement('div'); status.className='reply-progress';
@@ -2044,6 +2037,8 @@ function handle(id,ev,ai){
     return;
   }
   if(ai._terminal&&ev.kind!=='_close') return;
+  // Shutdown can end the stream before its first progress event.
+  if(!ai._run && ev.kind!=='error' && ev.kind!=='_close') return;
   ai.querySelector('.reply-progress')?.remove();
   if(ev.kind!=='text') ai._terminal=true;
   if(ev.kind==='text'){ ai._got=true; ai._raw+=ev.text; b.innerHTML=md(visibleReply(ai._raw)); }

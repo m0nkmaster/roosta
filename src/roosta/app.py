@@ -85,7 +85,7 @@ from roosta.task_config import (
 from roosta.pulse import build_pulse, project_brief, review_project
 from roosta.usage import UsageStore
 from roosta.workspace import (MAX_DOCUMENT_PATH, SOURCE_SUFFIXES, build_catalogue, context_documents, markdown_path, markdown_title,
-                              read_document, resolve_workspace_text, source_as_markdown, split_front_matter)
+                              read_document, resolve_workspace_markdown, resolve_workspace_text, source_as_markdown, split_front_matter)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger(__name__)
@@ -1270,6 +1270,8 @@ async def api_board_chat(body: dict, request: Request = None):
                 item_id = item["id"]
                 if response := invocation_guard():
                     return response
+    if body.get("canonical_document") is True and item["id"] != body["item_id"]:
+        return JSONResponse({"error": "The document path changed. Reopen the document to start its chat."}, status_code=409)
     if item_id.startswith(WORKER_CHAT_PREFIX):
         # A 1:1 with a worker, opened from its Office dossier or its Workers row.
         item = worker_chat_item(item_id, load_tasks_map(),
@@ -1618,7 +1620,24 @@ async def api_workspace_reveal():
 
 
 @app.get("/assistant")
-async def assistant_page():
+async def assistant_page(request: Request):
+    # Bind the URL before the page creates a composer or asks the board for history.
+    item = next(iter(request.query_params.getlist("item")), "")
+    if item.startswith(DOCUMENT_CHAT_PREFIX):
+        path = item[len(DOCUMENT_CHAT_PREFIX):]
+        if len(path) > MAX_DOCUMENT_PATH:
+            raise HTTPException(404, "document not found")
+        try:
+            target = resolve_workspace_markdown(path)
+        except FileNotFoundError:
+            pass  # A removed document can still have a conversation to read.
+        except (ValueError, OSError, RuntimeError):
+            raise HTTPException(404, "document not found")
+        else:
+            canonical = DOCUMENT_CHAT_PREFIX + target.relative_to(paths.WORKSPACE.resolve()).as_posix()
+            if canonical != item:
+                query = request.url.include_query_params(item=canonical).query
+                return RedirectResponse(f"/assistant?{query}", status_code=307, headers={"Cache-Control": "no-store"})
     return FileResponse(pages.page_file("assistant"))
 
 

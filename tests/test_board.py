@@ -1983,6 +1983,65 @@ def test_thinking_dots_animate_only_when_motion_is_allowed():
     assert re.findall(r'content:"(.*?)"', frames) == [".", "..", "..."]
 
 
+def test_document_pane_stays_with_canonical_chat_after_alias_retargets(tmp_path, monkeypatch, fake_chat_connection):
+    from httpx import ASGITransport, AsyncClient
+    from test_chat_context import router_at
+
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
+    monkeypatch.setattr(appmod, "chat_router", router_at(tmp_path))
+
+    async def stream(run, prompt):
+        yield json.dumps({"type": "assistant", "timestamp_ms": 1,
+                          "message": {"content": [{"type": "text", "text": "Received."}]}})
+
+    monkeypatch.setattr(cmod.ai_backend, "stream", stream)
+    alias = tmp_path / "current.md"
+    for day in ("monday", "tuesday"):
+        (tmp_path / f"{day}.md").write_text(day)
+    alias.symlink_to("monday.md")
+
+    async def scenario():
+        async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url="http://localhost",
+                               follow_redirects=True) as client:
+            link = "/assistant?item=doc:current.md&file=a.md&file=b.md"
+            pane = await client.get(link)
+            assert pane.status_code == 200 and pane.url.params.get_list("file") == ["a.md", "b.md"]
+            thread = pane.url.params["item"]
+            assert thread == "doc:monday.md"
+
+            async def submit(item, message):
+                response = await client.post("/api/board/chat", json={
+                    "item_id": item, "message": message, "canonical_document": True})
+                assert response.status_code == 200
+                events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+                assert not [event for event in events if event["kind"] == "error"], events
+                assert {event["item_id"] for event in events} == {item}
+
+            await submit(thread, "First")
+            alias.unlink()
+            alias.symlink_to("tuesday.md")
+            other = (await client.get(link)).url.params["item"]
+            assert other == "doc:tuesday.md"
+            await submit(other, "Separate")
+            await submit(thread, "Follow-up")
+
+            reload = await client.get(pane.url)
+            assert reload.status_code == 200 and reload.url == pane.url
+            poll = await client.get("/api/board", params={"thread": reload.url.params["item"]})
+            histories = poll.json()["chat_histories"]
+            assert list(histories) == [thread]
+            assert [row["text"] for row in histories[thread]] == ["First", "Received.", "Follow-up", "Received."]
+
+            # Even replacing the canonical file with a link cannot redirect this pane's next send.
+            (tmp_path / "monday.md").unlink()
+            (tmp_path / "monday.md").symlink_to("tuesday.md")
+            refused = await client.post("/api/board/chat", json={
+                "item_id": thread, "message": "Follow-up", "canonical_document": True})
+            assert refused.status_code == 409
+
+    asyncio.run(scenario())
+
+
 def test_chat_progress_js_rejects_stale_events_and_clears_on_terminal(monkeypatch, tmp_path):
     from test_chat_context import router_at
 
@@ -1992,7 +2051,6 @@ def test_chat_progress_js_rejects_stale_events_and_clears_on_terminal(monkeypatc
     html = (Path(cmod.__file__).parent / "static" / "assistant.html").read_text()
     handle = re.search(r"function handle\(id,ev,ai\)\{.*?\n\}", html, re.S).group()
     (tmp_path / "plan.md").write_text("# Plan")
-    (tmp_path / "current.md").symlink_to("plan.md")
     monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
     monkeypatch.setattr(appmod, "chat_router", router_at(tmp_path))
 
@@ -2004,7 +2062,7 @@ def test_chat_progress_js_rejects_stale_events_and_clears_on_terminal(monkeypatc
 
     async def document_stream():
         response = await appmod.api_board_chat(
-            {"item_id": "doc:./current.md", "message": "Review", "attempt_id": "this-tab"})
+            {"item_id": "doc:plan.md", "message": "Review", "attempt_id": "this-tab"})
         assert response.status_code == 200
         return [json.loads(chunk.removeprefix("data: ")) async for chunk in response.body_iterator]
 
@@ -2017,26 +2075,25 @@ function start(id){
   let status=statusNode(); status.remove=()=>{status=null;};
   const bubble={innerHTML:'',insertAdjacentHTML(_,s){this.innerHTML+=s;},
     hasChildNodes(){return !!this.innerHTML;}};
-  const ai={_raw:'',querySelector:s=>s==='.bubble'?bubble:status};
+  const ai={_raw:'',_attemptId:id,querySelector:s=>s==='.bubble'?bubble:status};
   chats[id]={stream:ai,historyCount:0};
   return ai;
 }
-const isDocId=id=>id.startsWith('doc:');
-const alias='doc:./current.md', pane=start(alias), events=JSON.parse(process.argv[1]);
+const id='doc:plan.md', activeId=id, refreshCancelTurn=()=>{}, pane=start(id), events=JSON.parse(process.argv[1]);
 pane._attemptId='this-tab';
 const first=events[0];
-handle(alias,{...first,attempt_id:'another-tab'},pane);
-handle(alias,{...first,submitted_item_id:'doc:elsewhere.md'},pane);
+handle(id,{...first,attempt_id:'another-tab'},pane);
+handle(id,{...first,submitted_item_id:'doc:elsewhere.md'},pane);
 assert.equal(pane._run,undefined);
-handle(alias,first,pane);
+handle(id,first,pane);
 assert.equal(pane._run,first.run_id);
-handle(alias,{...first,item_id:'doc:other.md',kind:'text',text:'foreign'},pane);
-handle(alias,{...first,run_id:'other-run',kind:'text',text:'stale'},pane);
-for(const ev of events.slice(1)) handle(alias,ev,pane);
+handle(id,{...first,item_id:'doc:other.md',kind:'text',text:'foreign'},pane);
+handle(id,{...first,run_id:'other-run',kind:'text',text:'stale'},pane);
+for(const ev of events.slice(1)) handle(id,ev,pane);
 assert.equal(pane.querySelector('.bubble').innerHTML,'Received.');
 assert.ok(pane._closed);
-assert.equal(chats[alias].historyCount,1);
-const send=(ai,id,run,kind,data={})=>handle(id,{item_id:id,run_id:run,kind,...data},ai);
+assert.equal(chats[id].historyCount,1);
+const send=(ai,id,run,kind,data={})=>handle(id,{item_id:id,run_id:run,attempt_id:ai._attemptId,kind,...data},ai);
 const a=start('a'), b=start('b');
 send(a,'a','one','progress',{label:'Tool started · Read'});
 send(b,'b','other','progress',{label:'Reply running'});

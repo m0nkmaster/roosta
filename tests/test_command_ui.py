@@ -51,7 +51,7 @@ window.fetch=async (url,options={})=>{
     if(chatStatus===0)throw Error('Response lost');
     if(chatStatus===204)return new Response(null,{status:204});
     if(chatStatus!==200)return {ok:false,status:chatStatus,json:async()=>({error:'Rejected invocation',retry_token:retryToken})};
-    const events=streamEvents ?? [{kind:'progress',label:'Thinking'}, {kind:'text',text:'Fixture result'}, {kind:'_close'}];
+    const events=streamEvents ?? [{kind:'progress',label:'Thinking',attempt_id:body.attempt_id}, {kind:'text',text:'Fixture result'}, {kind:'_close'}];
     return new Response(events.map(ev=>'data: '+JSON.stringify({...ev,item_id:body.item_id,run_id:'fixture-run'})+'\n\n').join(''),{status:200,headers:{'Content-Type':'text/event-stream'}});
   }
   return {ok:true,json:async()=>value};
@@ -880,17 +880,19 @@ assert.equal(scrolls,2);assert.equal(line.textContent,row.invocation_failure.err
 def test_open_cancel_menu_pins_local_document_invocation():
     html = (STATIC / 'assistant.html').read_text()
     refresh = re.search(r'function refreshCancelTurn\(.*?\n\}', html, re.S)[0]
+    handle = re.search(r'function handle\(.*?\n\}', html, re.S)[0]
     click = html[html.index('  if(cancelTurn) cancelTurn.onclick'):html.index("  pane.querySelectorAll('[data-context]')")]
     opening = html[html.index('function openItem(id)'):html.index('async function closeItem(id)')]
-    subprocess.run(['node', '-e', opening + refresh + """
+    subprocess.run(['node', '-e', opening + refresh + handle + """
 const assert=require('node:assert/strict');
-let activeId='doc:current.md'; const id=activeId, resolved='doc:monday.md';
+let activeId='doc:current.md'; const id=activeId;
 const convos={[id]:{}}, chatProgress={}, isHireId=()=>false, isDocId=()=>true;
 let expanded='false', request;
 const cancelTurn={dataset:{},classList:{add(){cancelTurn.hidden=true;},toggle(_,hidden){cancelTurn.hidden=hidden;}}};
 const contextToggle={dataset:{paneId:id},getAttribute:()=>expanded,classList:{toggle(){}},focus(){}};
 const document={getElementById:key=>key==='cancel-turn'?cancelTurn:contextToggle,
   createElement:()=>({setAttribute(){},remove(){}})};
+const convo=key=>convos[key], renderReplyProgress=()=>{};
 const c={log:{appendChild(){}}}, setContextMenu=()=>{}, scrollLog=()=>{};
 let finishHistory, railTab;
 const load=()=>new Promise(resolve=>{finishHistory=resolve;});
@@ -910,25 +912,22 @@ const fetch=async(url, options)=>{request=[url,JSON.parse(options.body)];return 
   convos[id].stream={_attemptId:'second'};
   refreshCancelTurn();
   expanded='true';
-  chatProgress[resolved]={run_id:'run',draft_token:'shared',attempt_id:'first',submitted_item_id:id};
-  refreshCancelTurn();assert.ok(cancelTurn.hidden);
-  chatProgress[resolved].attempt_id='second';
-  chatProgress[resolved].submitted_item_id='doc:other.md';
-  refreshCancelTurn();assert.ok(cancelTurn.hidden);
-  chatProgress[resolved].submitted_item_id=id;
-  refreshCancelTurn();assert.equal(cancelTurn.hidden,false);
-  await cancelTurn.onclick();
-  assert.deepEqual(request,['/api/board/chat/run/cancel',{item_id:resolved}]);
-  request=null;
-  delete chatProgress[resolved];
-  expanded='false';refreshCancelTurn();
-  expanded='true';refreshCancelTurn();
+  const stream=convos[id].stream;
+  stream.querySelector=()=>({});
+  const progress={kind:'progress',item_id:id,run_id:'direct',attempt_id:'second'};
+  for(const foreign of [{attempt_id:'first'}, {item_id:'doc:other.md'}, {submitted_item_id:'doc:else.md'}]){
+    handle(id,{...progress,...foreign},stream);
+    assert.ok(cancelTurn.hidden);assert.equal(stream._run,undefined);
+  }
+  handle(id,{kind:'text',item_id:id,run_id:'stale',text:'foreign'},stream);
+  assert.equal(stream._run,undefined);
+  handle(id,progress,{querySelector:()=>({})});
   assert.ok(cancelTurn.hidden);
-  Object.assign(convos[id].stream,{_run:'stream-run',_resolvedId:resolved});
-  refreshCancelTurn();
+  handle(id,progress,stream);
   assert.equal(cancelTurn.hidden,false);
+  handle(id,{...progress,run_id:'stale'},stream);
   await cancelTurn.onclick();
-  assert.deepEqual(request,['/api/board/chat/stream-run/cancel',{item_id:resolved}]);
+  assert.deepEqual(request,['/api/board/chat/direct/cancel',{item_id:id}]);
   request=null;
   chatProgress[next]={run_id:'next-run'};
   assert.equal(openItem(next),false);
