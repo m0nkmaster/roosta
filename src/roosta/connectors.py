@@ -229,8 +229,9 @@ class Connectors:
                 status, message = await self._checker(connector)
             except Exception as exc:  # a broken check must never take the runner down
                 status, message = "error", f"{connector.label} check crashed: {exc}"
-            if self.by_id.get(cid) is connector and self._locks.get(cid) is lock:
-                self._cache[cid] = (self._clock(), status, message)
+            if self.by_id.get(cid) is not connector or self._locks.get(cid) is not lock:
+                return "error", "Connector check was superseded."
+            self._cache[cid] = (self._clock(), status, message)
             return status, message
 
     def login_offer(self, requires):

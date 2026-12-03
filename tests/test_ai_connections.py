@@ -721,7 +721,7 @@ def test_opening_setup_before_connecting_does_not_bind_legacy_account(accounts, 
     sessions = chat.SessionMap(tmp_path/'sessions.json')
     router = chat.ChatRouter(sessions,str(tmp_path))
     monkeypatch.setattr(app,'chat_router',router)
-    monkeypatch.setattr(app,'load_tasks',lambda:[])
+    monkeypatch.setattr(app,'read_task_list',lambda:[])
     first = json.loads(asyncio.run(app.api_ai_connections(item_id='setup')).body)
     assert first['selected'] == '' and not sessions._connections
     c=create(); connections.set_default(c['id'])
@@ -737,7 +737,7 @@ def test_sign_in_cannot_replace_an_account_with_pending_approval(accounts, tmp_p
     router=chat.ChatRouter(chat.SessionMap(tmp_path/'sessions.json'),str(tmp_path))
     router._paused['send']={'connection':c['id'],'item_id':'x'}
     monkeypatch.setattr(app,'chat_router',router)
-    monkeypatch.setattr(app,'load_tasks',lambda:[])
+    monkeypatch.setattr(app,'read_task_list',lambda:[])
     result=asyncio.run(app.api_ai_operation({'id':c['id'],'operation':'login'}))
     assert result.status_code == 400 and 'pending approvals' in json.loads(result.body)['error']
 
@@ -794,7 +794,7 @@ auth.write_text('{{}}')
     monkeypatch.setattr(ai_runtime, 'find', lambda runtime: str(binary) if runtime == 'pi' else '')
     monkeypatch.setattr(ai_settings, 'jobs', {})
     monkeypatch.setattr(app, 'chat_router', None)
-    monkeypatch.setattr(app, 'load_tasks', lambda: [])
+    monkeypatch.setattr(app, 'read_task_list', lambda: [])
     asyncio.run(ai_settings.run_operation(first['id'], 'login'))
     assert ai_settings.jobs[first['id']]['status'] == ('error' if exit_code else 'success')
     assert 'private-auth-output' not in json.dumps(ai_settings.jobs)
@@ -840,7 +840,7 @@ def test_openai_sign_ins_do_not_compete_for_browser_callback(accounts, monkeypat
     create, _ = accounts
     first, second = create(auth='cli'), create(auth='cli')
     monkeypatch.setattr(app, 'chat_router', None)
-    monkeypatch.setattr(app, 'load_tasks', lambda: [])
+    monkeypatch.setattr(app, 'read_task_list', lambda: [])
     monkeypatch.setattr(ai_settings, 'jobs', {first['id']: {'operation':'login', 'status':'running'}})
     response = asyncio.run(app.api_ai_operation({'id':second['id'], 'operation':'login'}))
     assert response.status_code == 400 and 'other OpenAI sign-in' in json.loads(response.body)['error']
@@ -952,7 +952,7 @@ def test_successful_test_respects_default(accounts, monkeypatch, choose_during_t
 def test_login_operation_rejected_for_system_connections(accounts, monkeypatch):
     c = connections.create({'provider': 'anthropic', 'auth': 'system'})
     monkeypatch.setattr(app, 'chat_router', None)
-    monkeypatch.setattr(app, 'load_tasks', lambda: [])
+    monkeypatch.setattr(app, 'read_task_list', lambda: [])
     result = asyncio.run(app.api_ai_operation({'id': c['id'], 'operation': 'login'}))
     assert result.status_code == 400 and 'own Claude Code sign-in' in json.loads(result.body)['error']
 
@@ -1166,7 +1166,7 @@ def test_account_lists_only_its_latest_ten_chats(accounts, tmp_path, monkeypatch
     sessions = chat.SessionMap(tmp_path / 'sessions.json')
     topics_path = tmp_path / 'topics.json'
     monkeypatch.setattr(app, 'chat_router', chat.ChatRouter(sessions, str(tmp_path), topic_store=chat.TopicStore(topics_path)))
-    monkeypatch.setattr(app, 'load_tasks', lambda: [])
+    monkeypatch.setattr(app, 'read_task_list', lambda: [])
     ids = [f'chat:{n:012d}' for n in range(12)]
     for item in ids:
         sessions._connections[item] = claude['id']
@@ -1324,7 +1324,7 @@ def test_signed_in_reads_pi_auth_without_exposing_tokens(accounts, tmp_path, mon
     auth.write_text('{"openai":{"type":"oauth","access":"","refresh":"secret-refresh-token"}}')
     assert ai_backend.signed_in(c) is True
     monkeypatch.setattr(app, 'chat_router', None)
-    monkeypatch.setattr(app, 'load_tasks', lambda: [])
+    monkeypatch.setattr(app, 'read_task_list', lambda: [])
     response = asyncio.run(app.api_ai_connections())
     row = json.loads(response.body)['connections'][0]
     assert row['signed_in'] is True and 'secret-refresh-token' not in response.body.decode()
@@ -1861,7 +1861,7 @@ def test_a_runtime_killed_by_a_signal_says_so(accounts, tmp_path):
 def onboarding_runtimes(accounts, setup_jobs, tmp_path, monkeypatch):
     monkeypatch.setattr(app.profile, 'load', lambda: app.profile.Profile())
     monkeypatch.setattr(app, 'chat_router', None)
-    monkeypatch.setattr(app, 'load_tasks', lambda: [])
+    monkeypatch.setattr(app, 'read_task_list', lambda: [])
     store = tmp_path / '.roosta/state/ai-connections.json'
     monkeypatch.setattr(connections, 'CONNECTIONS_FILE', store)
     installed = set()
@@ -2281,11 +2281,13 @@ def test_pinned_worker_ignores_unrelated_malformed_account(accounts, tmp_path):
 
 
 @pytest.mark.parametrize("already_absent", [False, True])
-def test_disconnect_persists_identity_before_retryable_key_cleanup(accounts, monkeypatch, already_absent):
+def test_disconnect_persists_identity_before_retryable_key_cleanup(accounts, tmp_path, monkeypatch, already_absent):
     create, secrets = accounts
     account = create()
     cid, ref = account["id"], account["credential_ref"]
-    monkeypatch.setattr(app, "load_tasks", lambda: [])
+    schedule = tmp_path / "tasks.yaml"
+    schedule.write_text("tasks: false" if already_absent else "tasks: [")
+    monkeypatch.setattr(app.paths, "TASKS_FILE", schedule)
     monkeypatch.setattr(app, "chat_router", None)
 
     def fail(_):
@@ -2308,7 +2310,9 @@ def test_disconnect_persists_identity_before_retryable_key_cleanup(accounts, mon
         store = connections._keyring()
         monkeypatch.setattr(store, "delete_password", lambda *_: pytest.fail("key is already absent"))
         monkeypatch.setattr(connections, "_keyring", lambda: store)
-    assert asyncio.run(app.api_ai_disconnect(cid)).status_code == 200
+    schedule.write_text(f"tasks: [{{id: 2026-12-03, skill: read, connection: {cid}}}]")
+    response = asyncio.run(app.api_ai_disconnect(cid))
+    assert response.status_code == 200 and json.loads(response.body)["affected"]["workers"] is None
     assert not connections.get(cid, connected=False)["credential_cleanup_pending"]
     assert ref not in secrets and connections.get(cid, connected=False)["identity_revision"] == revision
 

@@ -286,7 +286,7 @@ writes to the same store, so external scripts get scheduled reminders too.
 ## Board health (honest all-clear)
 
 `board_health(states)` reports failed or stale
-`BOARD_SENSOR_IDS` in `degraded`, plus failed non-sensor tasks in `automation_failures`. Workers requiring a manual run report their saved recovery reason. Workers awaiting package approval also appear there, including the directory recovery reason when review is unavailable. The engineer has its own attention card linking to its run.
+`BOARD_SENSOR_IDS` in `degraded`, plus failed non-sensor tasks in `automation_failures`. Workers requiring a manual run report their saved recovery reason. Workers awaiting package approval also appear there, including the directory recovery reason when review is unavailable. The engineer’s attention card shows its manual recovery reason even before its first completed run.
 `ok` remains the sensor-trust verdict used by Pulse. The Assistant status strip warns when its
 picture may be incomplete or any scheduled automation has failed, and links to the Skill runner
 for details. It informs, never blocks. `health.restart_pending` (`restart_pending()`) is true when

@@ -411,18 +411,27 @@ def _task_flag(task: dict, key: str) -> bool:
 
 
 def load_tasks(*, missing_ok: bool = True) -> list[TaskConfig]:
-    if missing_ok and not paths.TASKS_FILE.is_file():
-        log.warning("No tasks.yaml found at %s", paths.TASKS_FILE)
-        return []
+    tasks = read_task_list()
+    if tasks is None and not missing_ok:
+        raise ValueError("tasks.yaml must contain a list of tasks")
+    return tasks or []
+
+
+def read_task_list() -> list[TaskConfig] | None:
+    """Distinguish an unavailable schedule from an explicitly empty one."""
+    if not paths.TASKS_FILE.is_file():
+        return None
     with open(paths.TASKS_FILE) as f:
         data = yaml.safe_load(f)
     if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
-        raise ValueError("tasks.yaml must contain a list of tasks")
+        return None
     tasks = []
     for t in data["tasks"]:
         if t.get("script"):
             log.warning("Task %s has a 'script:' key; script tasks are no longer supported", t.get("id"))
             continue
+        if not isinstance(t.get("id"), str) or not t["id"]:
+            return None
         configured_dir = t.get("dir", ".")
         working_dir = str((paths.WORKSPACE / Path(configured_dir).expanduser()).resolve())
         custom_description = str(t.get("description", "") or "").strip()

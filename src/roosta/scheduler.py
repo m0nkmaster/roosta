@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import shlex
 import shutil
@@ -311,6 +312,7 @@ class TaskRunner:
         offline_retry: float = OFFLINE_RETRY_SECONDS,
     ) -> None:
         self._tasks: list[TaskConfig] = []
+        self._unreadable_states: dict[str, TaskState] = {}
         self._states: dict[str, TaskState] = {}
         self._loop_tasks: list[asyncio.Task] = []
         self._triggers: dict[str, asyncio.Event] = {}
@@ -399,7 +401,12 @@ class TaskRunner:
             self._states[task.id] = self._load_state(task)
         except (OSError, ValueError) as exc:
             log.warning("Task %s: cannot restore cache, will retry on reconciliation: %s", task.id, exc)
+            state = TaskState(id=task.id, skill=task.skill, interval=task.interval, status="error",
+                              last_error="Cannot read the worker cache. Restore it and Roosta will retry.")
+            apply_config(state, task)
+            self._unreadable_states[task.id] = state
             return
+        self._unreadable_states.pop(task.id, None)
         self._triggers[task.id] = asyncio.Event()
         self._loop_tasks.append(
             asyncio.create_task(self._supervised_loop(task.id), name=f"task-{task.id}")
@@ -692,17 +699,28 @@ class TaskRunner:
 
     @staticmethod
     def _read_cache(path):
-        data = json.loads(path.read_text())
+        with open(path, opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+            data = json.load(stream)
         offer = data.get("unblock", {}) if isinstance(data, dict) else None
         if (not isinstance(offer, dict) or not isinstance(offer.get("granted", False), bool)
                 or not isinstance(data.get("command_needs_manual_run", False), bool)):
             raise ValueError("Invalid worker command cache")
         return data
 
+    @staticmethod
+    def _revoke_cached_offer(path, data):
+        offer = data.get("unblock", {})
+        if offer and not offer.get("granted"):
+            data.update(unblock={}, command_result="")
+            paths.write_json(path, data)
+        path.with_suffix(".revoke").unlink(missing_ok=True)
+
     def _revoke_absent_offers(self, tasks):
         configured = {task.id for task in tasks}
+        for task_id in self._unreadable_states.keys() - configured:
+            del self._unreadable_states[task_id]
         for path in self._cache_dir.glob("*.json"):
-            if path.stem in configured or path.is_symlink() or not path.is_file():
+            if path.stem in configured or (not path.is_symlink() and not path.is_file()):
                 continue
             state = self._states.get(path.stem)
             if state is not None:
@@ -712,13 +730,16 @@ class TaskRunner:
                 continue
             try:
                 data = self._read_cache(path)
-                offer = data.get("unblock")
-                if offer and not offer.get("granted"):
-                    data.update(unblock={}, command_result="")
-                    paths.write_json(path, data)
+                self._revoke_cached_offer(path, data)
                 self._pending_revocations.discard(path.stem)
             except (OSError, ValueError):
                 self._pending_revocations.add(path.stem)
+                marker = path.with_suffix(".revoke")
+                try:
+                    if not marker.is_file():
+                        paths.write_atomic(marker, "")
+                except OSError:
+                    log.exception("Could not save pending revocation for %s", path.stem)
                 log.warning("Could not reconcile cached proposals for %s", path.stem)
 
     def _spawn_new_tasks(self) -> None:
@@ -793,10 +814,10 @@ class TaskRunner:
                 "queued": self.is_queued(s.id), "waiting_behind": self.waiting_behind(s.id)}
 
     def get_states(self) -> list[dict]:
-        return [self._view(s) for s in self._states.values()]
+        return [self._view(s) for s in (*self._states.values(), *self._unreadable_states.values())]
 
     def get_state(self, task_id: str) -> dict | None:
-        s = self._states.get(task_id)
+        s = self._states.get(task_id) or self._unreadable_states.get(task_id)
         return self._view(s) if s else None
 
     @asynccontextmanager
@@ -817,10 +838,17 @@ class TaskRunner:
     def _load_state(self, task: TaskConfig) -> TaskState:
         state = TaskState(id=task.id, skill=task.skill, interval=task.interval)
         apply_config(state, task)
+        path = self._cache_dir / f"{task.id}.json"
+        pending = path.with_suffix(".revoke").is_file()
         try:
-            data = self._read_cache(self._cache_dir / f"{task.id}.json")
+            data = self._read_cache(path)
         except FileNotFoundError:
+            if pending:
+                raise
             data = {}
+        if pending:
+            self._revoke_cached_offer(path, data)
+            self._pending_revocations.discard(task.id)
         for key in RUN_FIELDS:
             if key in data:
                 setattr(state, key, data[key])

@@ -341,30 +341,32 @@ def pending_package(state: dict) -> bool:
 def roosta_engineer_item(states: list[dict]) -> dict | None:
     """Make the latest engineer delivery or failure visible on the Assistant board."""
     state = next((row for row in states if row.get("id") == "roosta-engineer"), None)
-    if not state or not state.get("last_run"):
+    if not state or not (state.get("last_run") or state.get("command_needs_manual_run")):
         return None
     output = state.get("last_output", {})
     details = output.get("details", {}) if isinstance(output, dict) else {}
     details = details if isinstance(details, dict) else {}
-    timestamp = state["last_run"]
+    timestamp = state.get("last_run", "")
     if state.get("status") in {"success", "interrupted"}:
         timestamp = state.get("output_at") or timestamp
     stamp = re.sub(r"[^0-9]", "", str(timestamp))[:12] or "latest"
 
     package = pending_package(state)
     directory_unavailable = state.get("package_directory_unavailable")
-    if state.get("status") == "error" or package or directory_unavailable:
+    manual_recovery = state.get("command_needs_manual_run")
+    if state.get("status") == "error" or package or directory_unavailable or manual_recovery:
         summary = str(output.get("summary", "") if isinstance(output, dict) else "").strip()
         reason = str(state.get("last_error", "")).strip() or summary or "The pass did not finish."
         return {
             "id": f"roosta-engineer-failed-{stamp}",
             "project_ref": None,
             "title": "Dashboard engineer needs attention",
-            "why": ("The engineer cannot access its worker directory." if directory_unavailable else
+            "why": ("The engineer is waiting for manual recovery." if manual_recovery else
+                    "The engineer cannot access its worker directory." if directory_unavailable else
                     "The engineer is waiting for package approval." if package else
                     "The latest autonomous improvement pass failed, so no app change shipped."),
             "situation": reason[:240],
-            "opening_move": (reason if directory_unavailable else "Review the proposed package on Workers."
+            "opening_move": (reason if directory_unavailable or manual_recovery else "Review the proposed package on Workers."
                              if package else "Inspect the failed run and fix the blocker."),
             "action_owner": "assistant",
             "action_label": "Review package" if package else "Diagnose failure",

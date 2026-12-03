@@ -2,6 +2,12 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.29.6 - 2026-12-03
+
+- Workers discard superseded sign-in probes before retrying. Removed workers’ pending command revocations survive restart and preserve any saved grant.
+- Sensors with unreadable caches stay visible on the board while Roosta retries. The engineer card shows its manual recovery reason even before its first completed run.
+- Settings can disconnect an account and retry credential cleanup while its affected workers are unavailable.
+
 ## 0.29.5 - 2026-12-03
 
 - Workers preserve Terminal grants across duplicate reviews and cache read failures. Removing a worker revokes pending proposals once its cache is readable and the schedule contains a valid task list.

@@ -76,7 +76,7 @@ from roosta.ai_settings import (available_runtime_options, model_efforts, provid
 from roosta.workspace_settings import captured, list_folders, workspace_managed_by, workspace_target
 from roosta.scheduler import TaskRunner, outcome_summary, parse_task_output
 from roosta.task_config import (
-    load_tasks,
+    read_task_list,
     load_tasks_map,
     skill_files,
     unscheduled_skills,
@@ -301,8 +301,14 @@ AFFECTED_CHAT_LIMIT = 10
 
 def connection_affected(connection_id: str) -> dict:
     default = ai_backend.default_connection()
-    workers = [t.id for t in load_tasks() if t.connection == connection_id or
-               (not t.connection and default == connection_id)]
+    try:
+        tasks = read_task_list()
+    except Exception:
+        log.warning("Cannot list workers affected by this account while tasks.yaml is unreadable")
+        tasks = None
+    workers = None if tasks is None else [
+        t.id for t in tasks if t.connection == connection_id or (not t.connection and default == connection_id)
+    ]
     chats = chat_router.sessions.items_on(connection_id) if chat_router else []
     pending = chat_router.pending_on(connection_id) if chat_router else []
     chat_count = len(chats)

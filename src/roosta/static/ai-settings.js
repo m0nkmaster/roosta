@@ -136,7 +136,7 @@
     const op = (name, label, primary = false) => action(label, `data-op="${name}" data-id="${esc(c.id)}"`, primary);
     const chatTotal = affected ? affected.chat_count ?? affected.chats.length : 0;
     const usage = affected ? [
-      [affected.workers.length, 'worker'], [chatTotal, 'chat'], [affected.pending_approvals.length, 'pending approval'],
+      [affected.workers?.length, 'worker'], [chatTotal, 'chat'], [affected.pending_approvals.length, 'pending approval'],
     ].filter(([n]) => n).map(([n, label]) => `${n} ${label}${n === 1 ? '' : 's'}`).join(', ') : '';
     return `<article class="list-group-item px-0">
       <div class="ai-account-heading">
@@ -164,7 +164,8 @@
           ${c.connected ? `${c.auth === 'cli' ? op('login', 'Sign in again') : ''}
           <button class="btn btn-sm btn-ghost-secondary" data-disconnect="${esc(c.id)}" ${busy ? 'disabled' : ''}>Disconnect</button>` : ''}
         </div>
-        ${usage ? `<p class="text-secondary small mt-2">Disconnecting leaves this work waiting for a replacement account.</p><ul class="small">${affected.workers.map(id => `<li><a href="/runner?task=${encodeURIComponent(id)}">Worker: ${esc(id)}</a></li>`).join('')}${affected.chats.map(id => `<li><a href="/assistant?item=${encodeURIComponent(id)}">${esc(affected.chat_titles?.[id] || id)}</a></li>`).join('')}</ul>${chatTotal > affected.chats.length ? `<p class="text-secondary small mb-0">Showing the latest ${affected.chats.length} of ${chatTotal} chats.</p>` : ''}` : '<p class="text-secondary small mt-2 mb-0">No chats, workers or pending approvals use this account.</p>'}
+        ${usage ? `<p class="text-secondary small mt-2">Disconnecting leaves this work waiting for a replacement account.</p><ul class="small">${(affected.workers || []).map(id => `<li><a href="/runner?task=${encodeURIComponent(id)}">Worker: ${esc(id)}</a></li>`).join('')}${affected.chats.map(id => `<li><a href="/assistant?item=${encodeURIComponent(id)}">${esc(affected.chat_titles?.[id] || id)}</a></li>`).join('')}</ul>${chatTotal > affected.chats.length ? `<p class="text-secondary small mb-0">Showing the latest ${affected.chats.length} of ${chatTotal} chats.</p>` : ''}` : affected?.workers ? '<p class="text-secondary small mt-2 mb-0">No chats, workers or pending approvals use this account.</p>' : ''}
+        ${affected?.workers === null ? '<p class="text-secondary small mt-2 mb-0">Affected workers are unavailable. Check tasks.yaml.</p>' : ''}
       </details>
     </article>`;
   }

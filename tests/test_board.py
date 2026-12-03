@@ -4708,3 +4708,6 @@ def test_board_health_reports_package_waits_and_engineer_attention():
     held = {**login, "sensor": True, "command_needs_manual_run": True, "last_error": reason, "last_run": ""}
     health = board.board_health([held], now=_NOW)
     assert not health["ok"] and health["degraded"] == [{"id": "login", "nickname": "", "reason": reason}]
+    for last_run in ("", _NOW.isoformat()):
+        card = board.roosta_engineer_item([{**held, "id": "roosta-engineer", "last_run": last_run}])
+        assert card["situation"] == card["opening_move"] == reason

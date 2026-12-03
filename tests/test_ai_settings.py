@@ -72,6 +72,8 @@ assert.match(connectionRow(c).split('<details')[0], /data-disconnect="account"[^
 delete c.credential_cleanup_pending;
 assert(!html.includes('data-op="test"'));
 state.affected.account = {workers:[], chats:['one'], pending_approvals:[]};
+state.affected.account.workers = null;
+assert(connectionRow(c).includes('Affected workers are unavailable'));
 assert(connectionRow(c).includes('1 chat'));
 assert(!connectionRow(c).includes('1 chats'));
 assert(!connectionRow(c).includes('Showing the latest'));

@@ -2994,7 +2994,7 @@ def test_worker_command_identity_change_revokes_offer_and_queued_retry(tmp_path,
         return "blocked", {"details": {"command": ["npm", "install", "yaml"]}}, "Read YAML", ""
 
     monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
-    monkeypatch.setattr(appmod, "load_tasks", lambda: tasks)
+    monkeypatch.setattr(appmod, "read_task_list", lambda: tasks)
     monkeypatch.setattr(ai_settings, "jobs", {})
     monkeypatch.setattr(ai_settings, "job_tasks", {})
     monkeypatch.setattr(ai_settings, "run_operation", AsyncMock())
@@ -3052,7 +3052,7 @@ def test_account_change_at_terminal_refuses_grant(tmp_path, monkeypatch, command
 
 
 @pytest.mark.parametrize("writer", [False, True])
-@pytest.mark.parametrize("change", ["definition", "signed out", "probe error", "removed during probe", "replaced during probe", "worker edited during probe"])
+@pytest.mark.parametrize("change", ["definition", "signed out", "probe error", "removed during probe", "replaced during probe", "worker edited during probe", "superseded during probe"])
 def test_queued_login_retry_requires_current_connector(tmp_path, monkeypatch, command_account, change, writer):
     from dataclasses import replace
     from roosta import connectors
@@ -3060,8 +3060,14 @@ def test_queued_login_retry_requires_current_connector(tmp_path, monkeypatch, co
     async def scenario():
         status = "auth-failed"
         connector = connectors.Connector("gh", ["probe"], login="gh auth login")
+        probing, release = asyncio.Event(), asyncio.Event()
+
         async def checker(_connector):
             if status == "final probe":
+                if change == "superseded during probe":
+                    probing.set()
+                    await release.wait()
+                    return "success", ""
                 if change == "worker edited during probe":
                     worker.requires = []
                     return "error", ""
@@ -3112,6 +3118,12 @@ def test_queued_login_retry_requires_current_connector(tmp_path, monkeypatch, co
                 if writer:
                     await wait_until(lambda: runner.waiting_behind(worker.id) == "other")
                     change_connector()
+            if change == "superseded during probe":
+                await asyncio.wait_for(probing.wait(), 2)
+                status = "auth-failed"
+                registry.forget_verdict("gh")
+                assert await registry.verdict("gh") == ("auth-failed", "")
+                release.set()
             if change == "worker edited during probe":
                 await wait_until(lambda: dispatched)
                 assert not runner._load_state(worker).command_needs_manual_run
@@ -3243,7 +3255,7 @@ def test_disconnect_during_terminal_review_refuses_grant(tmp_path, monkeypatch, 
                                      checker=AsyncMock(return_value=("auth-failed", "")))
     runner._connectors = registry
     monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
-    monkeypatch.setattr(appmod, "load_tasks", lambda: [worker])
+    monkeypatch.setattr(appmod, "read_task_list", lambda: [worker])
     monkeypatch.setattr(appmod, "chat_router", None)
     state = runner._states[worker.id] = runner._load_state(worker)
     runner._running = True
@@ -3348,7 +3360,7 @@ def test_manual_run_during_grant_preserves_unknown_outcome(tmp_path, monkeypatch
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("initial", ["absent", "unreadable", "tasks: false", "tasks: null", "{}", "unreadable caches"])
+@pytest.mark.parametrize("initial", ["absent", "unreadable", "tasks: false", "tasks: null", "{}", "unreadable caches", "symlink caches"])
 def test_absent_cached_workers_reconciled_only_after_schedule_read(tmp_path, monkeypatch, command_account, initial):
     tasks_file = tmp_path / "tasks.yaml"
     monkeypatch.setattr(scheduler.paths, "TASKS_FILE", tasks_file)
@@ -3369,7 +3381,16 @@ def test_absent_cached_workers_reconciled_only_after_schedule_read(tmp_path, mon
         runner._save_state(state)
 
     async def scenario():
-        if initial == "unreadable caches":
+        nonlocal runner
+        if initial == "symlink caches":
+            for worker in workers:
+                cache = runner._cache_dir / f"{worker.id}.json"
+                target = tmp_path / worker.id
+                cache.rename(target)
+                cache.symlink_to(target)
+            tasks_file.write_text("tasks: []")
+            runner.start()
+        elif initial == "unreadable caches":
             tasks_file.write_text("tasks: []")
             with monkeypatch.context() as patch:
                 def fail_read(path):
@@ -3381,11 +3402,23 @@ def test_absent_cached_workers_reconciled_only_after_schedule_read(tmp_path, mon
                 tasks_file.write_text("tasks: []" if initial == "absent" else initial)
             runner.start()
         try:
-            if initial not in ("absent", "unreadable caches"):
+            if initial not in ("absent", "unreadable caches", "symlink caches"):
                 assert runner._load_state(workers[0]).unblock
                 tasks_file.write_text("tasks: []")
                 runner._spawn_new_tasks()
-            if initial != "unreadable caches":
+            if initial in ("unreadable caches", "symlink caches"):
+                await runner.stop()
+                runner = make_runner(tmp_path, [], None)
+                runner._task_loader = None
+                tasks_file.write_text(schedule)
+                runner.start()
+                if initial == "symlink caches":
+                    for worker in workers:
+                        assert worker.id not in runner._states
+                        target = tmp_path / worker.id
+                        assert json.loads(target.read_text())["unblock"]
+                        target.replace(runner._cache_dir / f"{worker.id}.json")
+            else:
                 assert not json.loads((runner._cache_dir / "pending.json").read_text())["unblock"]
             tasks_file.write_text(schedule)
             runner._spawn_new_tasks()
@@ -3404,7 +3437,9 @@ def test_absent_cached_workers_reconciled_only_after_schedule_read(tmp_path, mon
     '{"command_needs_manual_run":0}',
 ])
 def test_unreadable_cache_waits_for_reconciliation(tmp_path, monkeypatch, fault):
-    worker, peer = [task_config.TaskConfig(id=name, skill="read") for name in ("worker", "peer")]
+    from roosta.board import board_health
+
+    worker, peer = [task_config.TaskConfig(id=name, skill="read", sensor=True) for name in ("worker", "peer")]
     ran = []
 
     async def execute(task):
@@ -3417,27 +3452,31 @@ def test_unreadable_cache_waits_for_reconciliation(tmp_path, monkeypatch, fault)
     granted = '{"unblock":{"granted":true}}'
     contents = granted if fault == "permission" else fault
     cache.write_text(contents)
-    read = Path.read_text
+    read = runner._read_cache
 
-    def read_cache(path, *args, **kwargs):
+    def read_cache(path):
         if path == cache and fault == "permission":
             raise PermissionError("temporarily unavailable")
-        return read(path, *args, **kwargs)
+        return read(path)
 
     async def scenario():
         try:
             with monkeypatch.context() as patch:
-                patch.setattr(Path, "read_text", read_cache)
+                patch.setattr(runner, "_read_cache", read_cache)
                 runner.start()
                 runner._spawn_new_tasks()
                 await wait_until(lambda: "peer" in ran)
                 assert ran == ["peer"]
-                assert read(cache) == contents
+                health = board_health(runner.get_states())
+                assert not health["ok"]
+                failure, = health["degraded"]
+                assert failure["id"] == worker.id and "Restore" in failure["reason"]
+                assert cache.read_text() == contents
             cache.write_text(granted)
             runner._spawn_new_tasks()
             await asyncio.sleep(2 * runner._poll_interval)
             assert runner.get_state(worker.id)["command_needs_manual_run"]
-            assert ran == ["peer"] and read(cache) == granted
+            assert ran == ["peer"] and cache.read_text() == granted
         finally:
             await runner.stop()
 
