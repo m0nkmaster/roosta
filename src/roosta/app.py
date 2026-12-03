@@ -646,12 +646,13 @@ async def api_ai_disconnect(connection_id: str):
     try:
         connection = ai_connections.get(connection_id, connected=False)
         affected = connection_affected(connection_id)
-        ai_connections.forget_credential(connection)
         if connection["auth"] == "cli":
             binary = ai_runtime.find(ai_connections.engine(connection["provider"]))
             if not binary:
                 raise ValueError("Repair the runtime before signing this account out")
-            ai_connections.update(connection_id, connected=False, tested=False)
+        ai_connections.update(connection_id, connected=False, tested=False)
+        ai_connections.forget_credential(connection)
+        if connection["auth"] == "cli":
             env = ai_backend.connection_env(connection)
             args = [binary, "auth", "logout"] + (["openai"] if connection["provider"] == "openai" else [])
             proc = await asyncio.create_subprocess_exec(*args, env=env, cwd=env["PI_CODING_AGENT_DIR"],
@@ -662,7 +663,6 @@ async def api_ai_disconnect(connection_id: str):
                     raise ValueError("The account could not sign out; retry")
             finally:
                 await ai_backend.terminate(proc)
-        ai_connections.update(connection_id, connected=False, tested=False)
         ai_settings.jobs.pop(connection_id, None)
         return ai_settings_result({"ok": True, "affected": affected})
     except ValueError as exc:

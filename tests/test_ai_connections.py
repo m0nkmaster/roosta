@@ -2278,3 +2278,28 @@ def test_pinned_worker_ignores_unrelated_malformed_account(accounts, tmp_path):
     with pytest.raises(ValueError, match="Invalid AI connection settings"):
         connections.change(account["id"], {"api_key": "replacement"})
     assert accounts[1][account["credential_ref"]] == "first-test-key"
+
+
+def test_disconnect_persists_identity_before_retryable_key_cleanup(accounts, monkeypatch):
+    create, secrets = accounts
+    account = create()
+    cid, ref = account["id"], account["credential_ref"]
+    monkeypatch.setattr(app, "load_tasks", lambda: [])
+    monkeypatch.setattr(app, "chat_router", None)
+
+    def fail(_):
+        raise OSError("unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(connections, "save", fail)
+        assert asyncio.run(app.api_ai_disconnect(cid)).status_code == 400
+        assert ref in secrets and connections.get(cid)["connected"]
+    with monkeypatch.context() as patch:
+        patch.setattr(connections, "forget_credential", fail)
+        assert asyncio.run(app.api_ai_disconnect(cid)).status_code == 400
+        saved = connections.get(cid, connected=False)
+        assert not saved["connected"] and not saved["tested"] and ref in secrets
+        revision = saved["identity_revision"]
+        assert revision and revision != account.get("identity_revision")
+    assert asyncio.run(app.api_ai_disconnect(cid)).status_code == 200
+    assert ref not in secrets and connections.get(cid, connected=False)["identity_revision"] == revision

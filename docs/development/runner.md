@@ -145,13 +145,13 @@ Enter to cancel. Login prompts and browser authentication belong to the CLI. Roo
 only the exit status. Exit zero consumes the proposal even if settings become unreadable.
 Roosta queues this worker through the usual scheduler gates if
 the same proposal, worker configuration, connection and directory are still current. A manual run
-revokes the open review’s retry even if the run is cancelled. Only one terminal review per worker
+revokes the open review’s retry even if the run is cancelled. Run now during granted execution consumes the request and preserves the grant until Terminal reports its outcome. Only one terminal review per worker
 can be open at a time. If the default AI connection settings cannot be read, the review is refused.
 A pending offer can be reviewed once the settings are readable and the worker still matches.
 A confirmed configuration mismatch revokes the offer across restarts, even when the worker directory is unavailable.
-Disconnecting an account, replacing its key or starting sign-in invalidates offers and queued command retries for both pinned workers and workers following that account as default. A replacement manual trigger after cancelling a queued writer checks the current worker settings again.
+Disconnect saves the disconnected state and identity revision before removing credentials. A failed credential cleanup can be retried on the disconnected account. Disconnecting an account, replacing its key or starting sign-in invalidates offers and queued command retries for both pinned workers and workers following that account as default. A replacement manual trigger after cancelling a queued writer checks the current worker settings again.
 Package offers bind both the configured directory and its resolved target, and both the configured connection selection and its resolved account. A saved or live package offer waits for its directory to return. Polling restores review after revalidation and retries failed revocation writes before running the affected worker.
-Removing a worker from the schedule revokes any ungranted proposal, including one waiting for its directory. A saved Terminal grant retains its unknown-outcome record.
+A successful schedule read at startup or reconciliation revokes cached ungranted proposals for absent workers, including offers waiting for a directory. A saved Terminal grant retains its unknown-outcome record.
 If final verification fails after exit zero, the saved result confirms success and offers a manual run.
 Before granting execution, the runner saves the grant. If it loses the result, it reports an unknown outcome and waits for a manual worker run. A failed, cancelled or interrupted review queues nothing. An ineligible package request records the reason as a worker error for board health.
 

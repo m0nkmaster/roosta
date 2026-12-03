@@ -352,17 +352,20 @@ def roosta_engineer_item(states: list[dict]) -> dict | None:
     stamp = re.sub(r"[^0-9]", "", str(timestamp))[:12] or "latest"
 
     package = pending_package(state)
-    if state.get("status") == "error" or package:
+    directory_unavailable = state.get("package_directory_unavailable")
+    if state.get("status") == "error" or package or directory_unavailable:
         summary = str(output.get("summary", "") if isinstance(output, dict) else "").strip()
         reason = str(state.get("last_error", "")).strip() or summary or "The pass did not finish."
         return {
             "id": f"roosta-engineer-failed-{stamp}",
             "project_ref": None,
             "title": "Dashboard engineer needs attention",
-            "why": ("The engineer is waiting for package approval." if package else
+            "why": ("The engineer cannot access its worker directory." if directory_unavailable else
+                    "The engineer is waiting for package approval." if package else
                     "The latest autonomous improvement pass failed, so no app change shipped."),
             "situation": reason[:240],
-            "opening_move": "Review the proposed package on Workers." if package else "Inspect the failed run and fix the blocker.",
+            "opening_move": (reason if directory_unavailable else "Review the proposed package on Workers."
+                             if package else "Inspect the failed run and fix the blocker."),
             "action_owner": "assistant",
             "action_label": "Review package" if package else "Diagnose failure",
             "action_type": "task",
@@ -702,7 +705,7 @@ def board_health(states: list[dict], now: datetime | None = None) -> dict:
         sid = s.get("id", "")
         sensor = sid in BOARD_SENSOR_IDS or s.get("sensor")
         reason = s.get("last_completed_error") if sensor else ""
-        if s.get("status") == "error" or pending_package(s):
+        if s.get("status") == "error" or pending_package(s) or s.get("package_directory_unavailable"):
             reason = s.get("last_error") or reason or "last run failed"
         if reason:
             errors.append(str(reason))

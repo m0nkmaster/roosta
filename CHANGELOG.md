@@ -2,6 +2,12 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.29.4 - 2026-12-03
+
+- Run now preserves granted Terminal commands and their outcomes. Workers wait for manual recovery if a connector changes during the final sign-in check.
+- Removing a worker while Roosta is stopped revokes its pending package offer. The Assistant board shows when a worker directory must be restored before package review.
+- Disconnecting an AI account saves its new identity revision before removing the credential, so a failed cleanup can be retried.
+
 ## 0.29.3 - 2026-12-03
 
 - Disconnecting an AI account invalidates open Terminal reviews. Every login-triggered worker retry verifies the approved connector and its sign-in before running.

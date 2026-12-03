@@ -3051,7 +3051,7 @@ def test_account_change_at_terminal_refuses_grant(tmp_path, monkeypatch, command
 
 
 @pytest.mark.parametrize("writer", [False, True])
-@pytest.mark.parametrize("change", ["definition", "signed out", "probe error"])
+@pytest.mark.parametrize("change", ["definition", "signed out", "probe error", "removed during probe", "replaced during probe"])
 def test_queued_login_retry_requires_current_connector(tmp_path, monkeypatch, command_account, change, writer):
     from dataclasses import replace
     from roosta import connectors
@@ -3060,6 +3060,12 @@ def test_queued_login_retry_requires_current_connector(tmp_path, monkeypatch, co
         status = "auth-failed"
         connector = connectors.Connector("gh", ["probe"], login="gh auth login")
         async def checker(_connector):
+            if status == "final probe":
+                if change == "removed during probe":
+                    del registry.by_id["gh"]
+                else:
+                    registry.by_id["gh"] = replace(connector, check=["different"])
+                return "auth-failed", ""
             return status, ""
 
         registry = connectors.Connectors([connector], checker=checker)
@@ -3073,6 +3079,8 @@ def test_queued_login_retry_requires_current_connector(tmp_path, monkeypatch, co
             nonlocal status
             if change == "definition":
                 registry.by_id["gh"] = replace(connector, check=["different"])
+            elif change.endswith("during probe"):
+                status = "final probe"
             else:
                 status = "auth-failed" if change == "signed out" else "error"
 
@@ -3103,6 +3111,10 @@ def test_queued_login_retry_requires_current_connector(tmp_path, monkeypatch, co
             await wait_until(lambda: dispatched or (state.status == "blocked" and not runner.is_queued(worker.id)))
             assert not dispatched
             assert "gh" in state.last_error and state.run_count == 0
+            if change.endswith("during probe"):
+                assert runner._load_state(worker).command_needs_manual_run
+                await asyncio.sleep(2 * runner._poll_interval)
+                assert not dispatched
         finally:
             await runner.stop()
 
@@ -3111,6 +3123,8 @@ def test_queued_login_retry_requires_current_connector(tmp_path, monkeypatch, co
 
 @pytest.mark.parametrize("restart", [False, True])
 def test_yaml_directory_link_outage_preserves_package_offer(tmp_path, monkeypatch, command_account, restart):
+    from roosta.board import board_health, roosta_engineer_item
+
     root = tmp_path / "workspace"
     target = root / "data"
     target.mkdir(parents=True)
@@ -3124,6 +3138,7 @@ def test_yaml_directory_link_outage_preserves_package_offer(tmp_path, monkeypatc
     runner = make_runner(tmp_path, [], None, task_loader=task_config.load_tasks)
     state = runner._load_state(worker)
     state.status = "blocked"
+    state.last_run = datetime.now(timezone.utc).isoformat()
     runner._offer_command(state, scheduler.execution_task(worker), ["npm", "install", "yaml"], "Read YAML")
     runner._save_state(state)
 
@@ -3136,7 +3151,13 @@ def test_yaml_directory_link_outage_preserves_package_offer(tmp_path, monkeypatc
                 assert runner.get_state(worker.id)["unblock"]
                 alias.unlink()
             await wait_until(lambda: worker.id in runner._dormant_offers)
-            assert not runner.get_state(worker.id)["unblock"]
+            blocked = runner.get_state(worker.id)
+            assert not blocked["unblock"] and blocked["status"] == "blocked"
+            failure, = board_health([blocked])["automation_failures"]
+            assert failure["reason"] == blocked["last_error"]
+            assert "directory" in failure["reason"]
+            card = roosta_engineer_item([dict(blocked, id="roosta-engineer")])
+            assert card["situation"] == failure["reason"] and card["action_label"] != "Review package"
             alias.symlink_to(target)
             await wait_until(lambda: runner.get_state(worker.id)["unblock"])
             restored = runner.get_state(worker.id)["unblock"]
@@ -3273,6 +3294,83 @@ def test_removed_worker_cannot_restore_ungranted_offer(tmp_path, monkeypatch, co
             assert not restored.unblock
             assert restored.run_count == 3
             assert restored.command_needs_manual_run == (offer_kind == "granted")
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("poll_before_result", [True, False])
+def test_manual_run_during_grant_preserves_unknown_outcome(tmp_path, monkeypatch, command_account, poll_before_result):
+    worker = task_config.TaskConfig(id="reader", skill="read", dir=str(tmp_path))
+    async def execute(task):
+        return "blocked", {"details": {"command": ["npm", "install", "yaml"]}}, "Read YAML", ""
+
+    runner = make_runner(tmp_path, [worker], execute)
+    monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+
+    async def review(argv, purpose, cwd, grant):
+        assert await grant()
+        runner.trigger(worker.id)
+        if poll_before_result:
+            await wait_until(lambda: not runner.is_queued(worker.id))
+        assert runner._load_state(worker).command_needs_manual_run
+        raise OSError("Terminal disconnected")
+
+    monkeypatch.setattr(scheduler.worker_terminal, "review", review)
+    async def scenario():
+        runner.start()
+        try:
+            state = runner._states[worker.id]
+            await wait_until(lambda: state.unblock)
+            result = await runner.review_command(worker.id, state.unblock["id"])
+            await asyncio.sleep(2 * runner._poll_interval)
+            saved = runner._load_state(worker)
+            assert result == saved.command_result == scheduler.UNCERTAIN_COMMAND
+            assert saved.command_needs_manual_run and saved.run_count == 1
+            assert not runner.is_queued(worker.id)
+        finally:
+            await runner.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("initial", ["absent", "unreadable"])
+def test_absent_cached_workers_reconciled_only_after_schedule_read(tmp_path, monkeypatch, command_account, initial):
+    tasks_file = tmp_path / "tasks.yaml"
+    monkeypatch.setattr(scheduler.paths, "TASKS_FILE", tasks_file)
+    monkeypatch.setattr(scheduler.paths, "WORKSPACE", tmp_path)
+    runner = make_runner(tmp_path, [], None)
+    runner._task_loader = None
+    schedule = "tasks:\n  - id: pending\n    skill: read\n  - id: granted\n    skill: read\n"
+    tasks_file.write_text(schedule)
+    workers = task_config.load_tasks()
+    tasks_file.unlink()
+    for worker in workers:
+        state = runner._load_state(worker)
+        state.run_count = 3
+        state.status = "blocked"
+        runner._offer_command(state, scheduler.execution_task(worker), ["npm", "install", "yaml"], "Read YAML")
+        if worker.id == "granted":
+            state.unblock["granted"] = True
+        runner._save_state(state)
+
+    async def scenario():
+        if initial == "absent":
+            tasks_file.write_text("tasks: []")
+        runner.start()
+        try:
+            if initial == "unreadable":
+                assert runner._load_state(workers[0]).unblock
+                tasks_file.write_text("tasks: []")
+                runner._spawn_new_tasks()
+            assert not json.loads((runner._cache_dir / "pending.json").read_text())["unblock"]
+            tasks_file.write_text(schedule)
+            runner._spawn_new_tasks()
+            for worker in workers:
+                state = runner._states[worker.id]
+                assert not state.unblock and state.run_count == 3
+                assert state.command_needs_manual_run == (worker.id == "granted")
         finally:
             await runner.stop()
 

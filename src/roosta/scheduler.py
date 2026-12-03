@@ -348,6 +348,8 @@ class TaskRunner:
         except (OSError, ValueError, TypeError, AttributeError, KeyError, yaml.YAMLError):
             log.warning("Cannot load tasks.yaml. Scheduling will resume after the file is repaired.")
             self._tasks = []
+        else:
+            self._revoke_absent_offers(self._tasks)
         self._running = True
         self._cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -526,6 +528,8 @@ class TaskRunner:
             if self._states.get(task_id) is state and state.unblock is offer:
                 offer.pop("reviewing", None)
                 offer["id"] = uuid.uuid4().hex
+                if offer.get("granted") and task_id in self._triggers:
+                    self._triggers[task_id].clear()
                 if result == UNCERTAIN_COMMAND:
                     state.last_error = result
                     state.command_needs_manual_run = True
@@ -560,7 +564,8 @@ class TaskRunner:
             self._command_retries.pop(task_id, None)
             if state and state.unblock.get("reviewing"):
                 state.unblock["id"] = uuid.uuid4().hex
-                state.command_result = ""
+                if not state.unblock.get("granted"):
+                    state.command_result = ""
             ev.set()  # already queued requests coalesce; running work is not run twice
         return True
 
@@ -682,10 +687,34 @@ class TaskRunner:
                 setattr(state, key, key in values)
         return self.get_state(task_id)
 
+    def _revoke_absent_offers(self, tasks):
+        configured = {task.id for task in tasks}
+        for path in self._cache_dir.glob("*.json"):
+            if path.stem in configured or path.is_symlink() or not path.is_file():
+                continue
+            state = self._states.get(path.stem)
+            if state is not None:
+                if ((state.unblock and not state.unblock.get("granted"))
+                        or state.id in self._dormant_offers):
+                    self._revoke_offer(state)
+                continue
+            try:
+                data = json.loads(path.read_text())
+                offer = data.get("unblock") if isinstance(data, dict) else None
+                if isinstance(offer, dict) and offer and not offer.get("granted"):
+                    self._pending_revocations.add(path.stem)
+                    data.update(unblock={}, command_result="")
+                    paths.write_json(path, data)
+                    self._pending_revocations.discard(path.stem)
+            except (OSError, ValueError):
+                log.warning("Could not reconcile cached proposals for %s", path.stem)
+
     def _spawn_new_tasks(self) -> None:
         """Start a loop for every task id in tasks.yaml that has none yet."""
         try:
-            for task in self._load_tasks():
+            tasks = self._load_tasks()
+            self._revoke_absent_offers(tasks)
+            for task in tasks:
                 if task.id not in self._states:
                     log.info("Config changed: new task %s, spawning", task.id)
                     self._spawn(task)
@@ -744,7 +773,11 @@ class TaskRunner:
         return (self._writer_holder or "") if task_id in self._writer_waiting else ""
 
     def _view(self, s: TaskState) -> dict:
-        return {**asdict(s), "run_id": self._active_runs[s.id][0] if s.id in self._active_runs else "",
+        view = asdict(s)
+        if s.id in self._dormant_offers:
+            view.update(package_directory_unavailable=True,
+                        last_error="Restore the worker directory to review the package command.")
+        return {**view, "run_id": self._active_runs[s.id][0] if s.id in self._active_runs else "",
                 "queued": self.is_queued(s.id), "waiting_behind": self.waiting_behind(s.id)}
 
     def get_states(self) -> list[dict]:
@@ -793,6 +826,9 @@ class TaskRunner:
             state.status = "error"
             state.command_needs_manual_run = True
             state.last_error = state.command_result = UNCERTAIN_COMMAND
+            return state
+        if state.id in self._pending_revocations:
+            self._revoke_offer(state)
             return state
         if isinstance(saved, dict) and saved.get("reviewing"):
             state.command_result = "Review interrupted. Check Terminal before trying again."
@@ -880,7 +916,8 @@ class TaskRunner:
                     self._withdraw_offer(state, bound)
             elif task_id in self._dormant_offers:
                 self._restore_offer(task, state, self._dormant_offers[task_id])
-            if task_id in self._pending_revocations or task_id in self._dormant_offers:
+            if (task_id in self._pending_revocations or task_id in self._dormant_offers
+                    or state.unblock.get("granted")):
                 self._triggers[task_id].clear()
                 await self._wait_or_trigger(task_id, self._poll_interval)
                 continue
@@ -965,7 +1002,8 @@ class TaskRunner:
             # A login retry probes its approved connector at dispatch, after any writer wait.
             requires = [cid for cid in task.requires if not retry or cid != retry["connector"]]
             down = await registry.signed_out(requires) if registry is not None and requires else []
-            if state.unblock.get("reviewing") and not self.is_queued(task_id):
+            if (state.command_needs_manual_run or state.unblock.get("granted")
+                    or (state.unblock.get("reviewing") and not self.is_queued(task_id))):
                 continue
             if not triggered and self.is_queued(task_id):
                 continue
@@ -1056,7 +1094,7 @@ class TaskRunner:
                     if not verified:
                         self._triggers[task_id].clear()
                         state.status = "blocked"
-                        state.command_needs_manual_run = verdict != "auth-failed"
+                        state.command_needs_manual_run = registry.by_id.get(cid) != definition or verdict != "auth-failed"
                         state.command_result = state.last_error = f"Check the {cid} connector and its sign-in before retrying."
                         self._save_state(state)
                         continue
