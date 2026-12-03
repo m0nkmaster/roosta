@@ -377,13 +377,15 @@ class TaskRunner:
         active = self._active_runs.get(task_id)
         if not active or active[0] != run_id or active[1].done():
             return "This run has already ended."
-        _, run, finished, _ = active
+        _, run, finished, loop = active
+        if loop.cancelling():
+            return "This run has already ended."
         if not run.cancelling():
             run.cancel()
         done, _ = await asyncio.wait({finished}, timeout=10)
         if not done:
             return "The worker is still running."
-        if run.cancelled() and self._running:
+        if run.cancelled():
             if finished.result() == "activity write failed":
                 raise OSError("Interrupted worker state was saved. Its terminal activity record could not be saved.")
             if finished.result() != "interrupted":
@@ -769,7 +771,7 @@ class TaskRunner:
         try:
             status, output, error, session_id = await run
         except asyncio.CancelledError as exc:
-            if not self._running:
+            if asyncio.current_task().cancelling():
                 raise
             status, error = "interrupted", ""
             session_id = exc.session_id if isinstance(exc, WorkerInterrupted) else ""

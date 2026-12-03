@@ -1100,12 +1100,20 @@ class ChatRouter:
             if events is not None:
                 events.put_nowait({**event, "item_id": item_id, "run_id": run_id})
 
+        progress_ids = {"run_id": run_id}
+        if attempt_id := item.get("attempt_id"):
+            progress_ids["attempt_id"] = attempt_id
+        if submitted_id := item.get("submitted_item_id"):
+            progress_ids["submitted_item_id"] = submitted_id
+        if receipt := item.get("invocation_receipt"):
+            progress_ids["draft_token"] = receipt.partition(":")[0]
+
         def progress(label: str) -> None:
-            snapshot = {"run_id": run_id, "label": label}
+            snapshot = {**progress_ids, "label": label}
             if self.active_progress.get(item_id) == snapshot:
                 return
             self.active_progress[item_id] = snapshot
-            publish({"kind": "progress", "label": label})
+            publish({"kind": "progress", **snapshot})
 
         async def produce() -> bool | None:
             owner = worker_processes.WorkerProcesses()
@@ -1133,7 +1141,7 @@ class ChatRouter:
                     else:
                         if event["kind"] == "text":
                             partial.append(event["text"])
-                            self.active_progress[item_id] = {"run_id": run_id, "label": "Writing reply"}
+                            self.active_progress[item_id] = {**progress_ids, "label": "Writing reply"}
                         else:
                             self.active_progress.pop(item_id, None)
                         publish(event)

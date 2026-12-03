@@ -2,6 +2,12 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.27.3 - 2026-12-03
+
+- Cancelling a worker records the interruption in Activity and keeps its next run on schedule, even if Roosta shuts down during cleanup.
+- The submitting Assistant tab can cancel a skill or project run while its AI session is starting.
+- Document chats accept paths up to 500 characters and stream replies when opened through a document alias.
+- Reopening a document chat keeps its transcript, draft and selected files when the original path becomes a link to another document. A rejected send leaves the draft ready to edit.
 ## 0.28.0 - 2026-12-02
 
 - Hide the Assistant’s inbox and chats to give the current conversation more room. Showing the list again keeps your place, draft and streaming reply. Screen readers get the current panel widths and resize limits when you toggle the list.

@@ -84,8 +84,8 @@ from roosta.task_config import (
 )
 from roosta.pulse import build_pulse, project_brief, review_project
 from roosta.usage import UsageStore
-from roosta.workspace import (SOURCE_SUFFIXES, build_catalogue, context_documents, markdown_path, markdown_title,
-                              read_document, resolve_workspace_text, source_as_markdown, split_front_matter)
+from roosta.workspace import (MAX_DOCUMENT_PATH, SOURCE_SUFFIXES, build_catalogue, context_documents, markdown_path, markdown_title,
+                              read_document, resolve_workspace_markdown, resolve_workspace_text, source_as_markdown, split_front_matter)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger(__name__)
@@ -1168,6 +1168,12 @@ async def api_board_chat(body: dict, request: Request = None):
         return chat_unavailable()
     if not isinstance(body, dict) or "item_id" not in body:
         return JSONResponse({"error": "need item_id"}, status_code=400)
+    if "attempt_id" in body:
+        attempt_id = body["attempt_id"]
+        if not isinstance(attempt_id, str) or not re.fullmatch(r"[a-zA-Z0-9-]{1,80}", attempt_id):
+            return JSONResponse({"error": "Invalid attempt ID."}, status_code=400)
+    else:
+        attempt_id = uuid.uuid4().hex
     item_id = str(body["item_id"])
     if item_id == AI_SETUP_ITEM_ID or (
         (setup_item(board) or {}).get("id") == AI_SETUP_ITEM_ID
@@ -1180,6 +1186,8 @@ async def api_board_chat(body: dict, request: Request = None):
         item = {**GENERAL_CHAT_ITEM, "id": item_id}
     elif item_id.startswith(DOCUMENT_CHAT_PREFIX):
         # Likewise a document thread is opened from the viewer, not the rail.
+        if len(item_id) > len(DOCUMENT_CHAT_PREFIX) + MAX_DOCUMENT_PATH:
+            return JSONResponse({"error": "document not found"}, status_code=404)
         if "invocation" in body and body.get("draft_token") is not None:
             relative = markdown_path(item_id[len(DOCUMENT_CHAT_PREFIX):])
             if relative:
@@ -1262,6 +1270,8 @@ async def api_board_chat(body: dict, request: Request = None):
                 item_id = item["id"]
                 if response := invocation_guard():
                     return response
+    if body.get("canonical_document") is True and item["id"] != body["item_id"]:
+        return JSONResponse({"error": "The document path changed. Reopen the document to start its chat."}, status_code=409)
     if item_id.startswith(WORKER_CHAT_PREFIX):
         # A 1:1 with a worker, opened from its Office dossier or its Workers row.
         item = worker_chat_item(item_id, load_tasks_map(),
@@ -1310,6 +1320,9 @@ async def api_board_chat(body: dict, request: Request = None):
         if item.get("voice"):
             selected["voice"] = item["voice"] + "\n\n" + selected["voice"]
         item = {**item, **selected}
+    item = {**item, "attempt_id": attempt_id}
+    if item["id"].startswith(DOCUMENT_CHAT_PREFIX) and body["item_id"] != item["id"]:
+        item["submitted_item_id"] = body["item_id"]
     try:
         handle = chat_router.start_turn(item["id"], item, str(body.get("message", "")))
     except ChatShuttingDown as exc:
@@ -1606,9 +1619,25 @@ async def api_workspace_reveal():
     return {"opened": str(paths.WORKSPACE)}
 
 
+@app.head("/assistant", include_in_schema=False)
 @app.get("/assistant")
-async def assistant_page():
-    return FileResponse(pages.page_file("assistant"))
+async def assistant_page(request: Request):
+    headers = {}
+    item = next(iter(request.query_params.getlist("item")), "")
+    if item.startswith(DOCUMENT_CHAT_PREFIX):
+        path = item[len(DOCUMENT_CHAT_PREFIX):]
+        if len(path) > MAX_DOCUMENT_PATH:
+            raise HTTPException(404, "document not found")
+        try:
+            target = resolve_workspace_markdown(path)
+            canonical = DOCUMENT_CHAT_PREFIX + target.relative_to(paths.WORKSPACE.resolve()).as_posix()
+            history = ConversationHistoryStore(CHAT_HISTORY_FILE, workspace=paths.WORKSPACE)
+            if canonical != item and not history.read(item, strict=True):
+                query = request.url.include_query_params(item=canonical).query
+                headers = {"Content-Location": f"/assistant?{query}", "Cache-Control": "no-store"}
+        except (ValueError, OSError, RuntimeError):
+            pass  # Keep the submitted ID available for draft recovery.
+    return FileResponse(pages.page_file("assistant"), headers=headers)
 
 
 @app.get("/api/pulse")

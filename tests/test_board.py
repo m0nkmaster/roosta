@@ -2236,12 +2236,148 @@ def test_thinking_dots_animate_only_when_motion_is_allowed():
     assert re.findall(r'content:"(.*?)"', frames) == [".", "..", "..."]
 
 
-def test_chat_progress_js_rejects_stale_events_and_clears_on_terminal():
+def test_document_pane_stays_with_canonical_chat_after_alias_retargets(tmp_path, monkeypatch, fake_chat_connection):
+    from httpx import ASGITransport, AsyncClient
+    from test_chat_context import router_at
+
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
+    monkeypatch.setattr(appmod, "chat_router", router_at(tmp_path))
+    monkeypatch.setattr(appmod, "CHAT_HISTORY_FILE", tmp_path / "history.json")
+    monkeypatch.setattr(appmod, "ARCHIVED_CHATS_FILE", tmp_path / "archived.json")
+
+    async def stream(run, prompt):
+        yield json.dumps({"type": "assistant", "timestamp_ms": 1,
+                          "message": {"content": [{"type": "text", "text": "Received."}]}})
+
+    monkeypatch.setattr(cmod.ai_backend, "stream", stream)
+    alias = tmp_path / "current.md"
+    for day in ("monday", "tuesday"):
+        (tmp_path / f"{day}.md").write_text(day)
+    alias.write_text("original")
+
+    async def scenario():
+        async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url="http://localhost",
+                               follow_redirects=True) as client:
+            link = "/assistant?item=doc:current.md&file=a.md&file=b.md"
+            original = await client.get(link)
+            assert original.status_code == 200 and "Content-Location" not in original.headers
+            alias.unlink()
+            (tmp_path / "plain.txt").write_text("private contents")
+            alias.symlink_to("plain.txt")
+            recovery = await client.get(link)
+            assert recovery.status_code == 200 and recovery.url == original.url
+            assert "startAssistant()" in recovery.text and "Content-Location" not in recovery.headers
+            assert "Content-Location" not in (await client.head(link)).headers
+            refused = await client.post("/api/board/chat", json={
+                "item_id": "doc:current.md", "message": "Unsent draft", "canonical_document": True})
+            assert refused.status_code == 404
+            alias.unlink()
+            alias.symlink_to("monday.md")
+            pane = await client.get(link)
+            assert pane.status_code == 200 and pane.url.params.get_list("file") == ["a.md", "b.md"]
+            assert pane.url.params["item"] == "doc:current.md"
+            lookup = await client.head(link)
+            assert lookup.status_code == 200 and not lookup.content
+            canonical = pane.url.join(lookup.headers["Content-Location"])
+            assert canonical.params.get_list("file") == ["a.md", "b.md"]
+            thread = canonical.params["item"]
+            refused = await client.post("/api/board/chat", json={
+                "item_id": pane.url.params["item"], "message": "Unsent draft", "canonical_document": True})
+            assert refused.status_code == 409
+            assert thread == "doc:monday.md"
+
+            async def submit(item, message):
+                response = await client.post("/api/board/chat", json={
+                    "item_id": item, "message": message, "canonical_document": True})
+                assert response.status_code == 200
+                events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+                assert not [event for event in events if event["kind"] == "error"], events
+                assert {event["item_id"] for event in events} == {item}
+
+            await submit(thread, "First")
+            alias.unlink()
+            alias.symlink_to("tuesday.md")
+            other = pane.url.join((await client.head(link)).headers["Content-Location"]).params["item"]
+            assert other == "doc:tuesday.md"
+            await submit(other, "Separate")
+            await submit(thread, "Follow-up")
+
+            reload = await client.get(canonical)
+            assert reload.status_code == 200 and reload.url == canonical
+            poll = await client.get("/api/board", params={"thread": reload.url.params["item"]})
+            histories = poll.json()["chat_histories"]
+            assert list(histories) == [thread]
+            assert [row["text"] for row in histories[thread]] == ["First", "Received.", "Follow-up", "Received."]
+
+            archived = await client.post("/api/chats/archive", json={"item_id": thread})
+            assert archived.json() == {"archived": True}
+            (tmp_path / "monday.md").unlink()
+            (tmp_path / "monday.md").symlink_to("tuesday.md")
+            restored = await client.post("/api/chats/restore", json={"item_id": thread})
+            assert restored.json() == {"restored": True}
+            reopened = await client.get("/assistant", params={"item": thread})
+            assert reopened.status_code == 200 and reopened.url.params["item"] == thread
+            assert "Content-Location" not in (await client.head(reopened.url)).headers
+            poll = await client.get("/api/board", params={"thread": reopened.url.params["item"]})
+            assert poll.json()["chat_histories"] == histories
+            refused = await client.post("/api/board/chat", json={
+                "item_id": thread, "message": "Follow-up", "canonical_document": True})
+            assert refused.status_code == 409
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stored", ["{", "[]", '{"doc:current.md":[{}]}', None, "external-link"])
+def test_document_alias_keeps_submitted_id_on_history_read_failure(tmp_path, monkeypatch, stored):
+    from fastapi.testclient import TestClient
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", workspace)
+    history = workspace / "history.json"
+    monkeypatch.setattr(appmod, "CHAT_HISTORY_FILE", history)
+    if stored is None:
+        history.mkdir()  # A real read error, independent of file permissions.
+    elif stored == "external-link":
+        outside = tmp_path / "external.json"
+        outside.write_text("{}")
+        history.symlink_to(outside)
+    else:
+        history.write_text(stored)
+    (workspace / "current.md").symlink_to("target.md")
+    (workspace / "target.md").write_text("target")
+    client = TestClient(appmod.app, base_url="http://localhost")
+    for method in (client.get, client.head):
+        response = method("/assistant?item=doc:current.md", follow_redirects=False)
+        assert response.status_code == 200 and "Content-Location" not in response.headers
+
+
+def test_chat_progress_js_rejects_stale_events_and_clears_on_terminal(monkeypatch, tmp_path):
+    from test_chat_context import router_at
+
     node = shutil.which("node")
     if not node:
         pytest.skip("node not available")
     html = (Path(cmod.__file__).parent / "static" / "assistant.html").read_text()
     handle = re.search(r"function handle\(id,ev,ai\)\{.*?\n\}", html, re.S).group()
+    (tmp_path / "plan.md").write_text("# Plan")
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
+    monkeypatch.setattr(appmod, "chat_router", router_at(tmp_path))
+
+    async def reply(*args):
+        yield {"kind": "text", "text": "Received."}
+        yield {"kind": "reply_end"}
+
+    monkeypatch.setattr(appmod.chat_router, "run_turn", reply)
+
+    async def document_stream():
+        response = await appmod.api_board_chat(
+            {"item_id": "doc:plan.md", "message": "Review", "attempt_id": "this-tab"})
+        assert response.status_code == 200
+        return [json.loads(chunk.removeprefix("data: ")) async for chunk in response.body_iterator]
+
+    events = asyncio.run(document_stream())
+    assert {ev["item_id"] for ev in events} == {"doc:plan.md"}
     js = _reply_progress_js(html) + handle + """
 const assert=require('node:assert/strict'), chats={};
 const convo=id=>chats[id], scrollLog=()=>{}, md=s=>s, esc=s=>s, visibleReply=s=>s;
@@ -2249,11 +2385,25 @@ function start(id){
   let status=statusNode(); status.remove=()=>{status=null;};
   const bubble={innerHTML:'',insertAdjacentHTML(_,s){this.innerHTML+=s;},
     hasChildNodes(){return !!this.innerHTML;}};
-  const ai={_raw:'',querySelector:s=>s==='.bubble'?bubble:status};
+  const ai={_raw:'',_attemptId:id,querySelector:s=>s==='.bubble'?bubble:status};
   chats[id]={stream:ai,historyCount:0};
   return ai;
 }
-const send=(ai,id,run,kind,data={})=>handle(id,{item_id:id,run_id:run,kind,...data},ai);
+const id='doc:plan.md', activeId=id, refreshCancelTurn=()=>{}, pane=start(id), events=JSON.parse(process.argv[1]);
+pane._attemptId='this-tab';
+const first=events[0];
+handle(id,{...first,attempt_id:'another-tab'},pane);
+handle(id,{...first,submitted_item_id:'doc:elsewhere.md'},pane);
+assert.equal(pane._run,undefined);
+handle(id,first,pane);
+assert.equal(pane._run,first.run_id);
+handle(id,{...first,item_id:'doc:other.md',kind:'text',text:'foreign'},pane);
+handle(id,{...first,run_id:'other-run',kind:'text',text:'stale'},pane);
+for(const ev of events.slice(1)) handle(id,ev,pane);
+assert.equal(pane.querySelector('.bubble').innerHTML,'Received.');
+assert.ok(pane._closed);
+assert.equal(chats[id].historyCount,1);
+const send=(ai,id,run,kind,data={})=>handle(id,{item_id:id,run_id:run,attempt_id:ai._attemptId,kind,...data},ai);
 const a=start('a'), b=start('b');
 send(a,'a','one','progress',{label:'Tool started · Read'});
 send(b,'b','other','progress',{label:'Reply running'});
@@ -2282,7 +2432,7 @@ send(next,'b','new','progress',{label:'late'});
 assert.equal(next.querySelector('.reply-progress'),null);
 assert.match(next.querySelector('.bubble').innerHTML,/Reply stopped/);
 """
-    subprocess.run([node, "-e", js], check=True)
+    subprocess.run([node, "-e", js, json.dumps(events)], check=True)
 
 
 def test_idle_poll_does_not_yank_chat_scroll():
@@ -3246,6 +3396,36 @@ def test_board_chat_starts_a_document_thread_off_the_rail(monkeypatch, tmp_path,
     missing = asyncio.run(appmod.api_board_chat(
         {"item_id": "doc:notes/nope.md", "message": "hello"}))
     assert missing.status_code == 404
+
+
+@pytest.mark.parametrize("length", range(497, 501))
+def test_viewable_document_path_opens_chat_at_limit(monkeypatch, tmp_path, length):
+    path = ("a" * 248 + "/").ljust(length - 3, "b") + ".md"
+    target = tmp_path / path
+    target.parent.mkdir()
+    target.write_text("# Plan")
+    router = _StandingChatRouter()
+    monkeypatch.setattr(appmod, "chat_router", router)
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
+    assert asyncio.run(appmod.api_workspace_document(path)).status_code == 200
+    response = asyncio.run(appmod.api_board_chat({"item_id": "doc:" + path, "message": "Review"}))
+    assert response.status_code == 200
+    assert router.turn[0] == "doc:" + path
+
+
+@pytest.mark.parametrize("path", ["a" * 498 + ".md", "./plan.md".ljust(501)])
+def test_board_chat_rejects_oversized_document_alias_before_progress(monkeypatch, path):
+    router = _StandingChatRouter()
+    monkeypatch.setattr(appmod, "chat_router", router)
+    monkeypatch.setattr(appmod, "setup_item", lambda board: None)
+    monkeypatch.setattr(appmod, "document_chat_item", lambda _: pytest.fail("resolved oversized alias"))
+    alias = "doc:" + path
+
+    response = asyncio.run(appmod.api_board_chat({"item_id": alias, "message": "Summarise this."}))
+
+    assert response.status_code == 404
+    assert json.loads(response.body) == {"error": "document not found"}
+    assert router.turn is None  # Board and SSE progress both originate in the turn.
 
 
 def _worker_workspace(tmp_path):

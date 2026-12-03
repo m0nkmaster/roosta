@@ -31,7 +31,11 @@ starting `assistant/` are under the workspace's `.roosta/state/`. Also see
 - **Documents can open their own chat.** The viewer's *Chat about this* opens
   `/assistant?item=doc:<workspace path>`, a persistent standing thread like `person:` (no Close or
   Not now). `document_chat_item` resolves it through `resolve_workspace_markdown`, so an invented or
-  escaping path 404s, and sets `project_ref` when the document sits under `projects/<slug>/`.
+  escaping path 404s on document lookup. The submitted path has a 500-character limit before trimming, excluding `doc:`.
+  Opening a saved chat keeps the submitted ID and its transcript. On an alias, the browser follows the validated canonical URL only when a successful history read finds no conversation and the submitted ID has no local draft, skill, context or uploads.
+  An unavailable document or invalid history path keeps the submitted ID for local draft recovery. Workspace links preserve saved text and context on the chosen ID. Returning from the attachment picker replaces or clears context on the ID that opened it, even if its document alias now points elsewhere.
+  The pane polls history with that ID. Sending returns 409 if the path now resolves to a different document. The composer keeps its text and pending uploads until the server accepts the send.
+  The item sets `project_ref` when the document sits under `projects/<slug>/`.
 
 - **The chat shows its document alongside.** `showDocPane` in `static/assistant.html` renders the
   first linked workspace document (a `doc:` thread's own path, or an item's first `documents` entry) in a
@@ -132,7 +136,7 @@ or invoking a harness. Existing conversations keep their history.
   `start_turn` owns the run in a background task and puts events on a queue consumed by SSE, so
   changing page or losing the browser stream cannot cancel the model process. `GET /api/board`
   exposes active item ids and `chat_progress`, keyed by item id with the current `run_id` and
-  display `label`. SSE events carry both ids. A transient `progress` event reports running
+  display `label`. Each browser submission sends a fresh `attempt_id` (1–80 ASCII letters, digits or hyphens). The chat route generates one when omitted and echoes the admitted attempt in board and streamed progress. An invocation’s `draft_token` stays stable across replay attempts and is also included in board progress. When a submitted document ID differs from the resolved item key, progress includes `submitted_item_id`. The submitting pane accepts progress for its own item, attempt and run. Cancel reply is disabled while the displayed pane differs from the selected conversation. An already-open More menu can acquire a target only for the submission attempt it opened on, as soon as its first matching stream progress arrives. Cancellation uses the resolved key and run ID. SSE events carry both ids. A transient `progress` event reports running
   status, tool activity or an explicit harness tool summary. Streamed and polled generic progress
   displays as “Thinking” with decorative dots that stay still under reduced motion. Specific
   labels such as tool activity and “Writing reply” stay static. Tool inputs, results and reasoning
