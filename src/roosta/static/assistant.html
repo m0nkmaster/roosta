@@ -309,11 +309,18 @@ function assistantLinkHref(href){
 }
 // The user's own message: same sanitised Markdown, keeping every line break they typed.
 const userMd=source=>md(source,false,true);
-function md(source,copyBlocks=true,breaks=false){
+let userParser;
+function md(source,copyBlocks=true,userMessage=false){
   try{
     const template=document.createElement('template');
+    if(userMessage) userParser??=new marked.Marked({
+      breaks:true,
+      tokenizer:{html(){},tag(){}}, // Keep block and inline HTML as ordinary Markdown text.
+      // The boundary between blocks already accounts for the first newline.
+      renderer:{space:({raw})=>'<br>'.repeat(raw.match(/\n/g).length-1)}
+    });
     // Markdown can parse the middle of a literal <<<STATE>>> as an HTML tag.
-    template.innerHTML=marked.parse(String(source||''),{breaks}).replace(
+    template.innerHTML=(userMessage?userParser:marked).parse(String(source||'')).replace(
       /(?:<|&lt;){2}<(STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>(?:>|&gt;){2}/g,'&lt;&lt;&lt;$1&gt;&gt;&gt;');
     [...template.content.querySelectorAll('*')].forEach(element=>{
       if(!allowedMarkdownTags.has(element.tagName)){

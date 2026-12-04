@@ -1741,20 +1741,27 @@ def test_user_messages_render_markdown_with_their_line_breaks():
     assert "role==='ai'?md(message.text):userMd(message.text)" in assistant
     helpers = assistant[assistant.index("const userMd="):assistant.index("const escAttr=")]
     js = """
-const calls=[], allowedMarkdownTags=new Set();
+let options;
+const allowedMarkdownTags=new Set();
 const esc=s=>String(s).replace(/</g,'&lt;');
-const marked={parse:(source,options)=>{ calls.push(options); return source; }};
+const marked={parse:source=>source, Marked:class {
+  constructor(config){ options=config; }
+  parse(source){ return marked.parse(source); }
+}};
 const document={createElement:()=>({content:{querySelectorAll:()=>[]}})};
 """ + helpers + """
 const html=userMd(process.argv[1]);
 marked.parse=()=>{ throw new Error('offline'); };
-console.log(JSON.stringify([html, calls, userMd('<b>a</b>\\nb'), md('x')]));
+console.log(JSON.stringify([html, options.breaks,
+  options.tokenizer.html('<filename>')===undefined, options.tokenizer.tag('<filename>')===undefined,
+  options.renderer.space({raw:'\\n \\n\\n\\n'}), userMd('<b>a</b>\\nb'), md('x')]));
 """
     result = subprocess.run([node, "-e", js, "**Bold**\nnext line"],
                             capture_output=True, text=True, check=True)
-    html, calls, fallback, reply = json.loads(result.stdout)
+    html, breaks, literal_block, literal_inline, blank_lines, fallback, reply = json.loads(result.stdout)
     assert html == "**Bold**\nnext line"
-    assert calls == [{"breaks": True}]
+    assert breaks and literal_block and literal_inline
+    assert blank_lines == "<br><br><br>"
     assert fallback == "&lt;b>a&lt;/b><br>b"
     assert reply == "x"
 
