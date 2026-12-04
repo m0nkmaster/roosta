@@ -43,6 +43,9 @@ class TaskConfig:
     precheck: str = ""  # cheap command; exit 1 means nothing changed, so skip the model run
     idle_timeout: float = 0   # override TASK_IDLE_TIMEOUT for this task (0 = default)
     max_timeout: float = 0    # override TASK_MAX_TIMEOUT for this task (0 = default)
+    configured_dir: str = ""  # YAML path before resolving directory symlinks
+    configured_connection: str | None = None  # original selection once bound at dispatch
+    identity_revision: str = ""  # bound at dispatch, never read from tasks.yaml
 
 
 @dataclass
@@ -64,6 +67,9 @@ class TaskState:
     sensor: bool = False
     requires: list[str] = field(default_factory=list)
     status: str = "idle"  # idle, running, success, error, auth-failed, blocked
+    unblock: dict = field(default_factory=dict)
+    command_needs_manual_run: bool = False
+    command_result: str = ""
     last_run: str = ""
     last_duration: float = 0.0
     verified_at: str = ""  # most recent successful run or unchanged-input check
@@ -406,18 +412,30 @@ def _task_flag(task: dict, key: str) -> bool:
     return False
 
 
-def load_tasks() -> list[TaskConfig]:
+def load_tasks(*, missing_ok: bool = True) -> list[TaskConfig]:
+    tasks = read_task_list()
+    if tasks is None and not missing_ok:
+        raise ValueError("tasks.yaml must contain a list of tasks")
+    return tasks or []
+
+
+def read_task_list() -> list[TaskConfig] | None:
+    """Distinguish an unavailable schedule from an explicitly empty one."""
     if not paths.TASKS_FILE.is_file():
-        log.warning("No tasks.yaml found at %s", paths.TASKS_FILE)
-        return []
+        return None
     with open(paths.TASKS_FILE) as f:
         data = yaml.safe_load(f)
+    if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
+        return None
     tasks = []
-    for t in data.get("tasks") or []:
+    for t in data["tasks"]:
         if t.get("script"):
             log.warning("Task %s has a 'script:' key; script tasks are no longer supported", t.get("id"))
             continue
-        working_dir = str((paths.WORKSPACE / Path(t.get("dir", ".")).expanduser()).resolve())
+        if not isinstance(t.get("id"), str) or not t["id"]:
+            return None
+        configured_dir = t.get("dir", ".")
+        working_dir = str((paths.WORKSPACE / Path(configured_dir).expanduser()).resolve())
         custom_description = str(t.get("description", "") or "").strip()
         connection = str(t.get("connection") or "")
         for key in OBSOLETE_PRIVILEGE_FIELDS:
@@ -436,6 +454,7 @@ def load_tasks() -> list[TaskConfig]:
             custom_description=custom_description,
             interval=t.get("interval", 1800),
             dir=working_dir,
+            configured_dir=configured_dir,
             connection=connection,
             model=str(t.get("model") or ""),
             run_at=t.get("run_at", ""),

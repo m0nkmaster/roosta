@@ -11,6 +11,7 @@ from roosta import ai_runtime, paths
 
 CONNECTIONS_FILE = paths.STATE_DIR / "ai-connections.json"
 CONNECTIONS_DIR = paths.STATE_DIR / "ai-connections"
+CONNECTION_ID = re.compile(r"[0-9a-f]{32}")
 PROVIDERS = {
     "openai": {"label": "OpenAI", "billing": "OpenAI API (separate from ChatGPT subscriptions)",
                "key_url": "https://platform.openai.com/api-keys"},
@@ -32,12 +33,12 @@ def engine(provider: str) -> str:
 
 
 def selected_model(provider: str) -> str:
-    choice = load().get("model_choice", {})
+    choice = _read_settings().get("model_choice", {})
     return choice.get("model", "") if choice.get("provider") == provider else ""
 
 
 def selected_effort(provider: str, model: str) -> str:
-    choice = load().get("model_choice", {})
+    choice = _read_settings().get("model_choice", {})
     return choice.get("effort", "") if (choice.get("provider"), choice.get("model")) == (provider, model) else ""
 
 
@@ -52,18 +53,38 @@ def default_model(provider: str, *, general: bool = False) -> str:
     return ai_runtime.default_model(provider)
 
 
-def load() -> dict:
+def _read_settings(*, missing_ok: bool = True) -> dict:
     try:
         data = json.loads(CONNECTIONS_FILE.read_text())
     except FileNotFoundError:
-        return {"default": "", "connections": []}
+        if missing_ok:
+            return {"default": "", "connections": []}
+        raise
     except (OSError, ValueError) as exc:
         raise ValueError("AI connection settings cannot be read; restore the file before changing accounts") from exc
     if not isinstance(data, dict) or not isinstance(data.get("connections"), list):
         raise ValueError("Invalid AI connection settings")
+    return data
+
+
+def _validate_account(connection):
+    if (not isinstance(connection, dict) or not isinstance(connection.get("id"), str)
+            or not CONNECTION_ID.fullmatch(connection["id"])
+            or not isinstance(connection.get("provider"), str) or connection["provider"] not in PROVIDERS):
+        raise ValueError("Invalid AI connection settings")
+    connection.pop("model", None)
+
+
+def load() -> dict:
+    return _validate_settings(_read_settings())
+
+
+def _validate_settings(data: dict) -> dict:
+    default = data.get("default", "")
+    if not isinstance(default, str) or (default and not CONNECTION_ID.fullmatch(default)):
+        raise ValueError("Invalid AI connection settings")
     for connection in data["connections"]:
-        if isinstance(connection, dict):
-            connection.pop("model", None)
+        _validate_account(connection)
     return data
 
 
@@ -73,7 +94,7 @@ def save(data: dict) -> None:
 
 
 def directory(connection_id: str) -> Path:
-    if not re.fullmatch(r"[0-9a-f]{32}", connection_id):
+    if not CONNECTION_ID.fullmatch(connection_id):
         raise ValueError("Invalid connection id")
     root = CONNECTIONS_DIR.resolve()
     destination = root / connection_id
@@ -86,14 +107,23 @@ class MissingConnection(ValueError):
     """The selected account has no record in Settings."""
 
 
-def get(connection_id: str = "", *, connected: bool = True) -> dict:
-    data = load()
-    selected = data.get("default", "") if connection_id in ("", "default") else connection_id
-    connection = next((c for c in data["connections"] if c.get("id") == selected), None)
+def get(connection_id: str = "", *, connected: bool = True, require_settings: bool = False) -> dict:
+    follows_default = connection_id in ("", "default")
+    if require_settings:
+        data = _read_settings(missing_ok=False)
+        if follows_default:
+            _validate_settings(data)
+    else:
+        data = load() if follows_default else _read_settings()
+    selected = data.get("default", "") if follows_default else connection_id
+    connection = next((c for c in data["connections"] if isinstance(c, dict) and c.get("id") == selected), None)
     if connection is None:
         raise MissingConnection("Choose an AI connection in Settings")
+    _validate_account(connection)
     directory(connection["id"])
     if connected and not connection.get("connected"):
+        if not isinstance(connection.get("label"), str):
+            raise ValueError("Invalid AI connection settings")
         raise ValueError(f"{connection['label']} is disconnected; reconnect it or choose a replacement in Settings")
     engine(connection["provider"])
     return dict(connection)
@@ -145,7 +175,9 @@ def credential(connection: dict) -> str:
 def forget_credential(connection: dict) -> None:
     """Remove an API-key account's secret from the OS credential store."""
     if connection["auth"] == "api_key":
-        _keyring().delete_password("Roosta AI", connection["credential_ref"])
+        store = _keyring()
+        if store.get_password("Roosta AI", connection["credential_ref"]) is not None:
+            store.delete_password("Roosta AI", connection["credential_ref"])
 
 
 def create(body: dict) -> dict:
@@ -215,6 +247,10 @@ def update(connection_id: str, **changes) -> dict:
     connection = next((c for c in data["connections"] if c["id"] == connection_id), None)
     if connection is None:
         raise ValueError("Unknown connection")
+    if changes.get("connected") is False and connection.get("connected"):
+        connection["identity_revision"] = uuid.uuid4().hex
+    if changes.get("connected") is True:
+        connection.pop("credential_cleanup_pending", None)
     connection.update(changes)
     connection.pop("model", None)
     save(data)
@@ -241,9 +277,9 @@ def change(connection_id: str, body: dict) -> dict:
     if connection["auth"] == "api_key" and not connection["connected"] and not key.strip():
         raise ValueError("Enter an API key to reconnect this account")
     # Invalidate before replacing a credential, so a failed save cannot leave a tested flag.
-    update(connection_id, tested=False)
     if key.strip():
         if connection["auth"] != "api_key":
             raise ValueError("This connection uses official account sign-in")
+        update(connection_id, tested=False, identity_revision=uuid.uuid4().hex)
         _keyring().set_password("Roosta AI", connection["credential_ref"], key.strip())
-    return update(connection_id, label=label.strip(), connected=True)
+    return update(connection_id, label=label.strip(), connected=True, tested=False)
