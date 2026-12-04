@@ -2,6 +2,8 @@
 import asyncio
 import json
 import os
+import re
+import subprocess
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -540,7 +542,8 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
         nonlocal run_first
         async with AsyncClient(transport=ASGITransport(app=appmod.app), base_url='http://localhost') as client:
             async def post(**changes):
-                return await client.post('/api/board/chat', json={**body, **changes})
+                return await client.post('/api/board/chat', json={**body, **changes},
+                                         headers={'Roosta-Submission-Id': 'a' * 32})
 
             if failure_point == 'history_failure':
                 def disk_full(*args):
@@ -560,8 +563,52 @@ def test_failed_invocation_replay(catalogue, monkeypatch, fake_chat_connection, 
                 if failure_point == 'cancel_document':
                     assert progress['submitted_item_id'] == body['item_id']
                     assert body['item_id'] not in board['chat_progress']
-                run_id = progress['run_id']
-                cancelled = await client.post(f'/api/board/chat/{run_id}/cancel', json={'item_id': item})
+                html = (Path(appmod.__file__).parent / 'static/assistant.html').read_text()
+                menu = re.search(r'function refreshCancelTurn\(.*?\n\}', html, re.S)[0]
+                click = re.search(r'if\(cancelTurn\) cancelTurn.onclick=.*?\n  \};', html, re.S)[0]
+                request = subprocess.check_output(['node', '-e', menu + """
+const assert=require('node:assert/strict'), activeId=process.argv[2], stream={};
+const convos={[activeId]:{stream}}, chatProgress=JSON.parse(process.argv[1]);
+let expanded=false, hidden=true;
+const cancel={dataset:{},classList:{toggle(_,v){hidden=v;}}};
+const toggle={dataset:{paneId:activeId},getAttribute:()=>String(expanded),classList:{toggle(){}}};
+const document={getElementById:id=>id==='cancel-turn'?cancel:toggle,
+  createElement:()=>({setAttribute(){},remove(){}})}, isHireId=()=>false;
+const id=activeId, cancelTurn=cancel, contextToggle={focus(){}}, c={log:{appendChild(){}}};
+function setContextMenu(){} function scrollLog(){} function load(){}
+async function fetch(url,options){
+  process.stdout.write(JSON.stringify([url,JSON.parse(options.body)]));
+  return {ok:true};
+}
+""" + click + """
+const [item,progress]=Object.entries(chatProgress)[0];
+const {submission_id,...legacy}=progress; // PR #95 runner snapshot during provider setup.
+chatProgress[item]=legacy;
+stream._attemptId='other'; stream._submissionId='b'.repeat(32);
+refreshCancelTurn(); assert.ok(hidden);
+stream._attemptId='first-tab';
+chatProgress[item]={...legacy,submitted_item_id:'doc:elsewhere.md'};
+refreshCancelTurn(); assert.ok(hidden);
+chatProgress[item]=legacy;
+expanded=true;
+refreshCancelTurn(); assert.equal(hidden,false);
+assert.equal(cancel.dataset.itemId,item); assert.equal(cancel.dataset.run,progress.run_id);
+expanded=false;
+chatProgress[item]=progress;
+stream._attemptId='other';
+refreshCancelTurn(); assert.ok(hidden);
+stream._attemptId='first-tab'; refreshCancelTurn(); assert.ok(hidden);
+expanded=true;
+stream._submissionId='a'.repeat(32);
+refreshCancelTurn(); assert.equal(hidden,false);
+const target={...cancel.dataset};
+cancel.onclick();
+chatProgress[target.itemId].run_id='later';
+refreshCancelTurn(); assert.ok(hidden); assert.deepEqual(cancel.dataset,target);
+""", json.dumps(board['chat_progress']), body['item_id']], text=True)
+                url, payload = json.loads(request)
+                assert payload == {'item_id': item}
+                cancelled = await client.post(url, json=payload)
                 assert cancelled.json() == {'cancelled': True}
                 first = await submitting
             else:

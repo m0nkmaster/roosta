@@ -1079,7 +1079,7 @@ class ChatRouter:
         self._message_queues.clear()
         return [*self._active_runs.values(), *self._sending]
 
-    def start_turn(self, item_id: str, item: dict, message: str) -> TurnHandle:
+    def start_turn(self, item_id: str, item: dict, message: str, *, submission_id: str = "") -> TurnHandle:
         """Start a turn immediately, or queue it until the current turn finishes."""
         if self.shutdown_requested:
             raise ChatShuttingDown("Chat router is shutting down. Your message was not started. Retry after restart.")
@@ -1089,10 +1089,11 @@ class ChatRouter:
             queue.append((item, message))
             return TurnHandle(queued=True, position=len(queue))
         events = asyncio.Queue()
-        self._launch_turn(item_id, item, message, events)
+        self._launch_turn(item_id, item, message, events, submission_id=submission_id)
         return TurnHandle(events=events)
 
-    def _launch_turn(self, item_id: str, item: dict, message: str, events: asyncio.Queue | None = None) -> None:
+    def _launch_turn(self, item_id: str, item: dict, message: str, events: asyncio.Queue | None = None,
+                     *, submission_id: str = "") -> None:
         """Queued turns update the same board snapshot without buffering an unread stream."""
         run_id = uuid.uuid4().hex[:12]
 
@@ -1101,6 +1102,8 @@ class ChatRouter:
                 events.put_nowait({**event, "item_id": item_id, "run_id": run_id})
 
         progress_ids = {"run_id": run_id}
+        if submission_id:
+            progress_ids["submission_id"] = submission_id
         if attempt_id := item.get("attempt_id"):
             progress_ids["attempt_id"] = attempt_id
         if submitted_id := item.get("submitted_item_id"):

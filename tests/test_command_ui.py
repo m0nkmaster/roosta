@@ -53,8 +53,8 @@ window.fetch=async (url,options={})=>{
     if(chatStatus===0)throw Error('Response lost');
     if(chatStatus===204)return new Response(null,{status:204});
     if(chatStatus!==200)return {ok:false,status:chatStatus,json:async()=>({error:'Rejected invocation',retry_token:retryToken})};
-    const events=streamEvents ?? [{kind:'progress',label:'Thinking',attempt_id:body.attempt_id}, {kind:'text',text:'Fixture result'}, {kind:'_close'}];
-    return new Response(events.map(ev=>'data: '+JSON.stringify({...ev,item_id:body.item_id,run_id:'fixture-run'})+'\n\n').join(''),{status:200,headers:{'Content-Type':'text/event-stream'}});
+    const events=[{kind:'progress',label:'Thinking'}, ...(streamEvents ?? [{kind:'text',text:'Fixture result'}, {kind:'_close'}])];
+    return new Response(events.map(ev=>'data: '+JSON.stringify({...ev,item_id:body.item_id,run_id:'fixture-run',attempt_id:body.attempt_id})+'\n\n').join(''),{status:200,headers:{'Content-Type':'text/event-stream'}});
   }
   return {ok:true,json:async()=>value};
 };
@@ -1139,17 +1139,21 @@ const c={historyCount:0,seeded:true,log:{
 }};
 const convos={chat:c},load=()=>{}; // The board is unavailable.
 let confirmed=false, offline=false, stream=false, replay=false, calls=0;
-const attempts=[];
+const attempts=[], submissions=new Set();
 const retireDraft=()=>{},setPendingUploads=()=>{};
 const streamBody=(id,res,ai)=>handle(id,{kind:'error',item_id:id,run_id:'r',
   invocation_failure:{error:'Stream failed'},payload:{reason:'Stream failed'}},ai);
 const fetch=async(_,options)=>{
   calls++;
+  const submission=options.headers['Roosta-Submission-Id'];
+  assert.match(submission,/^[a-f0-9]{32}$/);
+  assert.equal(c.stream._submissionId,submission);
+  assert.ok(!submissions.has(submission)); submissions.add(submission);
   if(calls===1){
     refreshCancelTurn();expanded=true;
     chatProgress.chat={run_id:'stale',draft_token:'draft',attempt_id:'other-tab'};
     refreshCancelTurn();assert.ok(cancel.hidden);
-    chatProgress.chat={run_id:'current',draft_token:'draft',attempt_id:JSON.parse(options.body).attempt_id};
+    chatProgress.chat={run_id:'current',draft_token:'draft',submission_id:submission,attempt_id:JSON.parse(options.body).attempt_id};
     refreshCancelTurn();assert.equal(cancel.hidden,false);assert.equal(cancel.dataset.run,'current');
     chatProgress.chat.run_id='replacement';
     refreshCancelTurn();assert.ok(cancel.hidden);assert.equal(cancel.dataset.run,'current');

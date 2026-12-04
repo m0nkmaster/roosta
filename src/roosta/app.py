@@ -1324,7 +1324,13 @@ async def api_board_chat(body: dict, request: Request = None):
                  "path": Path(file["path"]).relative_to(workspace).as_posix()
                          if Path(file["path"]).is_relative_to(workspace) else file["path"]}
                 for file in files]}
+    turn_options = {}
     if "invocation" in body:
+        submission_id = request.headers.get("Roosta-Submission-Id")
+        if submission_id is not None:
+            if not re.fullmatch(r"[a-f0-9]{32}", submission_id):
+                return JSONResponse({"error": "Invalid submission ID."}, status_code=400)
+            turn_options["submission_id"] = submission_id
         message = body.get("message")
         if not isinstance(message, str) or not message.strip() or len(message) > 16000:
             return JSONResponse({"error": "Provide a task or context (up to 16000 characters)."}, status_code=400)
@@ -1349,7 +1355,7 @@ async def api_board_chat(body: dict, request: Request = None):
     if item["id"].startswith(DOCUMENT_CHAT_PREFIX) and body["item_id"] != item["id"]:
         item["submitted_item_id"] = body["item_id"]
     try:
-        handle = chat_router.start_turn(item["id"], item, str(body.get("message", "")))
+        handle = chat_router.start_turn(item["id"], item, str(body.get("message", "")), **turn_options)
     except ChatShuttingDown as exc:
         return JSONResponse({"error": str(exc)}, status_code=503)
     if handle.queued:

@@ -24,7 +24,7 @@ files without replacing existing configuration.
   and can run whenever their own schedule fires, including alongside a writer. `is_queued()`
   reports true for a task whose trigger fired but is still waiting on the writer lock.
 
-Workers can cancel the current execution using its activity ID. A stale ID cannot cancel a later run. A confirmed stop records `interrupted` in the cache and activity feed, releases the writer lock and leaves the poll loop on its normal schedule. Carried output keeps its board ordering time in `output_at` while `last_run` records the interruption. Sensor health retains the last completed failure reason across retries, interruptions and cache reloads. A successful run or unchanged-input check clears that reason and advances `verified_at`. If saving the interruption fails, the endpoint returns HTTP 500, Activity reports an error, and the runner attempts to cache that error. If the cache save succeeds but the terminal activity append fails, the endpoint returns HTTP 500 and keeps the saved interruption. Interrupted activity retains the allocated provider session ID for transcript lookup. Queued manual triggers still have their own cancellation endpoint.
+Workers can cancel the current execution using its activity ID. A stale ID cannot cancel a later run. A confirmed stop records `interrupted` in the cache and activity feed, releases the writer lock and leaves the poll loop on its normal schedule. Shutdown joins an already requested cancellation through its cache and Activity writes. Carried output keeps its board ordering time in `output_at` while `last_run` records the interruption. A cancelled retry preserves the prior maintenance failure and the original engineer failure card ID. Sensor health retains the last completed failure reason across retries, interruptions and cache reloads. A successful run or unchanged-input check clears that reason and advances `verified_at`. If saving the interruption fails, the endpoint returns HTTP 500, Activity reports an error, and the runner attempts to cache that error. The fallback keeps the carried feed’s original `output_at` and records the failure time in `last_failure_at` for the engineer card ID. If the cache save succeeds but the terminal activity append fails, the endpoint returns HTTP 500 and keeps the saved interruption. Interrupted activity retains the allocated provider session ID for transcript lookup. Queued manual triggers still have their own cancellation endpoint.
 
 - **Every worker runs on an AI connection.** A task's `connection:` names one; unset follows the
   default chosen in Settings, bound once after the writer queue. On upgrade, check each worker’s
@@ -54,7 +54,12 @@ Workers can cancel the current execution using its activity ID. A stale ID canno
   "presumed hung" error, compare its `duration` with wall time before blaming the skill.
 
 - **Task loops are supervised.** `_supervised_loop` records an error and restarts the task's poll
-  loop after an unexpected exception. If a task looks stuck, check `runner.log` for "poll loop crashed".
+  loop after an unexpected exception. Repeated polls with the same exception type and message keep the
+  first failure timestamp until recovery or a changed diagnostic. Engineer failure IDs use its full
+  precision and a hash of the saved diagnostic so distinct failures can share a clock reading.
+  For older caches the runner retains the original minute-based failure timestamp in `legacy_failure_at`
+  across retries and cancellation. The first repeated YAML error from such a cache is matched using
+  the saved exception arguments, ignoring PyYAML mark addresses. If a task looks stuck, check `runner.log` for "poll loop crashed".
 
 - **Missed weekly slots catch up once.** Daily `run_at` tasks already run later the same day. A
   `days_of_week` task whose latest scheduled slot passed while the runner was down runs once on the
