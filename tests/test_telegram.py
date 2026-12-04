@@ -300,7 +300,7 @@ def test_startup_preserves_claim_when_history_parent_becomes_linked(tmp_path, se
     transcript = outside / history.name
     transcript.write_text("{}")
     monkeypatch.setattr(paths, "WORKSPACE", workspace)
-    monkeypatch.setattr(app, "CHAT_HISTORY_FILE", history)
+    monkeypatch.setattr(app, "history_store", app.ConversationHistoryStore(history, workspace=workspace))
     monkeypatch.setattr(app, "chat_router", None)
     backoff = AsyncMock(side_effect=asyncio.CancelledError)
     monkeypatch.setattr(tg, "backoff", backoff)
@@ -391,7 +391,7 @@ def server(tmp_path, binding, monkeypatch):
     router = chat.ChatRouter(chat.SessionMap(tmp_path / "sessions"), str(tmp_path), persistent_history=history)
     monkeypatch.setattr(paths, "WORKSPACE", tmp_path)
     monkeypatch.setattr(app, "chat_router", router)
-    monkeypatch.setattr(app, "CHAT_HISTORY_FILE", tmp_path / "history.json")
+    monkeypatch.setattr(app, "history_store", app.ConversationHistoryStore(tmp_path / "history.json"))
     monkeypatch.setattr(app.skills, "migrate", lambda *_: [])
     monkeypatch.setattr(app, "prune_cursor_session_stores", Mock())
     monkeypatch.setattr(app.activity, "compact", Mock())

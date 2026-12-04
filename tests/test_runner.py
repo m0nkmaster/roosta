@@ -4340,3 +4340,25 @@ def test_worker_removed_during_readiness(tmp_path, change):
         assert calls == []
         assert not (tmp_path / "cache/worker.json").exists()
     asyncio.run(scenario())
+
+
+# Wednesday 2026-12-02 09:00 UTC; the task's slot is 08:00 on Mondays.
+_WED = datetime(2026, 12, 2, 9, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("task, last_run, retry_at, expected", [
+    (dict(run_at="10:00"), "", "", 60),                                  # before today's slot
+    (dict(run_at="08:00"), "2026-12-02T08:30:00+00:00", "", 60),         # already ran today
+    (dict(run_at="08:00"), "2026-12-01T08:00:00+00:00", "", None),       # due
+    (dict(interval=3600), "2026-12-02T08:30:00+00:00", "", 60),          # interval not elapsed
+    (dict(interval=3600), "2026-12-02T07:59:00+00:00", "", None),
+    (dict(weekdays_only=True), "", "", None),
+    (dict(days_of_week=["monday"], run_at="08:00"), "", "", 300),        # off day, never ran
+    (dict(days_of_week=["monday"], run_at="08:00"), "2026-11-23T08:00:00+00:00", "", None),  # missed Monday
+    (dict(days_of_week=["monday"], run_at="08:00"), "2026-11-23T08:00:00+00:00",
+     "2026-12-02T09:30:00+00:00", 60),                                   # a pending retry outranks catch-up
+    (dict(interval=3600), "2026-12-02T08:59:00+00:00", "2026-12-02T08:00:00+00:00", None),  # retry due
+])
+def test_schedule_wait(task, last_run, retry_at, expected):
+    config = task_config.TaskConfig(id="t", skill="s", **task)
+    assert scheduler.schedule_wait(config, last_run, retry_at, _WED, 60, 300) == expected

@@ -111,9 +111,9 @@ def remember_workspace(target: Path, config: Path | None = None) -> None:
     write_config({"workspace": str(target)}, config)
 
 
-def remember_address(host: str, port: int, config: Path | None = None) -> None:
-    """Record the address a bare `roosta start` binds to."""
-    write_config({"host": host, "port": port}, config)
+def remember_port(port: int, config: Path | None = None) -> None:
+    """Record the port a bare `roosta start` binds to."""
+    write_config({"port": port}, config)
 
 
 def notifications_enabled(config: Path | None = None) -> bool:
@@ -130,13 +130,10 @@ def default_workspace() -> str:
     return read_config().get("workspace") or "."
 
 
-def default_address() -> tuple[str, int]:
-    """Saved host and port for `roosta start`, ignoring anything invalid."""
-    data = read_config()
-    host, port = data.get("host"), data.get("port")
-    host = host.strip() if isinstance(host, str) and host.strip() else "127.0.0.1"
-    port = port if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535 else DEFAULT_PORT
-    return host, port
+def default_port() -> int:
+    """Saved port for `roosta start`, ignoring anything invalid."""
+    port = read_config().get("port")
+    return port if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535 else DEFAULT_PORT
 
 
 def init(target: Path, adopt: bool = False, check: bool = True, initialise_git: bool = True, *, output=None) -> int:
@@ -186,7 +183,7 @@ def init(target: Path, adopt: bool = False, check: bool = True, initialise_git: 
 # --- start ---
 
 
-def start(workspace: Path, host: str, port: int) -> int:
+def start(workspace: Path, port: int) -> int:
     workspace = workspace.expanduser().resolve()
     if not (workspace / ".roosta").is_dir():
         print(f"{workspace} is not a Roosta workspace. Run `roosta init {workspace}` first.")
@@ -195,14 +192,15 @@ def start(workspace: Path, host: str, port: int) -> int:
     os.environ["ROOSTA_WORKSPACE"] = str(workspace)
     # Runs and chats inherit this, so skills can reach the runner on whatever port it uses.
     os.environ["ROOSTA_PORT"] = str(port)
-    os.environ["ROOSTA_HOST"] = host
     os.chdir(workspace)
     import uvicorn
     from roosta.app import RoostaServer, app
 
-    print(f"Roosta {__version__}: http://{host}:{port}/assistant  (workspace {workspace})")
+    print(f"Roosta {__version__}: http://127.0.0.1:{port}/assistant  (workspace {workspace})")
+    # Loopback only: anyone who reaches this server can start a chat, and chats run commands.
     # Leave lifespan cleanup time before the desktop kills its child at five seconds.
-    config = uvicorn.Config(app, host=host, port=port, log_level="info", timeout_graceful_shutdown=1)
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="info", access_log=False,
+                            timeout_graceful_shutdown=1)
     server = RoostaServer(config)
     try:
         server.run()
@@ -352,7 +350,6 @@ def main(argv: list[str] | None = None) -> int:
 
     p_start = sub.add_parser("start", help="run the assistant in the foreground")
     p_start.add_argument("--workspace", default=None, help="default: the last workspace you initialised")
-    p_start.add_argument("--host", default=None, help="default: the saved address, else 127.0.0.1")
     p_start.add_argument("--port", type=int, default=None, help=f"default: the saved port, else {DEFAULT_PORT}")
 
     telegram = sub.add_parser("telegram", help="manage private Telegram chat")
@@ -425,8 +422,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "init":
         return init(Path(args.directory), adopt=args.adopt, check=not args.skip_checks, initialise_git=not args.no_git)
     if args.command == "start":
-        saved_host, saved_port = default_address()
-        return start(Path(args.workspace or default_workspace()), args.host or saved_host, args.port or saved_port)
+        return start(Path(args.workspace or default_workspace()), args.port or default_port())
     if args.command == "telegram":
         workspace = Path(args.workspace or default_workspace()).expanduser().resolve()
         os.environ["ROOSTA_WORKSPACE"] = str(workspace)
@@ -438,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
         import httpx
 
         try:
-            port = int(os.environ.get("ROOSTA_PORT") or default_address()[1])
+            port = int(os.environ.get("ROOSTA_PORT") or default_port())
             if not 1 <= port <= 65535:
                 raise ValueError("port must be between 1 and 65535")
             response = httpx.get(f"http://127.0.0.1:{port}/api/{args.resource}",

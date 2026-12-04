@@ -1,13 +1,11 @@
 (() => {
   const $ = id => document.getElementById(id);
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|::1|\[::1\])$/i;
-  const WILDCARD = /^(0\.0\.0\.0|::|\[::\])$/;
   const FOLDER_ICON = '<svg class="control-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
   const SECOND_SENTENCE = 'Running chats and workers finish first if you wait for them; each workspace keeps its own history and settings.';
   let state, panel = null;
   let browser = {listing: null, error: '', loading: false};
-  let draft = {git: true, name: 'workspace', host: '', port: '', confirm: false};
+  let draft = {git: true, name: 'workspace', port: ''};
   const busy = new Set();
   const notes = {};
   async function request(url, body) {
@@ -23,8 +21,6 @@
     return data;
   }
   const code = text => `<code>${esc(text)}</code>`;
-  const hostPort = (host, port) => (host.includes(':') && !host.startsWith('[') ? `[${host}]` : host) + ':' + port;
-  const openHost = host => WILDCARD.test(host) ? '127.0.0.1' : host;
   const parentOf = path => path.replace(/\/[^/]+\/?$/, '') || '/';
   const desktop = () => state.managed_by === 'desktop';
   const note = key => notes[key] ? `<div class="ws-note ${notes[key].error ? 'text-danger' : 'text-secondary'}" role="status" aria-live="polite">${notes[key].html}</div>` : '';
@@ -133,20 +129,17 @@
   }
   function addressRow() {
     const s = state;
-    const copy = [`Roosta is open at ${code('http://' + hostPort(s.host, s.port))}. Change it only if another device needs to reach Roosta.`];
-    if ((s.saved_host && s.saved_host !== s.host) || (s.saved_port && s.saved_port !== s.port))
-      copy.push(`Changes to ${code('http://' + hostPort(s.saved_host || s.host, s.saved_port || s.port))} the next time you run ${code('roosta start')}.`);
+    const copy = [`Roosta is open at ${code('http://127.0.0.1:' + s.port)}, on this computer only.`];
+    if (s.saved_port && s.saved_port !== s.port)
+      copy.push(`Changes to port ${esc(s.saved_port)} the next time you run ${code('roosta start')}.`);
     let form = '';
     if (panel === 'address') {
-      const network = draft.host.trim() !== '' && !LOOPBACK.test(draft.host.trim());
       form = `<div class="ws-panel"><div class="row g-2">
-        <div class="col-sm-8"><label class="form-label" for="addr-host">Host</label><input class="form-control" id="addr-host" data-draft="host" autocomplete="off" spellcheck="false" value="${esc(draft.host)}"></div>
         <div class="col-sm-4"><label class="form-label" for="addr-port">Port</label><input class="form-control" id="addr-port" data-draft="port" type="number" min="1024" max="65535" value="${esc(draft.port)}"></div></div>
-        <p class="text-secondary small mt-2 mb-0">Used the next time ${code('roosta start')} runs without --host or --port. Keep 127.0.0.1 unless other devices need to reach Roosta.</p>
-        <label class="form-check mt-2 mb-0" id="addr-confirm-wrap" ${network ? '' : 'hidden'}><input class="form-check-input" type="checkbox" data-draft="confirm" ${draft.confirm ? 'checked' : ''}><span class="form-check-label">Anyone on your network will be able to open Roosta, read your workspace and start chats. I understand.</span></label>
-        <div class="ws-panel-actions">${button('submit-address', 'Save address', 'btn-primary')}${button('cancel', 'Cancel', 'btn-ghost-secondary')}</div></div>`;
+        <p class="text-secondary small mt-2 mb-0">Used the next time ${code('roosta start')} runs without --port.</p>
+        <div class="ws-panel-actions">${button('submit-address', 'Save port', 'btn-primary')}${button('cancel', 'Cancel', 'btn-ghost-secondary')}</div></div>`;
     }
-    return row('address', 'Web address', copy, panel === 'address' ? '' : button('address', 'Change'), form);
+    return row('address', 'Port', copy, panel === 'address' ? '' : button('address', 'Change'), form);
   }
   function render() {
     const s = state, remembered = s.remembered && s.remembered !== s.workspace;
@@ -184,7 +177,7 @@
     ++browseGeneration;
     panel = name; browser = {listing: null, error: '', loading: false};
     delete notes.folder; delete notes.address;
-    if (name === 'address') { draft.host = state.saved_host || state.host; draft.port = state.saved_port || state.port; draft.confirm = false; }
+    if (name === 'address') draft.port = state.saved_port || state.port;
     render();
     if (name === 'open') browse(parentOf(state.workspace));
     if (name === 'new') browse('');
@@ -204,9 +197,9 @@
           : `Stop Roosta and run ${code('roosta start')} to switch. ${SECOND_SENTENCE}`;
         notes.folder = {html: result.restart_required ? tail : 'That is already your workspace.'};
       } else if (name === 'submit-address') {
-        const result = await request('/api/settings/address', {host: draft.host.trim(), port: Number(draft.port), confirm_network: draft.confirm});
-        state.saved_host = result.saved_host; state.saved_port = result.saved_port; panel = null;
-        notes.address = {html: `Saved. Stop Roosta and start it again, then open ${code('http://' + hostPort(openHost(result.saved_host), result.saved_port) + '/settings')}.`};
+        const result = await request('/api/settings/address', {port: Number(draft.port)});
+        state.saved_port = result.saved_port; panel = null;
+        notes.address = {html: `Saved. Stop Roosta and start it again, then open ${code('http://127.0.0.1:' + result.saved_port + '/settings')}.`};
       } else if (name === 'service') {
         const result = await request('/api/settings/service', {});
         state.service = result.service;
@@ -240,10 +233,6 @@
     const key = event.target.dataset.draft;
     if (!key) return;
     draft[key] = event.target.type === 'checkbox' ? event.target.checked : event.target.value;
-    if (key === 'host') {
-      const wrap = $('addr-confirm-wrap'), host = draft.host.trim();
-      wrap.hidden = host === '' || LOOPBACK.test(host);
-    }
   });
   (async () => {
     try { state = await request('/api/settings/workspace'); render(); }

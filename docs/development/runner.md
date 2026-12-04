@@ -97,17 +97,17 @@ Workers can cancel the current execution using its activity ID. A stale ID canno
 
 ## Host check
 
-Every request must name an IP literal, `localhost` or the saved `ROOSTA_HOST` in its `Host`
-header (`trusted_host` in `app.py`). This blocks DNS rebinding, where a web page points its own
-domain at 127.0.0.1 and then calls the API as if it were same-origin. A machine name such as
-`studio.local` works only when it is the saved host.
+The runner binds only to 127.0.0.1: anyone who reaches it can start a chat, and chats run
+commands. Every request must name `127.0.0.1`, `localhost` or `::1` in its `Host` header
+(`LOCAL_HOSTS` in `app.py`). This blocks DNS rebinding, where a web page points its own domain
+at 127.0.0.1 and then calls the API as if it were same-origin.
 
 ## Settings endpoints for the CLI
 
 `/api/settings/workspace` (GET, POST select/create/adopt), `/api/settings/address`,
 `/api/settings/service` reuse `cli.py`. They are
 local-only and same-origin like `/api/ai/*` (`local_ai_settings`), return `Cache-Control: no-store`,
-and never restart or switch workspace in-process: they record `workspace`, `host` and `port` in
+and never restart or switch workspace in-process: they record `workspace` and `port` in
 `~/.config/roosta/config.json` for the next `roosta start`, which uses flags first, then config,
 then `127.0.0.1:7667`. The service endpoint only writes the unit file, like `roosta service install`,
 and is refused when `ASSISTANT_DESKTOP=1` (the desktop app always passes both address flags and

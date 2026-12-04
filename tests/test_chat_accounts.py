@@ -129,7 +129,7 @@ def test_unavailable_recovery_preserves_state(tmp_path, chat_accounts, condition
         router._paused["draft"] = {"connection": MISSING_ACCOUNT, "item_id": "item"}
     else:
         router._sending[object()] = "item"
-    paths = (path, topics._path, history._path)
+    paths = (path, topics.path, history._path)
     original = [p.read_bytes() for p in paths]
 
     async def turn():

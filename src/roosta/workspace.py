@@ -20,17 +20,16 @@ MAX_CONTEXT_FILES = 8
 MAX_CONTEXT_BYTES = 192 * 1024
 
 
+# The one front-matter rule: a YAML block between `---` lines at the very top, LF or CRLF.
+FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
+
+
 def markdown_title(content: str, stem: str) -> str:
     """Resolve a display title from frontmatter, first heading, or filename."""
-    if content.startswith("---"):
-        end = content.find("\n---", 3)
-        if end != -1:
-            for line in content[3:end].splitlines():
-                if line.strip().startswith("title:"):
-                    title = line.split(":", 1)[1].strip().strip("\"'")
-                    if title:
-                        return title
-    heading = re.search(r"^#\s+(.+)$", content, re.MULTILINE)
+    title = metadata(content).get("title")
+    if isinstance(title, str) and title.strip():
+        return plain_text(title)
+    heading = re.search(r"^#\s+(.+)$", strip_frontmatter(content), re.MULTILINE)
     if heading:
         return heading.group(1).strip()
     return stem.replace("-", " ").title()
@@ -45,14 +44,12 @@ def plain_text(value: str) -> str:
 
 def strip_frontmatter(content: str) -> str:
     """Return the document body with any frontmatter block removed."""
-    if not content.startswith("---"):
-        return content
-    end = content.find("\n---", 3)
-    return content if end == -1 else content[end + 4:]
+    match = FRONT_MATTER.match(content)
+    return content[match.end():] if match else content
 
 
 def metadata(content: str) -> dict:
-    match = re.match(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", content, re.S)
+    match = FRONT_MATTER.match(content)
     if not match:
         return {}
     try:
@@ -276,7 +273,7 @@ def catalogue_files(root: Path) -> tuple[list[dict], int]:
                 skipped += 1
                 continue
             front = metadata(content)
-            title = plain_text(front["title"]) if isinstance(front.get("title"), str) and front["title"].strip() else markdown_title(strip_frontmatter(content), candidate.stem)
+            title = markdown_title(content, candidate.stem)
             files.append({"path": canonical.as_posix(), "title": title,
                           "text": content, "size": size, "modified": modified,
                           "summary": document_summary(content, front),
@@ -331,27 +328,6 @@ def markdown_path(raw) -> str | None:
     return path.as_posix()
 
 
-def resolve_workspace_markdown(raw_path: str, root: Path | None = None) -> Path:
-    """Resolve an allowlisted Markdown path without permitting workspace escape."""
-    relative = markdown_path(raw_path)
-    if relative is None:
-        raise ValueError("invalid document path")
-    workspace = (root or paths.WORKSPACE).resolve()
-    # SECURITY-REVIEW: the path comes from a query parameter. It is constrained
-    # to a relative Markdown path, resolved, and the resolved path must pass the
-    # same rule, so a symlink cannot reach `.roosta/state`, `private/` or a non-Markdown file.
-    target = (workspace / relative).resolve()
-    try:
-        canonical = target.relative_to(workspace)
-    except ValueError as exc:
-        raise ValueError("invalid document path") from exc
-    if markdown_path(canonical.as_posix()) is None:
-        raise ValueError("invalid document path")
-    if not target.is_file():
-        raise FileNotFoundError("document not found")
-    return target
-
-
 # Plain-text files a chat reply may link (a Confluence storage body, a CSV); shown as source.
 SOURCE_SUFFIXES = {".html", ".txt", ".json", ".yaml", ".yml", ".csv"}
 
@@ -373,28 +349,34 @@ def _viewable_parts(parts: tuple[str, ...]) -> bool:
     return is_workspace_config(parts) or not any(part.startswith(".") for part in parts)
 
 
-def resolve_workspace_text(raw_path: str, root: Path | None = None) -> Path:
-    """Resolve a workspace Markdown document, an allowlisted plain-text file, or `.roosta/` config."""
+def _resolve_workspace_file(raw_path, root: Path | None, allowed) -> Path:
     path = Path(str(raw_path or "").strip())
-    suffixes = SOURCE_SUFFIXES | {".md"}
-    if path.suffix.lower() not in suffixes:
-        raise ValueError("invalid document path")
-    if len(str(path)) > MAX_DOCUMENT_PATH or path.is_absolute() or not _viewable_parts(path.parts):
+    if len(str(path)) > MAX_DOCUMENT_PATH or path.is_absolute() or not allowed(path):
         raise ValueError("invalid document path")
     workspace = (root or paths.WORKSPACE).resolve()
-    # SECURITY-REVIEW: same containment check as resolve_workspace_markdown. Dotfiles stay
-    # hidden (.env, .git, .claude) except `.roosta/` config; `.roosta/state/` holds runtime
-    # caches and agent configs with tokens, so it is refused, including via a symlink.
+    # SECURITY-REVIEW: the path comes from a request. It must pass `allowed` both as given and
+    # once resolved, so a symlink cannot reach `.roosta/state`, `private/`, a dotfile or another type.
     target = (workspace / path).resolve()
     try:
         relative = target.relative_to(workspace)
     except ValueError as exc:
         raise ValueError("invalid document path") from exc
-    if not _viewable_parts(relative.parts) or target.suffix.lower() not in suffixes:
+    if not allowed(relative):
         raise ValueError("invalid document path")
     if not target.is_file():
         raise FileNotFoundError("document not found")
     return target
+
+
+def resolve_workspace_markdown(raw_path: str, root: Path | None = None) -> Path:
+    """Resolve an allowlisted Markdown path without permitting workspace escape."""
+    return _resolve_workspace_file(raw_path, root, lambda p: markdown_path(p.as_posix()) is not None)
+
+
+def resolve_workspace_text(raw_path: str, root: Path | None = None) -> Path:
+    """Resolve a workspace Markdown document, an allowlisted plain-text file, or `.roosta/` config."""
+    return _resolve_workspace_file(raw_path, root, lambda p: p.suffix.lower() in SOURCE_SUFFIXES | {".md"}
+                                   and _viewable_parts(p.parts))
 
 
 def source_as_markdown(content: str, suffix: str) -> str:
@@ -409,21 +391,15 @@ def split_front_matter(content: str) -> tuple[str, list[list[str]]]:
 
     Marked would otherwise render the block as a rule plus a setext heading.
     """
-    match = re.match(r"\A---\s*\n(.*?)\n---[ \t]*(?:\n|\Z)", content, re.DOTALL)
-    if not match:
-        return content, []
-    try:
-        metadata = yaml.safe_load(match.group(1))
-    except yaml.YAMLError:
-        return content, []
-    if not isinstance(metadata, dict):
+    front = metadata(content)
+    if not front:
         return content, []
     properties = []
-    for key, value in metadata.items():
+    for key, value in front.items():
         if isinstance(value, list):
             value = ", ".join(str(v) for v in value if not isinstance(v, (dict, list)))
         elif isinstance(value, dict) or value is None:
             continue
         if str(value).strip():
             properties.append([str(key), str(value)])
-    return content[match.end():].lstrip("\n"), properties
+    return strip_frontmatter(content).lstrip("\r\n"), properties

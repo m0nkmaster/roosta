@@ -1794,6 +1794,7 @@ def test_workspace_document_endpoint_splits_front_matter_into_properties(monkeyp
     assert body["content"] == "# Heading\n\nBody"
     assert body["properties"] == [["title", "Team OKRs"], ["status", "active"], ["tags", "okr, planning"]]
     assert workspace.split_front_matter("---\n: [bad\n---\nBody") == ("---\n: [bad\n---\nBody", [])
+    assert workspace.split_front_matter("---\r\ntitle: T\r\n---\r\n\r\nBody") == ("Body", [["title", "T"]])
 
 
 def test_board_feed_attaches_draft_document_to_matching_assistant_item():
@@ -2213,7 +2214,7 @@ def test_document_pane_stays_with_canonical_chat_after_alias_retargets(tmp_path,
 
     monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
     monkeypatch.setattr(appmod, "chat_router", router_at(tmp_path))
-    monkeypatch.setattr(appmod, "CHAT_HISTORY_FILE", tmp_path / "history.json")
+    monkeypatch.setattr(appmod, "history_store", appmod.ConversationHistoryStore(tmp_path / "history.json"))
     monkeypatch.setattr(appmod, "ARCHIVED_CHATS_FILE", tmp_path / "archived.json")
 
     async def stream(run, prompt):
@@ -2306,7 +2307,7 @@ def test_document_alias_keeps_submitted_id_on_history_read_failure(tmp_path, mon
     workspace.mkdir()
     monkeypatch.setattr(appmod.paths, "WORKSPACE", workspace)
     history = workspace / "history.json"
-    monkeypatch.setattr(appmod, "CHAT_HISTORY_FILE", history)
+    monkeypatch.setattr(appmod, "history_store", appmod.ConversationHistoryStore(history, workspace=workspace))
     if stored is None:
         history.mkdir()  # A real read error, independent of file permissions.
     elif stored == "external-link":
@@ -3268,7 +3269,7 @@ def test_board_returns_visible_history_for_open_chats_and_current_items(monkeypa
     boundary = {"end": 1, "at": "2026-11-19T12:00:00Z"}
     topics.write_text(json.dumps({"item-1": {"boundaries": [boundary], "summary": "private"},
                                  "other": {"boundaries": [boundary]}}))
-    monkeypatch.setattr(appmod, "TOPICS_FILE", topics)
+    monkeypatch.setattr(appmod, "topic_store", appmod.TopicStore(topics))
     histories = {
         'chat:0123456789ab': [{"role": "user", "text": "General question"}],
         "item-1": [{"role": "assistant", "text": "Item answer"}],
@@ -3327,7 +3328,7 @@ def test_chat_list_orders_by_activity_and_archive_hides_until_new_activity():
 def test_archive_endpoint_accepts_only_chat_ids(monkeypatch, tmp_path):
     monkeypatch.setattr(appmod, "ARCHIVED_CHATS_FILE", tmp_path / "archived.json")
     history = tmp_path / "history.json"
-    monkeypatch.setattr(appmod, "CHAT_HISTORY_FILE", history)
+    monkeypatch.setattr(appmod, "history_store", appmod.ConversationHistoryStore(history))
     appmod.ConversationHistoryStore(history).append("chat:aaaaaaaaaaaa", "user", "hello")
     ok = asyncio.run(appmod.api_chats_archive({"item_id": "chat:aaaaaaaaaaaa"}))
     assert ok.status_code == 200
@@ -3770,7 +3771,7 @@ def test_chat_retrieval_lifecycle(monkeypatch, tmp_path):
     monkeypatch.setattr(appmod.runner, "get_states", lambda: [])
     store = tmp_path / "history.json"
     archive = tmp_path / "archived.json"
-    monkeypatch.setattr(appmod, "CHAT_HISTORY_FILE", store)
+    monkeypatch.setattr(appmod, "history_store", appmod.ConversationHistoryStore(store))
     monkeypatch.setattr(appmod, "ARCHIVED_CHATS_FILE", archive)
 
     def turn(text, at):

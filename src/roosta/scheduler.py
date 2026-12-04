@@ -103,6 +103,40 @@ def missed_weekly_slot(days: list[str], run_at: str, last_run: str, now_local: d
     return False
 
 
+def schedule_wait(task: TaskConfig, last_run: str, retry_at: str, now: datetime,
+                  poll: float, off_day: float) -> float | None:
+    """Seconds to wait before a scheduled run may start, or None when it is due now."""
+    day_blocked = bool(task.days_of_week) and now.strftime("%A").lower() not in task.days_of_week
+    weekend_blocked = task.weekdays_only and now.weekday() >= 5
+    # Off-day catch-up only: on the scheduled day the normal run_at gate decides.
+    catch_up = day_blocked and not weekend_blocked and missed_weekly_slot(task.days_of_week, task.run_at, last_run, now)
+    if (day_blocked or weekend_blocked) and not catch_up:
+        return off_day
+    if retry_at:
+        # A run lost to the network or sleep retries soon instead of losing its slot.
+        return poll if now < datetime.fromisoformat(retry_at) else None
+    if catch_up:
+        return None
+    if task.run_at:
+        h, m = map(int, task.run_at.split(":"))
+        target = now.replace(hour=h, minute=m, second=0, microsecond=0)
+        if now < target:  # Before today's window: sleep until close to it.
+            return min((target - now).total_seconds(), poll)
+        try:
+            if last_run and datetime.fromisoformat(last_run).astimezone() >= target:
+                # Already ran today: sleep until tomorrow's window.
+                return min((target + timedelta(days=1) - now).total_seconds(), poll)
+        except ValueError:
+            pass
+        return None
+    try:
+        if last_run and (now - datetime.fromisoformat(last_run)).total_seconds() < task.interval:
+            return poll
+    except ValueError:
+        pass
+    return None
+
+
 def task_idle_timeout(task: TaskConfig, override: float | None = None) -> float:
     """Resolve the silence timeout: an explicit override, the task's own, else the default."""
     if override is not None:
@@ -989,59 +1023,12 @@ class TaskRunner:
                 await self._wait_or_trigger(task_id, self._poll_interval)
                 continue
 
-            # Day gate: manual runs bypass calendar restrictions.
-            now_local = datetime.now().astimezone()
-            day_name = now_local.strftime("%A").lower()
-            day_blocked = task.days_of_week and day_name not in task.days_of_week
-            weekend_blocked = task.weekdays_only and now_local.weekday() >= 5
-            # Off-day catch-up only: on the scheduled day the normal run_at gate decides.
-            catch_up = bool(day_blocked) and not weekend_blocked and missed_weekly_slot(
-                task.days_of_week, task.run_at, state.last_run, now_local)
-            if not triggered and not catch_up and (day_blocked or weekend_blocked):
-                await self._wait_or_trigger(task_id, self._weekday_interval)
-                continue
-            if catch_up and not triggered:
-                log.info("Task %s: catching up a missed weekly run", task_id)
-
-            # A run lost to the network or sleep retries soon instead of losing its slot.
-            retry_due = bool(state.retry_at) and datetime.now(timezone.utc) >= datetime.fromisoformat(state.retry_at)
-
-            if state.retry_at and not retry_due and not triggered:
-                await self._wait_or_trigger(task_id, self._poll_interval)
-                continue
-
-            # Check scheduling gate (skip if manually triggered, catching up or retrying).
-            if not triggered and not catch_up and not retry_due:
-                if task.run_at:
-                    # Time-of-day scheduling: run once per day at the specified local time.
-                    h, m = map(int, task.run_at.split(":"))
-                    target_today = now_local.replace(hour=h, minute=m, second=0, microsecond=0)
-                    if now_local < target_today:
-                        # Before today's window - sleep until close to it.
-                        secs = (target_today - now_local).total_seconds()
-                        await self._wait_or_trigger(task_id, min(secs, self._poll_interval))
-                        continue
-                    if state.last_run:
-                        try:
-                            last_local = datetime.fromisoformat(state.last_run).astimezone()
-                            if last_local >= target_today:
-                                # Already ran today - sleep until tomorrow's window.
-                                target_tomorrow = target_today + timedelta(days=1)
-                                secs = (target_tomorrow - now_local).total_seconds()
-                                await self._wait_or_trigger(task_id, min(secs, self._poll_interval))
-                                continue
-                        except ValueError:
-                            pass
-                elif state.last_run:
-                    # Interval-based scheduling.
-                    try:
-                        last = datetime.fromisoformat(state.last_run)
-                        elapsed = (datetime.now(timezone.utc) - last).total_seconds()
-                        if elapsed < task.interval:
-                            await self._wait_or_trigger(task_id, self._poll_interval)
-                            continue
-                    except ValueError:
-                        pass
+            if not triggered:  # Manual runs bypass every calendar gate.
+                wait = schedule_wait(task, state.last_run, state.retry_at, datetime.now().astimezone(),
+                                     self._poll_interval, self._weekday_interval)
+                if wait is not None:
+                    await self._wait_or_trigger(task_id, wait)
+                    continue
 
             registry = self._connectors
             # A login retry probes its approved connector at dispatch, after any writer wait.

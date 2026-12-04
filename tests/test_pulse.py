@@ -11,7 +11,6 @@ from roosta.pulse import (
     board_stats,
     build_pulse,
     command_mood,
-    frontmatter_field,
     frontmatter_text,
     project_brief,
     provenance,
@@ -29,18 +28,13 @@ from roosta.workspace import markdown_title
         ("---\ntitle: Team OKRs\nstatus: active\n---\n\n# Team OKRs\n", "README", "Team OKRs"),
         ("# Stand-up notes\n\nBody", "2026-07-30-standup", "Stand-up notes"),
         ("Plain note without a heading.", "plain-note", "Plain Note"),
+        ("---\r\ntitle: Windows note\r\n---\r\n# Body\r\n", "x", "Windows note"),
+        ("---\ntitle: >-\n  Quarterly\n  plan\n---\nbody", "x", "Quarterly plan"),
+        ("---\nstatus: active\n---\n# From heading\n", "x", "From heading"),
     ],
 )
 def test_markdown_title(content, stem, expected):
     assert markdown_title(content, stem) == expected
-
-
-def test_frontmatter_field_reads_scalars():
-    content = "---\ntitle: Platform Roadmap\nstatus: active\nowner: Sam Example\n---\n\n# Body\n"
-    assert frontmatter_field(content, "status") == "active"
-    assert frontmatter_field(content, "owner") == "Sam Example"
-    assert frontmatter_field(content, "missing") == ""
-    assert frontmatter_field("# No frontmatter", "status") == ""
 
 
 def test_related_projects_only_resolves_known_projects():
