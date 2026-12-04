@@ -51,9 +51,8 @@ async function test() {
   await evaluate(`
     const inputNode = document.querySelector('#input'), button = document.querySelector('#toggle-rail');
     const rail = document.getElementById(button.getAttribute('aria-controls'));
-    const divider = document.querySelector('#inbox-divider');
+    const divider = document.querySelector('#inbox-divider'), queue = document.querySelector('#attention-queue');
     const rect = el => el.getBoundingClientRect();
-    const centerY = el => rect(el).top + rect(el).height / 2;
     const span = el => innerWidth > 650 ? rect(el).width : rect(el).height;
     function typeDraft(text) {
       inputNode.value = text;
@@ -75,6 +74,7 @@ async function test() {
     {expanded:false, text:'The checklist is ready for review', next:[' ', 'Space', 32, ' '], chunk:' today.'},
     {expanded:true, text:'The checklist is ready for review today.'}
   ];
+  let spot;
   for (const {expanded, text, next, chunk} of stages) {
     const state = await evaluate(`({
       expanded:button.getAttribute('aria-expanded'), focused:document.activeElement === button,
@@ -82,10 +82,10 @@ async function test() {
       reachable:button.contains(document.elementFromPoint(rect(button).x + rect(button).width / 2,
         rect(button).y + rect(button).height / 2)), fits:rect(button).left >= 0 && rect(button).right <= innerWidth &&
         rect(button).top >= 0 && rect(button).bottom <= innerHeight,
-      tabOffset:centerY(button.querySelector('svg')) - centerY(document.querySelector('[role="tab"]')),
+      left:rect(button).left, bottom:innerHeight - rect(button).bottom,
       rail:rail.getClientRects().length > 0, divider:divider.getClientRects().length > 0,
-      railWidth:Math.round(rect(rail).width), reportedWidth:Number(divider.getAttribute('aria-valuenow')),
-      pane:span(pane), original, available:span(document.querySelector('.main')),
+      railWidth:Math.round(rect(queue).width), reportedWidth:Number(divider.getAttribute('aria-valuenow')),
+      pane:span(pane), original, available:span(document.querySelector('.main')) - span(queue),
       selection:rail.querySelector('.active')?.dataset.id, item:new URLSearchParams(location.search).get('item'),
       draft:inputNode.value, mounted:inputNode.isConnected && reply.isConnected, text:reply.textContent,
       sent:submissions.map(s => s.item_id)
@@ -94,7 +94,10 @@ async function test() {
     assert.equal(state.label, (expanded ? 'Hide' : 'Show') + ' inbox and chats');
     assert.equal(state.title, state.label);
     assert(state.focused && state.fits && state.reachable && state.mounted);
-    if (expanded) assert(Math.abs(state.tabOffset) <= 1, 'toggle icon should align with the tabs');
+    // The toggle must not jump between states: same spot on wide screens, same edge when stacked.
+    spot ??= state;
+    assert(Math.abs(state.left - spot.left) <= 1, 'toggle should keep its horizontal position');
+    if (Number(width) > 650) assert(Math.abs(state.bottom - spot.bottom) <= 1, 'toggle should stay at the rail foot');
     assert.equal(state.rail, expanded);
     assert.equal(state.divider, expanded && Number(width) > 650);
     if (expanded && state.divider) {
@@ -118,5 +121,23 @@ async function test() {
       await evaluate(`chunk(${JSON.stringify(chunk)})`);
     }
   }
+  // A closed rail stays closed on the next page load.
+  const loaded = async () => {
+    for (let tries = 0; tries < 100; tries++) {
+      if (await evaluate(`!window.stale && document.readyState === 'complete' && !!document.querySelector('#toggle-rail')`)) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.fail('page did not reload');
+  };
+  const railState = () => evaluate(`({expanded:document.querySelector('#toggle-rail').getAttribute('aria-expanded'),
+    list:document.querySelector('#rail').getClientRects().length > 0})`);
+  await key('Enter', 'Enter', 13, '\r');
+  await evaluate('window.stale = true; location.reload()');
+  await loaded();
+  assert.deepEqual(await railState(), {expanded:'false', list:false});
+  await evaluate(`document.querySelector('#toggle-rail').click()`);
+  await evaluate('window.stale = true; location.reload()');
+  await loaded();
+  assert.deepEqual(await railState(), {expanded:'true', list:true});
 }
 test().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => browser.kill());

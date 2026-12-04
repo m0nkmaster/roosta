@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.30.1 - 2026-12-04
+
+- The Assistant sidebar toggle now sits quietly at the bottom of the inbox. Collapsing leaves a slim strip with the same button in the same place, and the Inbox and Chats tabs get their full width back. A closed sidebar stays closed as you move between pages and reload.
+
 ## 0.30.0 - 2026-12-04
 
 - Roosta now listens only on this computer (127.0.0.1). The network address option and `roosta start --host` are gone, because anyone who could reach Roosta could start a chat that runs commands. Settings keeps the port choice.
