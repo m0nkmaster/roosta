@@ -61,8 +61,8 @@ See [Assistant contracts](assistant.md) and [Office rendering](office.md) for pa
 
 - **Responsive layout.** Settings fills the available window width. On narrow screens the Assistant's
   stacked inbox and conversation scroll within the main panel, with a minimum conversation height
-  so short windows keep the chat and composer reachable. The Assistant header button hides or shows
-  the inbox/chat rail and its resize divider in place. The conversation takes the freed width (height
+  so short windows keep the chat and composer reachable. The chevrons beside the Inbox and Chats tabs hide the rail and its resize divider.
+  The same control stays at the conversation’s leading edge to reopen the rail. The conversation takes the freed width (height
   on narrow screens), keeping the selected item, composer and live reply mounted. `test_layout.py` renders the real page CSS
   in Chrome without live APIs or polling to guard width and bottom-of-page access.
 

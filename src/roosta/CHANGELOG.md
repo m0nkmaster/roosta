@@ -7,6 +7,9 @@ Record each release newest first. Bump minor for features and visible behaviour,
 - Roosta now listens only on this computer (127.0.0.1). The network address option and `roosta start --host` are gone, because anyone who could reach Roosta could start a chat that runs commands. Settings keeps the port choice.
 - The runner no longer logs every web request, so the desktop runner log stays small.
 - Documents saved with Windows line endings show their properties in the viewer, and multi-line YAML titles display correctly. One front-matter reader now serves the workspace, profile, skills and Pulse.
+## 0.29.14 - 2026-12-04
+
+- A small chevron button at the edge of the Assistant inbox hides and reopens the sidebar.
 
 ## 0.29.13 - 2026-12-04
 
