@@ -370,24 +370,20 @@ def cc_transcript(sid, tools):
 
 
 def _assistant_sessions():
-    if not os.path.isfile(ASSISTANT_HISTORY):
-        return {}
-    try:
-        with open(ASSISTANT_HISTORY, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    with open(ASSISTANT_HISTORY, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError("Invalid Assistant conversation history")
+    return data
 
 
 def assistant_list(since):
-    if not os.path.isfile(ASSISTANT_HISTORY):
-        return []
     mtime_ms = int(os.path.getmtime(ASSISTANT_HISTORY) * 1000)
+    sessions = _assistant_sessions()
     if mtime_ms <= since:
         return []
     out = []
-    for sid, messages in _assistant_sessions().items():
+    for sid, messages in sessions.items():
         if not isinstance(messages, list):
             continue
         roles = {message.get("role") for message in messages if isinstance(message, dict)}
@@ -468,6 +464,11 @@ def _source_status():
             "available": exists,
             "detail": "ready" if exists else f"{kind} missing",
         }
+    if statuses["assistant"]["available"]:
+        try:
+            _assistant_sessions()
+        except (OSError, ValueError):
+            statuses["assistant"] = {"available": False, "detail": "history unreadable"}
     return statuses
 
 
@@ -522,7 +523,13 @@ def cmd_list(args):
     handlers = {source: LIST_HANDLERS[source]} if source else LIST_HANDLERS
     rows = []
     for handler in handlers.values():
-        rows.extend(handler(since))
+        try:
+            rows.extend(handler(since))
+        except FileNotFoundError:
+            if source:
+                sys.exit(f"{source} history is missing")
+        except (OSError, ValueError) as exc:
+            sys.exit(f"Could not read conversation history: {exc}")
     if before is not None:
         rows = [row for row in rows if row[2] < before]
     rows.sort(key=lambda row: (row[2], row[0], row[1]), reverse=newest_first)

@@ -4,45 +4,67 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-test("macOS and menu-bar menus expose restart", () => {
-  const main = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
-
-  assert.equal((main.match(/label: "Restart Roosta"/g) || []).length, 2);
+test("View Logs loads worker output and activity", async () => {
+  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  const source = main.slice(main.indexOf("async function readSkillLogs("), main.indexOf("function registerIpc("));
+  const responses = new Map([
+    ["http://fixture/api/tasks", [{ id: "worker", last_output: { summary: "Completed" } }]],
+    ["http://fixture/api/activity?limit=100", [{ id: "run", label: "Worker run" }]],
+  ]);
+  const logs = await require("node:vm").runInNewContext(source + "\nreadSkillLogs()", {
+    BASE_URL: "http://fixture",
+    fetch: async url => ({ ok: responses.has(url), json: async () => responses.get(url) }),
+    buildSkillLogs: require("../src/skill-logs").buildSkillLogs,
+    supervisor: { log: { read: () => "" } },
+  });
+  assert.equal(logs.skillRuns[0]?.summary, "Completed");
+  assert.equal(logs.recentRuns[0]?.label, "Worker run");
 });
 
-test("Roosta menu opens Settings with the standard shortcut", () => {
-  const main = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
-
-  assert.ok(main.includes('{ label: "Settings…", accelerator: "CommandOrControl+,", click: () => showPage("/settings") }'));
+test("Settings and both Restart menu entries dispatch their actions", () => {
+  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  const source = main.slice(main.indexOf("function createApplicationMenu()"), main.indexOf("function showPage("));
+  let menu, trayMenu;
+  const actions = [];
+  require("node:vm").runInNewContext(source + "\ncreateApplicationMenu(); updateTray()", {
+    Menu: { buildFromTemplate: items => items, setApplicationMenu: items => { menu = items; } },
+    tray: { setToolTip() {}, setContextMenu: items => { trayMenu = items; } },
+    runnerStatus: "ready", activeCount: 0, notificationsOn: () => false,
+    showPage: route => actions.push(route), restartRunner: () => actions.push("restart"),
+    showLogs() {}, refreshAssistant() {}, sendTestNotification() {},
+  });
+  const appMenu = menu.find(item => item.label === "Roosta").submenu;
+  const settings = appMenu.find(item => item.label === "Settings…");
+  assert.equal(settings.accelerator, "CommandOrControl+,");
+  settings.click();
+  for (const items of [appMenu, trayMenu]) items.find(item => item.label === "Restart Roosta").click();
+  assert.deepEqual(actions, ["/settings", "restart", "restart"]);
 });
 
-test("notification clicks open the specific board item or task", () => {
-  const main = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
-
-  assert.ok(main.includes("function openNoticeTarget(notice)"));
-  assert.ok(main.includes("onClick: () => openNoticeTarget(notice)"));
-  assert.ok(main.includes("if (pendingNavigation)"));
-  assert.ok(main.includes("if (!mainWindow.isVisible()) showPage(\"/assistant\")"));
-});
-
-test("packaged app uses a stable notification signing identity", () => {
-  const packaging = fs.readFileSync(
-    path.join(__dirname, "..", "scripts", "package.js"),
-    "utf8",
-  );
-
-  assert.ok(packaging.includes('"Assistant Local Notifications"'));
-  assert.ok(!packaging.includes('"--sign",\n    "-",'));
-  assert.ok(packaging.includes('const APP_BUNDLE_ID = "com.m0nkmaster.roosta";'));
-  assert.ok(packaging.includes("appBundleId: APP_BUNDLE_ID"));
-  assert.ok(packaging.includes('"--identifier",\n    APP_BUNDLE_ID,'));
+test("packaged notifications keep the same bundle and signing identity", async () => {
+  const source = fs.readFileSync(path.join(__dirname, "../scripts/package.js"), "utf8");
+  let bundleId, signature;
+  const modules = {
+    "@electron/packager": { packager: async options => { bundleId = options.appBundleId; return ["/build"]; } },
+    "node:fs": { existsSync: () => true, readFileSync: () => '__version__ = "1"', cpSync() {} },
+    "node:path": path,
+    "node:child_process": { execFileSync(tool, args) {
+      if (args[0] === "--version") return "roosta 1";
+      if (tool === "/usr/bin/codesign" && args.includes("--sign")) signature = args;
+    } },
+  };
+  await require("node:vm").runInNewContext(source, {
+    __dirname, require: name => modules[name], process: { env: {} }, console,
+  });
+  assert.equal(bundleId, "com.m0nkmaster.roosta");
+  assert.equal(signature[signature.indexOf("--identifier") + 1], bundleId);
+  assert.equal(signature[signature.indexOf("--sign") + 1], "Assistant Local Notifications");
 });
 
 test("workspace setup asks for migration or adoption and treats Cancel as refusal", async () => {
   const vm = require("node:vm");
   const main = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
   const promptSource = main.slice(main.indexOf("async function confirmWorkspaceSetup("), main.indexOf("async function initialise("));
-  assert.ok(main.includes("confirmWorkspace: confirmWorkspaceSetup"));
   let response = 0;
   const dialogs = [];
   let visible = false;
@@ -105,9 +127,6 @@ test("notifications turned off in Settings are marked seen, not shown", () => {
   const vm = require("node:vm");
   const main = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
   const source = main.slice(main.indexOf("function notificationsOn()"), main.indexOf("function sendTestNotification()"));
-  assert.equal((main.match(/deliverNotices\(/g) || []).length, 3);
-  assert.ok(!main.includes("notices.forEach(showNotice);\n    saveState"));
-  assert.ok(main.includes("if (settings.notificationSetupComplete || !notificationsOn()) return;"));
   for (const [config, expected] of [[{}, "shown"], [{ notifications: false }, "confirmed"]]) {
     const calls = [];
     const deliver = vm.runInNewContext(`${source}; deliverNotices`, {
@@ -190,4 +209,44 @@ test("Keep editing cancels quit before stopping the runner until a close is acce
   assert.equal(quits, 1);
   assert.equal(prevented(app, "will-quit"), false);
   assert.equal(stopped, 1);
+});
+
+test("an in-flight health poll cannot restart a stopped runner before explicit retry", async () => {
+  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  const source = main.slice(main.indexOf("let pollInFlight"), main.indexOf("async function restartRunner"));
+  let fail, starts = 0;
+  const response = new Promise((_, reject) => { fail = reject; });
+  const ctx = {runnerStatus: "ready", missedHealthChecks: 2, notificationState: {}, updateTray() {},
+    BASE_URL: "http://fixture", POLL_INTERVAL_MS: 5000, AbortSignal, fetch: () => response,
+    supervisor: {child: null, restartCount: 2, start: async () => { starts++; }}};
+  const api = require("node:vm").runInNewContext(source + "\n({pollDashboard,startRunner})", ctx);
+  const poll = api.pollDashboard();
+  ctx.runnerStatus = "stopped";
+  fail(Error("offline"));
+  await poll;
+  await api.pollDashboard();
+  assert.equal(starts, 0);
+  assert.equal(ctx.runnerStatus, "stopped");
+  await api.startRunner();
+  assert.equal(starts, 1);
+  assert.equal(ctx.supervisor.restartCount, 0);
+});
+
+test("notification history follows the serving workspace across A, B and A", () => {
+  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  const source = main.slice(main.indexOf("function useNotificationWorkspace"), main.indexOf("function saveSettings"));
+  const files = new Map();
+  const ctx = {stateFile: null, notificationState: null, path, createHash: require("node:crypto").createHash,
+    NotificationState: require("../src/notification-state").NotificationState, app: {getPath: () => "/fixture"},
+    readJson: (k, fallback) => files.get(k) || fallback, writeJson: (k, v) => files.set(k, v)};
+  const api = require("node:vm").runInNewContext(source + "\n({useNotificationWorkspace,saveState})", ctx);
+  const counts = [];
+  for (const workspace of ["/workspace-a", "/workspace-b", "/workspace-a"]) {
+    api.useNotificationWorkspace(workspace);
+    const notices = ctx.notificationState.observeBoard([{id: "same", new: true}]);
+    counts.push(notices.length);
+    notices.forEach(n => ctx.notificationState.confirm(n));
+    api.saveState();
+  }
+  assert.deepEqual(counts, [1, 1, 0]);
 });

@@ -12,6 +12,7 @@ const {
   session,
   shell,
 } = require("electron");
+const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -79,10 +80,21 @@ function readJson(file, fallback) {
 
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(value, null, 2), {
-    encoding: "utf8",
-    mode: 0o600,
-  });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(value, null, 2), { mode: 0o600, flag: "wx" });
+    fs.renameSync(temporary, file);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+}
+
+function useNotificationWorkspace(workspace) {
+  const key = createHash("sha256").update(workspace).digest("hex");
+  const file = path.join(app.getPath("userData"), `notification-state-${key}.json`);
+  if (stateFile === file) return;
+  stateFile = file;
+  notificationState = new NotificationState(readJson(file, {}));
 }
 
 function saveState() {
@@ -402,18 +414,20 @@ function deliverNotification({ id, title, body, onClick, onShown, onFailed }) {
 }
 
 function showNotice(notice) {
+  const history = notificationState, file = stateFile;
   deliverNotification({
     id: noticeKey(notice),
     title: notice.title,
     body: notice.body,
     onClick: () => openNoticeTarget(notice),
     onShown: () => {
-      notificationState.confirm(notice);
+      history.confirm(notice);
+      writeJson(file, history.toJSON());
       recordNotificationSuccess();
       saveState();
     },
     onFailed: (error) => {
-      notificationState.release(notice);
+      history.release(notice);
       recordNotificationFailure(error);
       saveState();
     },
@@ -466,15 +480,21 @@ async function notificationSetup() {
   if (result.response === 0) sendTestNotification();
 }
 
+let pollInFlight = false;
 async function pollDashboard() {
+  if (pollInFlight || runnerStatus === "stopped") return;
+  pollInFlight = true;
+  const history = notificationState;
   try {
+    const signal = AbortSignal.timeout(POLL_INTERVAL_MS);
     const [boardResponse, tasksResponse] = await Promise.all([
-      fetch(`${BASE_URL}/api/board`, { cache: "no-store" }),
-      fetch(`${BASE_URL}/api/tasks`, { cache: "no-store" }),
+      fetch(`${BASE_URL}/api/board`, { cache: "no-store", signal }),
+      fetch(`${BASE_URL}/api/tasks`, { cache: "no-store", signal }),
     ]);
     if (!boardResponse.ok || !tasksResponse.ok) throw new Error("Dashboard health request failed");
     const board = await boardResponse.json();
     const tasks = await tasksResponse.json();
+    if (runnerStatus === "stopped" || history !== notificationState) return;
     missedHealthChecks = 0;
     runnerStatus = "ready";
     notificationState.clearRunnerFailure();
@@ -489,17 +509,20 @@ async function pollDashboard() {
     saveState();
     updateTray();
   } catch {
+    if (runnerStatus === "stopped" || history !== notificationState) return;
     missedHealthChecks += 1;
     if (missedHealthChecks < 3) return;
     runnerStatus = "unreachable";
     updateTray();
-    if (!supervisor.child) {
+    if (!supervisor.child && !supervisor.restartTimer) {
       try {
         await supervisor.start();
       } catch (error) {
         showRecovery(error.message, error.code === "MISSING_ENVIRONMENT", true, error.code === "MISSING_WORKSPACE");
       }
     }
+  } finally {
+    pollInFlight = false;
   }
 }
 
@@ -510,6 +533,7 @@ function startPolling() {
 }
 
 async function startRunner() {
+  if (runnerStatus === "stopped") supervisor.restartCount = 0;
   runnerStatus = "starting";
   updateTray();
   try {
@@ -678,9 +702,8 @@ async function confirmWorkspaceSetup({ workspaceDir, migrate }) {
 async function initialise() {
   // Packaged builds carry icon.icns; `npm start` would otherwise show Electron's dock icon.
   if (!app.isPackaged && app.dock) app.dock.setIcon(path.join(__dirname, "roosta.png"));
-  stateFile = path.join(app.getPath("userData"), "notification-state.json");
+  useNotificationWorkspace(WORKSPACE_ROOT);
   settingsFile = path.join(app.getPath("userData"), "settings.json");
-  notificationState = new NotificationState(readJson(stateFile, {}));
   settings = readJson(settingsFile, {});
   notificationStatus = settings.notificationLastError
     ? "failed"
@@ -695,6 +718,7 @@ async function initialise() {
     logFile: path.join(app.getPath("logs"), "runner.log"),
   });
   supervisor.on("ready", () => {
+    useNotificationWorkspace(supervisor.servingWorkspace || supervisor.workspaceDir);
     runnerStatus = "ready";
     notificationState.clearRunnerFailure();
     saveState();
@@ -722,6 +746,7 @@ async function initialise() {
     updateTray();
   });
   supervisor.on("fatal", ({ message }) => {
+    clearInterval(pollTimer);
     runnerStatus = "stopped";
     lastRunnerFailure = message;
     deliverNotices(notificationState.beginRunnerFailure(message));

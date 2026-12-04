@@ -255,25 +255,37 @@ function demoize(list) {
     return out;
 }
 let demoCache = null;
+let pollGeneration = 0, appliedGeneration = 0, failedGeneration = 0;
+function showLostContact() {
+    document.getElementById("hud-sub").textContent = "lost contact with the runner — retrying";
+}
 async function poll() {
+    const generation = ++pollGeneration;
     try {
         const res = await fetch("/api/tasks", { cache: "no-store" });
+        if (!res.ok) throw new Error("Runner unavailable");
         let list = await res.json();
+        if (generation < appliedGeneration) return;
+        if (!Array.isArray(list)) throw new Error("Invalid task list");
         if (DEMO) {
             if (!demoCache) demoCache = demoize(list);
             list = demoCache;
         }
+        appliedGeneration = generation;
         tasks = list;
         assign(list);
         events(list);
         updateHud();
+        if (generation < failedGeneration) showLostContact();
         updateRoster();
         updateTicker();
         pollActivity();
         pollKanban();
         if (selected) renderDossier();
     } catch (err) {
-        document.getElementById("hud-sub").textContent = "lost contact with the runner — retrying";
+        if (generation < Math.max(appliedGeneration, failedGeneration)) return;
+        failedGeneration = generation;
+        showLostContact();
     }
 }
 

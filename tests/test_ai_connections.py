@@ -260,6 +260,7 @@ assert.equal(denied({toolName:'bash',input:{command:'rm -rf build && git reset -
 assert(denied({toolName:'bash',input:{command:'tool send --message hello'}},policy));
 assert(denied({toolName:'mcp__slack__sendMessage',input:{}},policy));
 assert(denied({toolName:'mcp__jira__addComment',input:{}},policy));
+assert.equal(denied({toolName:'mcp__jira__get_comments',input:{}},policy),'');
 assert(denied({toolName:'read',input:{path:'.env'}},policy));
 assert(denied({toolName:'write',input:{path:'nested/key.pem'}},policy));
 assert.equal(denied({toolName:'bash',input:{command:'git status'}},policy),'');
@@ -1234,14 +1235,14 @@ def test_pi_default_comes_from_pis_own_get_state(monkeypatch):
         line = json.dumps({'id': 'state', 'type': 'response', 'data': {'model': {'provider': 'openai', 'id': 'gpt-6.1-sol'}}})
         return subprocess.CompletedProcess(args, 0, stdout='noise\n' + line + '\n', stderr='')
     monkeypatch.setattr(ai_runtime.subprocess, 'run', run)
-    ai_runtime.default_model.cache_clear()
+    ai_runtime._default_model.cache_clear()
     try:
         assert ai_runtime.default_model('openai') == 'gpt-6.1-sol'
         assert 'OPENAI_API_KEY' in seen['env']
         assert 'OPENROUTER_API_KEY' not in seen['env']
         assert ai_runtime.default_model('ollama') == ''
     finally:
-        ai_runtime.default_model.cache_clear()
+        ai_runtime._default_model.cache_clear()
 
 
 def test_cursor_connection_runs_with_its_key_and_private_config(accounts, tmp_path, monkeypatch):
@@ -2359,3 +2360,143 @@ def test_account_edits_wait_for_cli_logout(accounts, monkeypatch, returncode):
         assert (await app.api_ai_change(cid, {})).status_code == 200
 
     asyncio.run(scenario())
+
+
+def test_ollama_parallel_models_keep_their_registry_and_session_store(accounts, tmp_path):
+    create, _ = accounts
+    connection = create("ollama")
+    runs = [ai_backend.prepare(connection["id"], str(tmp_path), model=model)
+            for model in ["local-one", "local-two"]]
+    for run in runs:
+        registry = Path(run.env["PI_CODING_AGENT_DIR"]) / "models.json"
+        assert json.loads(registry.read_text())["providers"]["ollama"]["models"][0]["id"] == run.model
+    assert len({run.args[run.args.index("--session-dir") + 1] for run in runs}) == 1
+
+
+def test_new_pi_install_and_version_change_refresh_model_catalogue(monkeypatch):
+    binary = ""
+    version = "1.0"
+    monkeypatch.setattr(ai_runtime, "find", lambda _: binary)
+    monkeypatch.setattr(ai_runtime, "version", lambda _: version)
+    monkeypatch.setattr(ai_runtime.subprocess, "run", lambda *a, **k:
+                        subprocess.CompletedProcess(a, 0, stdout=f"openai model-{version}"))
+    assert ai_runtime.model_catalog("openai") == []
+    binary = "/fixture/test-catalogue-pi"
+    assert ai_runtime.model_catalog("openai") == ["model-1.0"]
+    version = "2.0"
+    assert ai_runtime.model_catalog("openai") == ["model-2.0"]
+
+
+def test_cancelled_install_holds_gate_until_thread_exits(monkeypatch):
+    import threading
+    from roosta import ai_settings
+    entered, finish = threading.Event(), threading.Event()
+    def install(_key):
+        entered.set()
+        assert finish.wait(3)
+    monkeypatch.setattr(ai_runtime, "install", install)
+    async def scenario():
+        ai_runtime.INSTALLING.add("pi")
+        job = asyncio.create_task(ai_settings.run_operation("pi", "install"))
+        try:
+            assert await asyncio.to_thread(entered.wait, 1)
+            job.cancel()
+            await asyncio.sleep(0)
+            assert not job.done() and "pi" in ai_runtime.INSTALLING
+        finally:
+            finish.set()
+            with pytest.raises(asyncio.CancelledError):
+                await job
+        assert "pi" not in ai_runtime.INSTALLING
+    asyncio.run(scenario())
+
+
+def test_default_bound_worker_validates_model_before_save(accounts, tmp_path, monkeypatch):
+    from test_runner import make_runner
+    from starlette.requests import Request
+    from roosta import app, ai_settings
+    create, _ = accounts
+    connection = create("ollama")
+    connections.set_default(connection["id"])
+    schedule = tmp_path / "tasks.yaml"
+    schedule.write_text("tasks:\n  - id: worker\n    skill: worker\n")
+    worker = task_config.TaskConfig(id="worker", skill="worker")
+    runner = make_runner(tmp_path, [worker], None)
+    runner._states["worker"] = runner._load_state(worker)
+    monkeypatch.setattr(app, "runner", runner)
+    async def models():
+        return ["installed"]
+    monkeypatch.setattr(ai_settings, "ollama_model_ids", models)
+    response = asyncio.run(app.api_task_settings("worker", {"connection_model": "absent"},
+                                                 Request({"type": "http", "headers": []})))
+    assert response.status_code == 400
+    assert "absent" not in schedule.read_text()
+
+
+@pytest.mark.parametrize("race", ["account", "workspace"])
+def test_concurrent_first_sign_in_preparations(accounts, tmp_path, monkeypatch, race):
+    from concurrent.futures import ThreadPoolExecutor
+    account = accounts[0](auth="cli")
+    auth = connections.directory(account["id"]) / "pi/auth.json"
+    barrier = threading.Barrier(2)
+    if race == "account":
+        original = Path.exists
+        def simultaneous_check(path):
+            exists = original(path)
+            if path == auth and not exists:
+                barrier.wait(2)
+            return exists
+        monkeypatch.setattr(Path, "exists", simultaneous_check)
+    else:
+        ai_backend.connection_env(account)
+        original = Path.symlink_to
+        def simultaneous_link(link, target, *args, **kwargs):
+            if target == auth:
+                barrier.wait(2)
+            return original(link, target, *args, **kwargs)
+        monkeypatch.setattr(Path, "symlink_to", simultaneous_link)
+    with ThreadPoolExecutor(2) as pool:
+        runs = list(pool.map(lambda _: ai_backend.prepare(account["id"], str(tmp_path)), range(2)))
+    assert auth.read_text() == "{}" and auth.stat().st_mode & 0o777 == 0o600
+    for run in runs:
+        assert (Path(run.env["PI_CODING_AGENT_DIR"]) / "auth.json").resolve() == auth
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_readiness_timeout_reaps_leader_while_independent_pipe_holder_lives(monkeypatch, cancel):
+    read_fd, write_fd = os.pipe()
+    popen = subprocess.Popen
+    with os.fdopen(read_fd) as reader, os.fdopen(write_fd, "w") as writer:
+        holder = popen([sys.executable, "-c", "import time; time.sleep(2)"], stdout=writer)
+        leaders = []
+        started = threading.Event()
+        def spawn(*args, **kwargs):
+            kwargs["stdout"] = writer
+            proc = popen(*args, **kwargs)
+            proc.stdout = os.fdopen(os.dup(reader.fileno()))
+            writer.close()
+            leaders.append(proc)
+            started.set()
+            return proc
+        monkeypatch.setattr(ai_runtime.subprocess, "Popen", spawn)
+        async def scenario():
+            command = [sys.executable, "-c", "import time; time.sleep(5)"]
+            job = asyncio.create_task(ai_runtime.cancellable_readiness(
+                lambda: ai_runtime._probe_command(command, timeout=5 if cancel else .1)))
+            try:
+                if cancel:
+                    assert await asyncio.to_thread(started.wait, 1)
+                    job.cancel()
+                with pytest.raises(asyncio.CancelledError if cancel else subprocess.TimeoutExpired):
+                    await job
+            finally:
+                job.cancel()
+                await asyncio.gather(job, return_exceptions=True)
+        try:
+            asyncio.run(scenario())
+            assert holder.poll() is None
+            leader, = leaders
+            assert leader.returncode is not None and leader.stdout.closed and leader.stderr.closed
+        finally:
+            holder.kill()
+            holder.wait()

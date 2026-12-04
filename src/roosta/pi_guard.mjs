@@ -36,8 +36,8 @@ export function denied(event, policy, cwd = process.cwd()) {
   if (tool.startsWith('mcp__')) {
     const name = tool.split('__').slice(2).join('__');
     for (const rule of policy.deny) {
-      const keyword = /^Mcp\(\*:\*(.+)\*\)$/.exec(rule)?.[1];
-      if (keyword && name.toLowerCase().includes(keyword.toLowerCase())) return 'External changes require approval';
+      const pattern = /^Mcp\(\*:(.+)\)$/.exec(rule)?.[1];
+      if (pattern && glob(pattern, name)) return 'External changes require approval';
     }
     return '';
   }

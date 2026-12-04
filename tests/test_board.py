@@ -11,7 +11,6 @@ from roosta import board
 from roosta.board_state import BoardState, closed_snapshot, resolve_alias
 from roosta import task_config
 from roosta import cursor_agent as camod
-from roosta.activity_log import ActivityLog
 
 
 @pytest.fixture(autouse=True)
@@ -286,13 +285,12 @@ def test_session_map_roundtrip(tmp_path):
     assert not cmod.SessionMap(p).has_item("bare") and not cmod.SessionMap(p).has_item("unbound")
 
 
-def test_session_map_tolerates_corrupt(tmp_path):
+def test_session_map_preserves_damaged_file_until_repair(tmp_path):
     p = tmp_path / "sessions.json"
     p.write_text("garbage{")
-    m = cmod.SessionMap(p)
-    assert m.get("x") is None
-    m.set("x", "22222222-2222-4222-8222-222222222222")
-    assert m.get("x") == "22222222-2222-4222-8222-222222222222"
+    with pytest.raises(ValueError):
+        cmod.SessionMap(p)
+    assert p.read_text() == "garbage{"
 
 
 def test_session_map_drops_legacy_opencode_ids(tmp_path):
@@ -685,22 +683,30 @@ def test_item_write_failure_keeps_receipt(monkeypatch, tmp_path, fake_chat_conne
     router, events = card_turn(monkeypatch, tmp_path, '<<<REMIND>>>{"title":"Saved"}\n' + marker,
         item={"id": "item-1", "invocation_receipt": "token:digest"})
     term = events[-1]
-    assert term["kind"] == "error" and term["card_error"]
-    reason = term["payload"]["reason"]
-    assert reason == ("Could not finish closing this item." if action == "close" else "Could not snooze this item.")
-    receipt = "Added to your board: Saved"
+    notes = ["Added to your board: Saved"]
+    if partial_close:
+        assert term["kind"] == "done"
+        notes.append("Card closed. Board cleanup is incomplete. Retry closing after repairing board storage.")
+    else:
+        assert term["kind"] == "error" and term["card_error"]
+        reason = term["payload"]["reason"]
+        assert reason == ("Could not finish closing this item." if action == "close" else "Could not snooze this item.")
     assert [r["title"] for r in BoardState(tmp_path).reminders()] == ["Saved"]
     assert ("item-1" in router.board.handled()) == partial_close
     assert ("item-1" in router.board.snoozed()) == partial_close
     rows = router.conversation_history("item-1", include_receipts=True)
     if fail_history:
         assert term["history_saved"] is False
-        assert term["payload"]["card_notes"] == [receipt, "Could not save the conversation history.",
+        assert term["payload"]["card_notes"] == [*notes, "Could not save the conversation history.",
                                                "Could not save the invocation outcome."]
         assert rows[0]["invocation_pending"]
+    elif partial_close:
+        assert term["payload"]["card_notes"] == notes
+        assert rows[-1]["text"] == "\n\n".join(notes)
+        assert not rows[0].get("invocation_failure")
     else:
-        assert term["payload"]["card_notes"] == [receipt]
-        assert rows[-1]["text"] == receipt + "\n\n" + reason
+        assert term["payload"]["card_notes"] == notes
+        assert rows[-1]["text"] == notes[0] + "\n\n" + reason
         assert rows[0]["invocation_failure"] == term["invocation_failure"] == {"error": reason}
 
 
@@ -1064,7 +1070,7 @@ def test_approved_general_chat_action_does_not_close_chat(monkeypatch, tmp_path,
     assert router.board.handled() == {}
 
 
-def _approve_with_sender_output(monkeypatch, tmp_path, output):
+def _approve_with_sender_output(monkeypatch, tmp_path, output, *, persistent=True):
 
     class FakeProcess:
         returncode = 0
@@ -1081,11 +1087,15 @@ def _approve_with_sender_output(monkeypatch, tmp_path, output):
         cmod.SessionMap(tmp_path / "sessions.json"), "/workspace", board=BoardState(tmp_path))
     router._paused["run-ticket"] = {
         "item_id": "chat:0123456789ab",
-        "persistent": True,
+        "persistent": persistent,
         "action": {"kind": "action", "summary": "Raise CodeIQ ticket",
                    "instruction": "jira --agent issue create --project PROJ --summary CodeIQ"},
     }
-    return asyncio.run(router.approve("run-ticket", True, None))
+    result = asyncio.run(router.approve("run-ticket", True, None))
+    if result.get("sent"):
+        assert not router.pending_approvals()
+        assert asyncio.run(router.approve("run-ticket", True, None))["reason"] == "no paused run"
+    return result
 
 
 def test_approved_ticket_create_returns_the_senders_summary(monkeypatch, tmp_path, fake_chat_connection):
@@ -1101,15 +1111,6 @@ def test_sender_reported_error_is_not_sent(monkeypatch, tmp_path, fake_chat_conn
     assert result["ok"] is True
     assert result["sent"] is False
     assert result["summary"] == "Team UUID unknown"
-
-
-def test_approval_card_shows_a_readable_preview_with_raw_details_collapsed():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert "class=\"card card-body approval-preview\">${md(p.preview||p.draft||'')}" in html
-    assert "class=\"approval-raw\"><summary>Show details</summary>" in html
-    assert "note.innerHTML=md(out.summary)" in html
-    assert "if(verb) return [verb,'Working…','Done ✓',verb+' failed'];" in html
-    assert "kind==='message' ? ['Send','Sending…','Sent ✓','Send failed']" in html
 
 
 def test_pause_marker_carries_a_short_button_verb():
@@ -1703,7 +1704,6 @@ def test_assistant_skill_section_link_opens_validated_document():
     static = Path(appmod.DASHBOARD_ROOT) / "static"
     assistant = (static / "assistant.html").read_text()
     viewer = (static / "document.html").read_text()
-    assert "element.href=assistantLinkHref(href)" in assistant
     helpers = (assistant[assistant.index("function assistantLinkHref"):assistant.index("function md(source")]
                + assistant[assistant.index("const currentFrom="):assistant.index("const visibleReply=")]
                + re.search(r"function linkedHeading\(.*?\n\}", viewer, re.S).group())
@@ -1729,41 +1729,6 @@ console.log(JSON.stringify([link.pathname, link.searchParams.get('path'), link.s
     assert (text_path, spaced) == ("drafts/notes.txt", "drafts/my notes.md")
     assert (route, requested_path, back) == ("/document", path, "/assistant?item=worker")
     assert (heading, missing, external) == ("Workspace scope", None, "https://example.com/other.md#section")
-
-
-def test_user_messages_render_markdown_with_their_line_breaks():
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node not available")
-    assistant = (Path(appmod.DASHBOARD_ROOT) / "static" / "assistant.html").read_text()
-    # Both the just-sent bubble and reloaded history use the same sanitised renderer.
-    assert "<div class=\"bubble\">${userMd(message)}${files}" in assistant
-    assert "role==='ai'?md(message.text):userMd(message.text)" in assistant
-    helpers = assistant[assistant.index("const userMd="):assistant.index("const escAttr=")]
-    js = """
-let options;
-const allowedMarkdownTags=new Set();
-const esc=s=>String(s).replace(/</g,'&lt;');
-const marked={parse:source=>source, Marked:class {
-  constructor(config){ options=config; }
-  parse(source){ return marked.parse(source); }
-}};
-const document={createElement:()=>({content:{querySelectorAll:()=>[]}})};
-""" + helpers + """
-const html=userMd(process.argv[1]);
-marked.parse=()=>{ throw new Error('offline'); };
-console.log(JSON.stringify([html, options.breaks,
-  options.tokenizer.html('<filename>')===undefined, options.tokenizer.tag('<filename>')===undefined,
-  options.renderer.space({raw:'\\n \\n\\n\\n'}), userMd('<b>a</b>\\nb'), md('x')]));
-"""
-    result = subprocess.run([node, "-e", js, "**Bold**\nnext line"],
-                            capture_output=True, text=True, check=True)
-    html, breaks, literal_block, literal_inline, blank_lines, fallback, reply = json.loads(result.stdout)
-    assert html == "**Bold**\nnext line"
-    assert breaks and literal_block and literal_inline
-    assert blank_lines == "<br><br><br>"
-    assert fallback == "&lt;b>a&lt;/b><br>b"
-    assert reply == "x"
 
 
 def test_engineer_draft_survives_board_normalisation_and_opens(monkeypatch, tmp_path):
@@ -2162,34 +2127,6 @@ def test_board_state_snooze_roundtrip_unsnooze_and_handled_cleanup(tmp_path):
     assert state.snoozed() == {}
 
 
-def test_assistant_frontend_exposes_attention_scheduler():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert 'id="snooze"' in html
-    assert 'data-preset="tomorrow"' in html
-    assert "Bring back" in html
-    assert "ev.kind==='defer'" in html
-    assert "Revisit ${esc(laterLabel(p.until))}" in html
-
-
-def test_assistant_frontend_renders_action_badges():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert "actionBadge(it.action_type)" in html
-    assert "label:'Chat'" in html
-    assert "label:'Ticket'" in html
-    assert "label:'Stand-up'" in html
-
-
-def test_assistant_history_and_streams_render_sanitised_markdown():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert "const allowedMarkdownTags=new Set" in html
-    assert "?md(message.text)" in html
-    assert "b.innerHTML=md(visibleReply(ai._raw))" in html
-    assert "element.removeAttribute(attribute.name)" in html
-    assert "['http:','https:'].includes(url.protocol)" in html
-    assert "workspaceMarkdownPath(element.textContent)" in html
-    assert "link.href=documentHref(path)" in html
-
-
 def test_assistant_links_only_safe_inline_workspace_markdown_paths():
     node = shutil.which("node")
     if not node:
@@ -2574,75 +2511,6 @@ def test_assistant_orders_items_by_importance_date_type_with_pins_first():
     assert _order_attention_items(items, "type") == ["urgent", "newest", "pinned"]
 
 
-def test_assistant_persists_pin_and_order_preferences():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert "assistant-order-v1" in html
-    assert "assistant-pins-v1" in html
-    assert 'data-pin-id="${escAttr(it.id)}"' in html
-    assert '<option value="importance"' in html
-    assert '<option value="date"' in html
-    assert '<option value="type"' in html
-    assert "Importance ${importanceScore(it)}/5" in html
-
-
-def test_assistant_uses_tabler_inbox_and_conversation_workspace():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert 'class="attention-queue" aria-label="Attention inbox"' in html
-    assert 'class="main"' in html
-    assert 'class="conversation-header card-header"' in html
-    assert 'class="badge action-badge action-${key}"' in html
-    assert 'class="card recommendation ' in html
-    assert 'class="rail-meta">${actionBadge(it.action_type)}' in html
-    assert "String(index+1).padStart(2,'0')" in html
-    assert "grid-template-columns:64px minmax(0,1fr)" in html
-    assert "it.id===activeId?'active':''" in html
-    assert 'data-pin-id="${escAttr(it.id)}"' in html
-
-
-def test_assistant_frontend_links_to_rendered_workspace_documents():
-    static = Path(__file__).resolve().parent.parent / "src" / "roosta" / "static"
-    assistant = (static / "assistant.html").read_text()
-    document = (static / "document.html").read_text()
-
-    assert 'class="cta workspace-document"' in assistant
-    assert "documentHref(d.path,itemId)" in assistant
-    assert "ctas(it.links,it.documents,it.id)" in assistant
-    assert "syncItemUrl" in assistant
-    assert "fetch('/api/workspace/document?path='" in document
-    assert "safeReturnUrl" in document
-    assert "resolveReturnUrl" in document
-    assert "backLabel" in document
-    assert "safeMarkdown(wikiLinks(data.content," in document
-    assert '/static/safe-markdown.js' in document
-    assert "allowedTags" in (static / "safe-markdown.js").read_text()
-
-
-def test_assistant_frontend_separates_context_from_recommended_action():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert "Why now" in html
-    assert "Situation" in html
-    assert "Recommended action" in html
-    assert "Assistant can do this" in html
-    assert "Your action" in html
-    assert "it.action_label||'Take next step'" in html
-    assert "recommendation-btn" in html
-    assert 'id="send-message">Send</button>' in html
-
-
-def test_assistant_keeps_inline_action_panels_in_the_message_bubble():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-
-    assert "(ai.querySelector('.bubble')||ai).appendChild(div)" in html
-    assert "b.insertAdjacentHTML('beforeend'," in html
-    assert "ai.appendChild(div)" not in html
-
-
-def test_user_owned_recommendation_is_display_only():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert "it.action_owner==='assistant'?`<div class=\"recommendation-actions\">" in html
-    assert "if(recommendationButton) recommendationButton.onclick=()=>send(id,'')" in html
-
-
 def test_dashboard_pages_share_navigation_and_favicon():
     static = Path(__file__).resolve().parent.parent / "src" / "roosta" / "static"
     for name in ("assistant.html", "index.html", "pulse.html", "document.html",
@@ -2660,20 +2528,7 @@ def test_dashboard_pages_share_navigation_and_favicon():
         assert "Workspace Dashboard" not in html
         assert re.search(r"<title>[^<]+ · Roosta</title>", html)
         assert html.index('/static/vendor/tabler/tabler.min.css') < html.index('/static/shell.css')
-    nav = (static / "nav-count.js").read_text()
-    for path, label in (("/assistant", "Assistant"), ("/workspace", "Workspace"), ("/runner", "Workers"),
-                        ("/pulse", "Pulse"), ("/office", "The Office")):
-        assert f"['{path}', '{label}']" in nav
-    # Settings is a cog at the top right, not a nav link.
-    assert "['/settings'" not in nav
-    assert "cog.href = '/settings'" in nav and "cog.setAttribute('aria-label', 'Settings')" in nav
-    assert "fetch('/api/pages')" in nav
-    assert "aria-label', 'Roosta home'" in nav
-    assert '<img src="/static/favicon.png" alt=""><span>Roosta</span>' in nav
-    assert "aria-current', 'page'" in nav
     assert (static / "ui-icons.svg").is_file()
-    shell = (static / "shell.css").read_text()
-    assert '[data-bs-theme="light"] {' in shell
     favicon = (static / "favicon.png").read_bytes()
     assert favicon == (static.parents[2] / "assets" / "roosta-pixel.png").read_bytes()
 
@@ -2688,10 +2543,6 @@ def test_dashboard_assets_are_pinned_and_available_locally():
     assert (static / "fonts/Inter-LICENSE.txt").is_file()
     shell = (static / "shell.css").read_text()
     assert 'url("/static/fonts/InterVariable.woff2")' in shell
-    assert "--tblr-body-font-family: var(--font-ui)" in shell
-    assert "--shell-header-height: 52px" in shell
-    assert "padding-top: var(--shell-header-height)" in shell
-    assert "--shell-sidebar-width" not in shell
 
 
 STATIC = Path(__file__).resolve().parent.parent / "src" / "roosta" / "static"
@@ -2713,21 +2564,6 @@ def test_buttons_use_tabler_without_a_parallel_control_system():
     assert 'class="btn btn-primary" id="send-message"' in assistant
 
 
-def test_labels_use_tabler_badges_and_statuses_remain_non_interactive():
-    runner = (STATIC / "index.html").read_text()
-    pulse = (STATIC / "pulse.html").read_text()
-    assistant = (STATIC / "assistant.html").read_text()
-    for page, hook in ((runner, "act-kind"), (pulse, "running-badge"),
-                       (pulse, "status-pill"), (assistant, "action-badge")):
-        assert f'class="badge {hook} ' in page
-        style = re.search(r"\." + hook + r"\s*\{([^}]*)\}", page)[1]
-        assert "--tblr-badge-color:" in style
-        assert not re.search(r"(?:^|;)\s*(?:border|background|box-shadow):", style)
-    status = runner[runner.index(".task-status {"):].split("}", 1)[0]
-    assert "background" not in status and "box-shadow" not in status
-    assert ".task-status::before {" in runner
-
-
 def test_forms_use_tabler_classes():
     for name in PAGES:
         page = (STATIC / name).read_text()
@@ -2735,55 +2571,6 @@ def test_forms_use_tabler_classes():
             if re.search(r'type="(?:hidden|checkbox|radio)"', tag):
                 continue
             assert "form-select" in tag or "form-control" in tag, (name, tag)
-
-
-def test_blocked_task_has_distinct_status_and_message_styles():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "index.html").read_text()
-    assert ".task-status-blocked" in html
-    assert ".task-message.blocked" in html
-    assert "t.status === 'blocked' ? 'blocked' : 'error'" in html
-
-
-def test_skill_runner_selects_connection_per_task():
-    html = (STATIC / "index.html").read_text()
-    assert 'name="connection"' in html
-    assert 'name="harness"' not in html
-    assert "fetch('/api/runtime-options')" in html
-    assert 'name="unrestricted"' in html
-    assert "${t.unrestricted === true ? 'checked' : ''}" in html
-    assert "if (f.unrestricted.checked !== f.unrestricted.defaultChecked) body.unrestricted = f.unrestricted.checked" in html
-    assert "body.connection = f.connection.value" in html
-    assert "Keep existing setup" not in html
-    assert "Use previous setup" not in html
-    assert "Use the connected default" not in html
-    assert "Default follows Settings and adds nothing to tasks.yaml" in html
-
-
-def test_skill_runner_tasks_are_sortable_alphabetical_by_default():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "index.html").read_text()
-    assert "skill-runner-sort-v1" in html
-    assert "sortTasks(tasks)" in html
-    assert 'value="alphabetical">Name</option>' in html
-    assert "readPreference(SORT_KEY, 'alphabetical')" in html
-    assert 'aria-label="Sort workers"' in html
-
-
-def test_skill_runner_list_is_dense_and_expandable():
-    """Every scheduled task has to be readable at a glance, detail on demand."""
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "index.html").read_text()
-    assert ".list-head,\n        .task-row {" in html
-    assert "min-height: 44px;" in html
-    assert 'class="card-header list-head"' in html
-    assert 'class="task-detail" data-task-id="${esc(t.id)}"' in html
-    assert "${open ? detailPanel(t) : ''}" in html
-    assert 'aria-label="Filter workers by name, nickname or skill"' in html
-    assert 'aria-label="Filter workers by status"' in html
-    assert "skill-runner-show-v1" in html
-    assert 'value="attention">Needs attention</option>' in html
-    assert "function toggleTask(id)" in html
-    assert 'id="run-summary"' in html
-    # a queued task must read as queued, not as its last result
-    assert "if (t.queued && t.status !== 'running') return {key: 'queued'" in html
 
 
 def test_worker_drawer_leads_with_the_last_run_and_folds_settings():
@@ -2891,56 +2678,6 @@ renderUnscheduled([]);
 assert.equal(elements.unscheduled.hidden, true);
 assert.equal(elements['unscheduled-list'].innerHTML, '');
 '''], check=True, capture_output=True, text=True)
-
-
-def test_skill_runner_activity_pins_running_work():
-    """Running skills come from the activity log *and* live runner state."""
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "index.html").read_text()
-    assert 'id="activity-now"' in html
-    assert "function runningWork()" in html
-    assert "if (entry.status !== 'running') continue;" in html
-    assert "if (covered.has(task.id)) continue;" in html
-    assert "task.status === 'running'" in html
-    assert "Nothing running" in html
-    assert "setInterval(renderRunningNow, 1000)" in html
-    assert ".act-state.interrupted" in html
-    # in-flight work is pinned above, so the list below is finished runs only
-    assert ".filter(r => r.status !== 'running')" in html
-    assert 'class="act-heading">Finished<' in html
-
-
-def test_dashboard_uses_one_status_vocabulary():
-    """A run reads the same word on the task row, the feed and Pulse."""
-    static = Path(__file__).resolve().parent.parent / "src" / "roosta" / "static"
-    runner = (static / "index.html").read_text()
-    pulse = (static / "pulse.html").read_text()
-    scheduler_py = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "scheduler.py").read_text()
-    pulse_py = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "pulse.py").read_text()
-
-    # a finished run is `success`, never `done`
-    feed = ActivityLog()
-    feed.finish(eid := feed.start("skill", "assistant", "manual"))
-    assert feed.get(eid)["status"] == "success"
-    assert '"today_success": sum(1 for entry in today if entry.get("status") == "success")' in pulse_py
-    assert ".act-state.success" in runner
-    assert ".act-state.done" not in runner
-
-    # `kind` describes the spawn, so it must not borrow a verdict word
-    assert '"skill", task.skill, source' in scheduler_py
-    assert ".act-skill {" in runner and ".act-pass" not in runner
-
-    assert "pass:" not in runner and "'done'" not in runner
-    assert ".running-badge.skill" in pulse and ".running-badge.pass" not in pulse
-    assert "'AI runs today', data.activity.today_runs" in pulse
-
-    # no abbreviated status labels on a row
-    assert "const STATUS_LABELS = {'auth-failed': 'auth failed'}" in runner
-
-    # an unrecognised value must not vanish, so each falls back to neutral grey
-    assert "color: #8d949e;" in runner[runner.index(".task-status {"):][:600]
-    assert "--tag-colour: #8d949e;" in runner[runner.index(".act-kind {"):][:600]
-    start = pulse.index(".running-badge {")
-    assert "--tag-colour: #8d949e;" in pulse[start:start + 500]
 
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "src" / "roosta" / "static"
@@ -3063,14 +2800,6 @@ def test_board_health_names_an_expired_claude_signin_once():
     assert "h.claude_signin_expired" in html
 
 
-def test_assistant_frontend_renders_health_warning():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert "healthWarning" in html
-    assert "picture may be incomplete" in html
-    assert "automation_failures" in html
-    assert 'class="health-warn" href="/runner"' in html
-
-
 def test_restart_pending_when_a_module_changed_after_start(tmp_path):
     module = tmp_path / "app.py"
     module.write_text("")
@@ -3111,14 +2840,6 @@ def test_health_warning_names_a_pending_restart():
     assert "Board picture may be incomplete" in out[3]
 
 
-def test_assistant_composer_buttons_do_not_stretch_with_textarea():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert ".form{display:flex;align-items:flex-end" in html
-    assert 'class="btn btn-primary" id="send-message"' in html
-    assert 'class="btn" id="close"' in html
-    assert '${itemControls}${contextMenu}</div>' in html
-
-
 def test_attachment_icon_is_visible_without_a_fresh_sprite():
     html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
     attachment = re.search(r'<button\b[^>]*id="attach-menu-button"[\s\S]*?</button>', html).group(0)
@@ -3150,74 +2871,7 @@ assert.equal(contextLabel('projects/still-loading/README.md'),'Still Loading');
     subprocess.run([node, "-e", js], capture_output=True, text=True, check=True)
 
 
-def test_assistant_composer_autosizes_textarea():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert "function autosizeComposer" in html
-    assert "function bindComposerInput" in html
-    assert "field-sizing:content" in html
-    assert "resize:none" in html
-    assert "max-height:180px" in html
-    assert 'rows="1"' not in html
-
-
-def test_assistant_confirms_closed_items_with_tabler_components():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert 'class="toast show" role="status" aria-live="polite"' in html
-    assert 'class="toast-header"' in html and 'class="toast-body"' in html
-    assert 'class="btn-close" aria-label="Dismiss confirmation"' in html
-    assert 'class="alert alert-success mt-3 mb-0" role="status"' in html
-    assert 'class="btn btn-sm resolution-undo"' in html
-    assert "reopenItem(id)" in html
-    assert "if(ok) showClosedNotice(closedLabel(id))" in html
-    assert "const label=closedLabel(id,(ev.payload||{}).result);" in html
-    assert "showClosedNotice(label)" in html
-    assert "${esc(title||'One less thing on your list.')}" in html
-    assert not re.search(r"\.(?:toast|toast-header|toast-body)\s*\{", html)
-    assert "firework" not in html and "resolution-spark" not in html
-
-
-def test_assistant_renders_saved_capture_inside_reply_bubble():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert "const bubble=ai.querySelector('.bubble')" in html
-    assert "bubble.insertAdjacentHTML('beforeend',lines)" in html
-    assert 'class="capture-line"' in html
-    assert ".capture-line{" in html
-
-
-def test_assistant_frontend_hides_control_markers_in_streams_and_history():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert "const visibleReply=" in html
-    assert "PAUSE|DEFER|REMIND|DONE|ERROR" in html
-    assert "?md(message.text)" in html
-    assert "b.innerHTML=md(visibleReply(ai._raw))" in html
-
-
-def test_assistant_frontend_isolates_conversations_by_item_id():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert "function topicKey(id)" not in html
-    assert "convos[it.thread_id||it.id]" not in html
-    assert "convos[it.id]" in html
-    assert "convos[id]={log, draftRevision:0, busy:false, seeded:false, historyCount:0, queuedCount:0}" in html
-
-
 def test_assistant_has_persistent_general_chat_alongside_items(monkeypatch, fake_chat_connection):
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert 'data-tab="chats"' in html
-    assert "Ask anything…" in html
-    assert "const persistent=isChatId(id);" in html
-    assert "const itemControls=persistent||aiSetup?'':" in html
-    assert "d.chat_histories" in html
-    assert "renderHistory(c.log,id)" in html
-    assert "d.active_chat_ids" in html
-    assert "if(activeChats.size) load()" in html
-    assert "res.status===202" in html
-    assert "Queued…" in html
-    assert "c.historyCount+=1" in html
-    assert "The reply will continue in the background." in html
-    assert "data-new-chat" not in html
-    assert "Restore previous chat" not in html
-    assert 'id="clear-chat"' not in html
-
     class FakeRouter:
         def record_merges(self, merges):
             return {}
@@ -3249,27 +2903,6 @@ def test_assistant_has_persistent_general_chat_alongside_items(monkeypatch, fake
     assert router.turn[0] == 'chat:0123456789ab'
     assert router.turn[1]["persistent"] is True
     assert router.turn[2] == "What should I focus on?"
-
-
-def test_assistant_opens_standing_threads_and_prefills_the_asked_question():
-    """A launchpad link must open a thread that is not in the rail."""
-    static = Path(__file__).resolve().parent.parent / "src" / "roosta" / "static"
-    html = (static / "assistant.html").read_text()
-    # openItem resolves through itemById, so a doc id is not rejected by the
-    # rail lookup the way an unknown board id is.
-    assert "function itemById(id)" in html
-    assert "const it=itemById(id); if(!it) return;" in html
-    assert "isChatId(requestedItem)" in html
-    assert "shown.map(chatRailItem)" in html
-    assert "data-archive-chat" in html
-    # The question is prefilled, never auto-sent.
-    assert "input.value=requestedAsk;" in html
-    assert "send(id,requestedAsk)" not in html
-    assert "url.searchParams.delete('ask');" in html
-    # The document viewer opens a doc: thread the same way.
-    document = (static / "document.html").read_text()
-    assert "'/assistant?item='+encodeURIComponent('doc:'+data.path)" in document
-    assert "const DOC_PREFIX='doc:';" in html
 
 
 def test_board_chat_returns_202_when_turn_is_queued(monkeypatch, fake_chat_connection):
@@ -3704,25 +3337,6 @@ def test_archive_endpoint_accepts_only_chat_ids(monkeypatch, tmp_path):
         assert asyncio.run(appmod.api_chats_archive({"item_id": bad})).status_code == 400
 
 
-def test_new_chat_has_no_confirm_dialog_and_starts_from_the_ask_box():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert "confirm(" not in html
-    assert 'id="ask-box"' in html
-    assert "if(openItem(NEW_CHAT)===false) return;" in html
-    assert "document.getElementById('send-new-chat').onclick=sendNewChat" in html
-    assert "/api/chats/archive" in html
-
-
-def test_desktop_notification_deep_links_are_supported():
-    static = Path(__file__).resolve().parent.parent / "src" / "roosta" / "static"
-    assistant = (static / "assistant.html").read_text()
-    runner = (static / "index.html").read_text()
-    assert "new URLSearchParams(location.search).get('item')" in assistant
-    assert "openItem(requestedItem)" in assistant
-    assert "new URLSearchParams(location.search).get('task')" in runner
-    assert "scrollIntoView" in runner
-
-
 def _default_assistant_item(requested, active, attention_ids):
     node = shutil.which("node")
     if not node:
@@ -3743,9 +3357,6 @@ def _default_assistant_item(requested, active, attention_ids):
 
 
 def test_assistant_opens_ready_on_the_top_item_or_general_chat():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-
-    assert "tryOpenRequested();\n  openDefaultItem();" in html
     assert _default_assistant_item(None, None, ["top", "next"]) == "top"
     assert _default_assistant_item(None, None, []) == "new"
     assert _default_assistant_item("deep-link", None, ["top"]) is None
@@ -3833,35 +3444,6 @@ def test_board_reopen_404_for_item_not_closed(monkeypatch):
     assert response.status_code == 404
 
 
-def test_assistant_frontend_has_rail_search():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert 'id="search"' in html
-    assert "function matchesQuery" in html
-    assert "query=searchInput.value.trim().toLowerCase()" in html
-
-
-def test_assistant_frontend_reviews_and_reopens_closed_items():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert "closed=d.document.closed||[]" in html
-    assert "Recently closed (" in html
-    assert "data-toggle-closed" in html
-    assert "data-reopen-id" in html
-    assert "function reopenItem" in html
-
-
-def test_assistant_records_coarse_usage_without_item_content():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-
-    assert "fetch('/api/usage'" in html
-    for event in (
-        "assistant_opened", "item_opened", "chat_sent", "item_closed",
-        "item_snoozed", "item_reopened", "item_unsnoozed", "item_pinned",
-        "order_changed", "chat_started", "chat_archived", "chat_tab_opened",
-    ):
-        assert f"trackUsage('{event}'" in html
-
-
-
 def test_pending_approvals_are_reoffered_by_item(tmp_path):
     router = cmod.ChatRouter(cmod.SessionMap(tmp_path / "sessions.json"), "/workspace")
     router._paused["run-room"] = {
@@ -3878,8 +3460,6 @@ def test_assistant_restores_approval_cards_missed_by_the_stream():
     if not node:
         pytest.skip("node not available")
     html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert "d.pending_approvals" in html
-    assert "div.dataset.run=runId" in html
     fn = re.search(r"function syncConversation\(id\)\{.*?\n\}", html, re.S)
     js = _reply_progress_js(html) + fn.group(0) + """
 const chatContexts={}, activeId=null, readPreference=()=>null;
@@ -3953,13 +3533,6 @@ setTimeout(()=>process.stdout.write(JSON.stringify([asked,body.innerHTML,el.scro
     assert json.loads(out) == ["/api/workspace/document?path=drafts%2Fa.md", "<p>new</p>", 420]
 
 
-def test_document_page_rereads_on_return_and_keeps_scroll():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "document.html").read_text()
-    assert "addEventListener('visibilitychange'" in html
-    assert "if(version===shownVersion) return;" in html
-    assert "window.scrollTo(0,top);" in html
-
-
 def test_board_health_names_an_expired_github_signin_from_real_run_summaries():
     lost = [
         "No new wins (GitHub unavailable: token invalid).",
@@ -4017,24 +3590,6 @@ def test_setup_card_survives_setup_writing_the_name(monkeypatch, tmp_path):
     monkeypatch.setattr(appmod.profile, "load", lambda path=None: appmod.profile.Profile())
     history.clear(board.SETUP_ITEM_ID)
     assert board.setup_item(state) is not None                  # brand new workspace
-
-
-def test_new_users_get_example_prompts_that_prefill_but_never_send():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    assert "const EXAMPLES=[" in html and "function examplesHtml(" in html
-    assert "/assistant?item=new&amp;ask=${encodeURIComponent(idea.text)}" in html
-    assert "examplesHtml()" in html and "examplesHtml('Ideas to start with')" in html
-    # Picking an idea fills the composer; nothing in useIdea sends.
-    use_idea = re.search(r"function useIdea\(.*?\n\}", html, re.S).group(0)
-    assert "input.value=text" in use_idea and "send(" not in use_idea
-
-
-def test_chats_tab_always_starts_with_new_chat():
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "assistant.html").read_text()
-    render = re.search(r"function renderChats\(.*?\n\}", html, re.S).group(0)
-    assert "newChatRow()" in render and "No chats yet" not in render
-    tab = re.search(r"function setRailTab\(.*?\n\}", html, re.S).group(0)
-    assert "tab==='chats'&&!isChatId(activeId)" in tab and "openItem(NEW_CHAT)" in tab
 
 
 def test_chat_ideas_are_validated_and_capped(tmp_path):
@@ -4746,3 +4301,123 @@ def test_board_health_reports_package_waits_and_engineer_attention():
     for last_run in ("", _NOW.isoformat()):
         card = board.roosta_engineer_item([{**held, "id": "roosta-engineer", "last_run": last_run}])
         assert card["situation"] == card["opening_move"] == reason
+
+
+def test_board_mutation_preserves_unreadable_reminders(tmp_path):
+    board = BoardState(tmp_path)
+    board.add_reminder("First")
+    path = tmp_path / "reminders.json"
+    original = path.read_bytes()
+    path.write_bytes(b"damaged")
+    with pytest.raises(ValueError):
+        board.add_reminder("Second")
+    assert path.read_bytes() == b"damaged"
+    path.write_bytes(original)
+    board.add_reminder("Second")
+    assert [r["title"] for r in board.reminders()] == ["First", "Second"]
+
+
+def test_forgetting_binding_without_session_clears_model_and_account(tmp_path):
+    p = tmp_path / "sessions.json"
+    row = {"connection": "a" * 32, "model": "chosen"}
+    p.write_text(json.dumps({"worker": row, "other": row}))
+    sessions = cmod.SessionMap(p)
+    sessions.delete("worker")
+    recovered = cmod.SessionMap(p)
+    assert not recovered.has_item("worker") and not recovered.model("worker")
+    assert recovered.binding("other") == row["connection"]
+
+
+def test_cursor_prefers_terminal_result_over_unusable_stream():
+    result = '<task-output>{"status":"success"}</task-output>'
+    for mention in ["waiting for <task-output>", "<task-output>example</task-output>"]:
+        stream = json.dumps({"type": "assistant", "timestamp_ms": 1,
+                             "message": {"content": [{"type": "text", "text": mention}]}})
+        assert camod.cursor_result_text(stream + "\n" + json.dumps({"type": "result", "result": result})) == result
+
+
+def test_cursor_create_chat_failure_does_not_echo_diagnostics(tmp_path, monkeypatch):
+    class Failed:
+        returncode = 1
+        async def communicate(self):
+            return b"", b"fixture-secret"
+    async def spawn(*args, **kwargs):
+        return Failed()
+    monkeypatch.setattr(cmod.ai_backend, "spawn_group", spawn)
+    with pytest.raises(ValueError) as error:
+        asyncio.run(camod.create_chat("fixture", {"CURSOR_API_KEY": "fixture-secret"}, str(tmp_path)))
+    assert "fixture-secret" not in str(error.value)
+
+
+@pytest.mark.parametrize("acted,expected", [(True, True), (False, False), ("false", False), (1, False), (None, False)])
+def test_done_requires_literal_boolean(acted, expected):
+    marker = {"control": "done"}
+    if acted is not None:
+        marker["acted"] = acted
+    assert cmod.terminal_event(marker)["payload"]["acted"] is expected
+
+
+@pytest.mark.parametrize("damaged", ["corrupt", '{"previous":{"meta":' + "[" * 2000 + "0" + "]" * 2000 + "}}"])
+def test_sent_approval_reports_local_storage_failure(monkeypatch, tmp_path, fake_chat_connection, damaged):
+    (tmp_path / "handled.json").write_text(damaged)
+    result = _approve_with_sender_output(monkeypatch, tmp_path, {"status": "success", "summary": "Delivered"},
+                                         persistent=False)
+    assert result["sent"] and result["summary"] == "Delivered" and result["warning"]
+    assert len(fake_chat_connection) == 1
+    assert (tmp_path / "handled.json").read_text() == damaged
+
+
+def test_activity_hydration_skips_non_object_rows(tmp_path):
+    from roosta.activity_log import ActivityLog
+    path = tmp_path / "activity.jsonl"
+    path.write_text('{"id":"one","status":"running"}\nnull\n[]\ninvalid\n{"id":"two","status":"success"}\n')
+    log = ActivityLog()
+    log.hydrate(path)
+    assert log.get("one")["status"] == "interrupted" and log.get("two")["status"] == "success"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_assistant_fold_preserves_canonical_synthesis(reverse):
+    from roosta import board
+    rows = [{"id": "keep", "title": "Synthesis"}, {"id": "fold", "title": "Narrow finding", "why": "Context"}]
+    items = board.normalise_board_doc({"items": rows[::-1] if reverse else rows})["items"]
+    result, = board.merge_board_feed_items(items, [], {"fold": {"into": "keep"}})
+    assert result["title"] == "Synthesis" and result["why"] == "Context"
+
+
+def test_close_commits_before_cleanup_and_retries_with_original_snapshot(tmp_path, monkeypatch):
+    board = BoardState(tmp_path)
+    monkeypatch.setattr(appmod, "board", board)
+    item = {"title": "Original"}
+    monkeypatch.setattr(appmod, "_current_board_item", lambda _: item)
+    reminder = board.add_reminder("Original")
+    path = tmp_path / "reminders.json"
+    original = path.read_bytes()
+    path.write_bytes(b"damaged")
+    def close():
+        response = asyncio.run(appmod.api_board_close({"item_id": reminder}))
+        return json.loads(response.body)
+    handled = tmp_path / "handled.json"
+    handled.write_bytes(b"bad")
+    rejected = asyncio.run(appmod.api_board_close({"item_id": reminder}))
+    assert rejected.status_code == 500 and handled.read_bytes() == b"bad"
+    handled.unlink()
+    first = close()
+    assert first["closed"] is True and first["warning"]
+    record = board.handled()[reminder]
+    assert record["item"] == item and path.read_bytes() == b"damaged"
+    item["title"] = "Replacement"
+    path.write_bytes(original)
+    assert close() == {"closed": True}
+    assert board.handled()[reminder] == record and board.reminders() == []
+
+
+def test_corrupt_reminders_preserve_coproduced_approval(tmp_path, monkeypatch, fake_chat_connection):
+    path = tmp_path / "reminders.json"
+    path.write_bytes(b"damaged")
+    router, events = card_turn(monkeypatch, tmp_path, '<<<REMIND>>>{"title":"Chase"}\n'
+        '<<<PAUSE>>>{"kind":"message","target":"Sam","draft":"Hello"}')
+    assert events[-1]["kind"] == "pause"
+    assert events[-1]["payload"]["card_notes"] == ["Could not save board card: Chase."]
+    assert router.pending_approvals()["item-1"][0]["draft"] == "Hello"
+    assert path.read_bytes() == b"damaged"

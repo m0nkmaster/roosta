@@ -2,7 +2,12 @@ const allowedTags=new Set([
   'A','BLOCKQUOTE','BR','CODE','DEL','EM','H1','H2','H3','H4','H5','H6','HR',
   'LI','OL','P','PRE','STRONG','TABLE','TBODY','TD','TH','THEAD','TR','UL'
 ]);
-function safeMarkdown(source){
+function safeMarkdown(source,paths,base="",from=""){
+  if(typeof marked==='undefined'){
+    const pre=document.createElement('pre');
+    pre.textContent=String(source||'');
+    return pre.outerHTML;
+  }
   const template=document.createElement('template');
   template.innerHTML=marked.parse(String(source||''));
   [...template.content.querySelectorAll('*')].forEach(element=>{
@@ -15,7 +20,8 @@ function safeMarkdown(source){
     if(element.tagName==='A'){
       if(!href) return;
       try{
-        const url=new URL(href,location.origin);
+        const destination=paths && relativeDocumentHref(href,paths,base,from);
+        const url=new URL(destination||href,location.origin);
         if(!['http:','https:'].includes(url.protocol)) throw new Error('unsafe link');
         element.href=url.toString();
         element.target='_blank';
@@ -23,6 +29,15 @@ function safeMarkdown(source){
       }catch(error){ element.removeAttribute('href'); }
     }
   });
+  if(paths){
+    const walker=document.createTreeWalker(template.content,NodeFilter.SHOW_TEXT);
+    const nodes=[];
+    while(walker.nextNode()){
+      const node=walker.currentNode;
+      if(node.data.includes('[[') && !node.parentElement?.closest('pre,code,a')) nodes.push(node);
+    }
+    nodes.forEach(node=>linkWikiText(node,paths,from));
+  }
   return template.innerHTML;
 }
 // Obsidian [[target#heading|label]]: a bare project slug, a workspace path or a file stem anywhere.
@@ -41,14 +56,33 @@ function resolveRelative(target,base){
   }
   return parts.join('/');
 }
-function wikiLinks(markdown,paths,base='',from=''){
-  const href=path=>`/document?path=${encodeURIComponent(path)}`+(from?'&from='+encodeURIComponent(from):'');
-  return String(markdown||'').replace(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]/g,(_,target,label)=>{
-    const path=resolveWikilink(target,paths),text=(label||target).trim();
-    return path?`[${text}](${href(path)})`:text;
-  }).replace(/\]\((?!\w+:|\/|#)(?:<([^>\n]+\.md)(?:#[^>]*)?>|([^)\s#]+\.md)(?:#[^)\s]*)?)\)/gi,(link,angle,raw)=>{
-    const target=angle||raw;
-    const path=resolveRelative(target,base);
-    return paths.includes(path)?`](${href(path)})`:link;
-  });
+function documentLink(path,from,hash=''){
+  return '/document?path='+encodeURIComponent(path)+(from?'&from='+encodeURIComponent(from):'')+hash;
+}
+function relativeDocumentHref(href,paths,base,from){
+  const match=/^(?!\w+:|\/|#)([^?#]+\.md)(#.*)?$/i.exec(href);
+  if(!match) return '';
+  const path=resolveRelative(match[1],base);
+  return paths.includes(path)?documentLink(path,from,match[2]):'';
+}
+function linkWikiText(node,paths,from){
+  const pattern=/\[\[([^\]|#]+)(?:#([^\]|]*))?(?:\|([^\]]+))?\]\]/g;
+  const parts=[];
+  let end=0;
+  for(const match of node.data.matchAll(pattern)){
+    const [,target,heading,label]=match;
+    parts.push(node.data.slice(end,match.index));
+    const path=resolveWikilink(target,paths), text=(label||target).trim();
+    if(path){
+      const link=document.createElement('a');
+      const slug=(heading||'').trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu,'').replace(/\s+/g,'-');
+      link.href=documentLink(path,from,slug?'#'+encodeURIComponent(slug):'');
+      link.target='_blank';
+      link.rel='noopener';
+      link.textContent=text;
+      parts.push(link);
+    }else parts.push(text);
+    end=match.index+match[0].length;
+  }
+  if(parts.length) node.replaceWith(...parts,node.data.slice(end));
 }

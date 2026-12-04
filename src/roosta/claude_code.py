@@ -126,9 +126,9 @@ def translate_permissions(cursor_permissions: dict) -> tuple[list[str], list[str
                 if bucket == "deny" and not body.endswith("*") and ":" not in body:
                     target.append(f"Bash({body})")
             elif kind == "Mcp" and bucket == "deny":
-                keyword = body.split(":", 1)[-1].strip("*")
-                if keyword:
-                    keywords.append(keyword)
+                pattern = body.split(":", 1)[-1]
+                if pattern:
+                    keywords.append(pattern)
     return allow, deny, keywords
 
 

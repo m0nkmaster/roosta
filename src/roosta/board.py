@@ -278,9 +278,14 @@ def merge_board_feed_items(assistant_items: list[dict], states: list[dict],
         if not item_id:
             continue
         if item_id in by_id:
-            _refine_board_item(by_id[item_id], item, item)
+            if item_id == item.get("id"):
+                canonical = item.copy()
+                _refine_board_item(canonical, by_id[item_id], by_id[item_id], fill_only=True)
+                by_id[item_id].update(canonical)
+            else:
+                _refine_board_item(by_id[item_id], item, item, fill_only=True)
             continue
-        item["id"] = item_id
+        item = {**item, "id": item_id}
         by_id[item_id] = item
         updated[item_id] = run_at.get("assistant", "")
         merged.append(item)
@@ -537,7 +542,12 @@ def board_merges(states: list[dict], board: BoardState) -> dict:
     output = assistant.get("last_output")
     details = output.get("details", {}) if isinstance(output, dict) else {}
     merges = details.get("merges") if isinstance(details, dict) else None
-    return board.record_merges(merges)
+    if merges:
+        try:
+            return board.record_merges(merges)
+        except (OSError, ValueError):
+            pass  # The next board refresh retries recording these merges.
+    return board.merged()
 
 
 SETUP_ITEM_ID = "roosta-setup"

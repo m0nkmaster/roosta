@@ -45,6 +45,7 @@ class TaskConfig:
     max_timeout: float = 0    # override TASK_MAX_TIMEOUT for this task (0 = default)
     configured_dir: str = ""  # YAML path before resolving directory symlinks
     configured_connection: str | None = None  # original selection once bound at dispatch
+    config_error: str = ""
     identity_revision: str = ""  # bound at dispatch, never read from tasks.yaml
 
 
@@ -80,6 +81,7 @@ class TaskState:
     last_output: dict = field(default_factory=dict)
     run_count: int = 0
     last_error: str = ""
+    config_error: str = ""
     retry_at: str = ""  # ISO time a run lost to the network/sleep is retried
 
 
@@ -209,7 +211,7 @@ def _yaml_scalar(value) -> str:
     return text if bare_ok else json.dumps(text, ensure_ascii=False)
 
 
-def _task_block(lines: list[str], task_id: str) -> tuple[int, int, str]:
+def _task_block(lines: list[str], task_id: str) -> tuple[int, int, str, yaml.MappingNode]:
     """Locate one block-list entry using YAML marks, keeping neighbouring comments."""
     source = "".join(lines)
     document = yaml.compose(source)
@@ -238,22 +240,24 @@ def _task_block(lines: list[str], task_id: str) -> tuple[int, int, str]:
         end = len(lines)
     while end > start + 1 and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")):
         end -= 1
-    return start, end, " " * column
+    return start, end, " " * column, tasks.value[index]
 
 
-def remove_task(path: Path, task_id: str) -> None:
-    """Delete only the requested worker, keeping the rest of the schedule intact."""
+def remove_task(path: Path, task_id: str) -> dict:
+    """Remove and return the actual schedule row, keeping other entries intact."""
     destination = Path(path)
     lines = destination.read_text().splitlines(keepends=True)
     expected = yaml.safe_load("".join(lines))
-    start, end, indent = _task_block(lines, task_id)
-    remaining = [item for item in expected["tasks"] if item.get("id") != task_id]
+    start, end, indent, _ = _task_block(lines, task_id)
+    removed, = (item for item in expected["tasks"] if item.get("id") == task_id)
+    remaining = [item for item in expected["tasks"] if item is not removed]
     expected["tasks"] = remaining
     lines[start:end] = [] if remaining else [(indent or "  ") + "[]\n"]
     updated = "".join(lines)
     if yaml.safe_load(updated) != expected:
         raise ValueError("updated tasks.yaml did not validate")
     paths.write_atomic(destination, updated)
+    return removed
 
 
 def update_task_fields(
@@ -270,59 +274,37 @@ def update_task_fields(
         raise ValueError(f"field not editable: {', '.join(sorted(unknown))}")
     destination = Path(path)
     lines = destination.read_text().splitlines(keepends=True)
-    start, end, indent = _task_block(lines, task_id)
-    field_indent = indent + "  "
-    keys = "|".join(re.escape(key) for key in sorted(set(values) | remove))
-    field_pattern = re.compile(
-        rf"^{re.escape(field_indent)}({keys}):[ \t]*(.*?)(\r?\n)?$"
-    )
-    found: set[str] = set()
-    index = start + 1
-    while index < end:
-        match = field_pattern.match(lines[index])
-        if not match:
-            index += 1
+    start, end, indent, node = _task_block(lines, task_id)
+    if node.flow_style:
+        raise ValueError("editing requires a block-style task")
+    expected = yaml.safe_load("".join(lines))
+    target = next(item for item in expected["tasks"] if item.get("id") == task_id)
+    field_indent = " " * node.start_mark.column
+    missing = [key for key in values if key not in target]
+    if missing and not lines[end - 1].endswith("\n"):
+        lines[end - 1] += "\n"
+    lines[end:end] = [f"{field_indent}{key}: {_yaml_scalar(values[key])}\n" for key in missing]
+    # Edit bottom-up so YAML source marks stay valid, including keys on the dash line.
+    for key, value in reversed(node.value):
+        name = key.value
+        if name not in remove and (name not in values or values[name] == target.get(name)):
             continue
-        key, raw, newline = match.group(1), match.group(2), match.group(3) or "\n"
-        # Swallow a block scalar's continuation lines along with the key.
-        stop = index + 1
-        while stop < end and lines[stop].strip() and (
-            len(lines[stop]) - len(lines[stop].lstrip()) > len(field_indent)
-        ):
+        row = key.start_mark.line
+        stop = value.end_mark.line
+        if stop < len(lines) and lines[stop][:value.end_mark.column].strip():
             stop += 1
-        if key in remove:
-            del lines[index:stop]
-            end -= stop - index
-            continue
-        value_part, _, comment_part = raw.partition(" #")
-        rendered = _yaml_scalar(values[key])
-        comment = f"  #{comment_part}" if comment_part and value_part.strip() == rendered else ""
-        lines[index:stop] = [f"{field_indent}{key}: {rendered}{comment}{newline}"]
-        end -= stop - index - 1
-        found.add(key)
-        index += 1
-
-    missing = [key for key in values if key not in found]
-    if missing:
-        insert_at = next(
-            (index + 1 for index in range(start + 1, end)
-             if re.match(rf"^{re.escape(field_indent)}skill:", lines[index])),
-            start + 1,
-        )
-        additions = [f"{field_indent}{key}: {_yaml_scalar(values[key])}\n" for key in missing]
-        lines[insert_at:insert_at] = additions
-
+        if stop <= row or not start <= row < stop <= end:
+            raise ValueError("unsupported YAML reference in task field")
+        if name in remove:
+            lines[row:stop] = [indent + "-\n"] if row == start else []
+        else:
+            prefix = lines[row][:key.start_mark.column]
+            lines[row:stop] = [f"{prefix}{name}: {_yaml_scalar(values[name])}\n"]
+    target.update(values)
+    for name in remove:
+        target.pop(name, None)
     updated = "".join(lines)
-    parsed = yaml.safe_load(updated)
-    task = next(
-        (item for item in parsed.get("tasks", []) if item.get("id") == task_id),
-        None,
-    )
-    if (
-        not isinstance(task, dict)
-        or any(task.get(key) != value for key, value in values.items())
-        or any(key in task for key in remove)
-    ):
+    if yaml.safe_load(updated) != expected:
         raise ValueError("updated tasks.yaml did not validate")
     paths.write_atomic(destination, updated)
 
@@ -429,46 +411,61 @@ def read_task_list() -> list[TaskConfig] | None:
         return None
     tasks = []
     for t in data["tasks"]:
+        if not isinstance(t, dict):
+            return None
         if t.get("script"):
             log.warning("Task %s has a 'script:' key; script tasks are no longer supported", t.get("id"))
             continue
         if not isinstance(t.get("id"), str) or not t["id"]:
             return None
-        configured_dir = t.get("dir", ".")
-        working_dir = str((paths.WORKSPACE / Path(configured_dir).expanduser()).resolve())
-        custom_description = str(t.get("description", "") or "").strip()
-        connection = str(t.get("connection") or "")
-        for key in OBSOLETE_PRIVILEGE_FIELDS:
-            if t.get(key) and (t.get("id"), key) not in _WARNED:
-                _WARNED.add((t.get("id"), key))
-                log.warning("Task %s: %s is no longer supported and is ignored; set unrestricted: true "
-                            "to give this worker standing approval", t.get("id"), key)
-        if connection == "default":  # Read old files without keeping the sentinel alive.
-            connection = ""
-        tasks.append(TaskConfig(
-            id=t["id"],
-            skill=t["skill"],
-            description=custom_description or skill_description(t["skill"], working_dir),
-            name=str(t.get("name", "") or "").strip(),
-            nickname=str(t.get("nickname", "") or "").strip(),
-            custom_description=custom_description,
-            interval=t.get("interval", 1800),
-            dir=working_dir,
-            configured_dir=configured_dir,
-            connection=connection,
-            model=str(t.get("model") or ""),
-            run_at=t.get("run_at", ""),
-            weekdays_only=_task_flag(t, "weekdays_only"),
-            days_of_week=[str(day).lower() for day in t.get("days_of_week", [])],
-            writer=_task_flag(t, "writer"),
-            sensor=_task_flag(t, "sensor"),
-            unrestricted=_task_flag(t, "unrestricted"),
-            requires=_task_requires(t),
-            precheck=str(t.get("precheck", "") or "").strip(),
-            idle_timeout=float(t.get("idle_timeout", 0) or 0),
-            max_timeout=float(t.get("max_timeout", 0) or 0),
-        ))
+        tasks.append(parse_task(t))
     return tasks
+
+
+def parse_task(t: dict) -> TaskConfig:
+    """Parse an identified schedule row, retaining invalid settings as a worker error."""
+    try:
+        return _parse_task(t)
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
+        return TaskConfig(id=t["id"], skill=str(t.get("skill") or t["id"]),
+                          config_error=f"Invalid worker settings: {exc}")
+
+
+def _parse_task(t: dict) -> TaskConfig:
+    configured_dir = t.get("dir", ".")
+    working_dir = str((paths.WORKSPACE / Path(configured_dir).expanduser()).resolve())
+    custom_description = str(t.get("description", "") or "").strip()
+    connection = str(t.get("connection") or "")
+    for key in OBSOLETE_PRIVILEGE_FIELDS:
+        if t.get(key) and (t.get("id"), key) not in _WARNED:
+            _WARNED.add((t.get("id"), key))
+            log.warning("Task %s: %s is no longer supported and is ignored; set unrestricted: true "
+                        "to give this worker standing approval", t.get("id"), key)
+    if connection == "default":  # Read old files without keeping the sentinel alive.
+        connection = ""
+    return TaskConfig(
+        id=t["id"],
+        skill=t["skill"],
+        description=custom_description or skill_description(t["skill"], working_dir),
+        name=str(t.get("name", "") or "").strip(),
+        nickname=str(t.get("nickname", "") or "").strip(),
+        custom_description=custom_description,
+        interval=t.get("interval", 1800),
+        dir=working_dir,
+        configured_dir=configured_dir,
+        connection=connection,
+        model=str(t.get("model") or ""),
+        run_at=t.get("run_at", ""),
+        weekdays_only=_task_flag(t, "weekdays_only"),
+        days_of_week=[str(day).lower() for day in t.get("days_of_week", [])],
+        writer=_task_flag(t, "writer"),
+        sensor=_task_flag(t, "sensor"),
+        unrestricted=_task_flag(t, "unrestricted"),
+        requires=_task_requires(t),
+        precheck=str(t.get("precheck", "") or "").strip(),
+        idle_timeout=float(t.get("idle_timeout", 0) or 0),
+        max_timeout=float(t.get("max_timeout", 0) or 0),
+    )
 
 
 def _task_requires(t: dict) -> list[str]:

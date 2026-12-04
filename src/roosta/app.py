@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Annotated
 
 import uvicorn
+from fastapi.encoders import jsonable_encoder
 from fastapi import FastAPI, Request, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -193,7 +194,7 @@ async def running_app(app: FastAPI):
     for move in await asyncio.to_thread(skills.migrate, paths.CORE_SKILLS_DIR, paths.WORKSPACE):
         log.info("Skill migration: %s", move)
     activity.compact()  # before runner.start(), so no spawn is appending
-    prune_cursor_session_stores(referenced=activity.session_ids())  # reclaim unread Cursor CLI scratch
+    prune_cursor_session_stores(referenced=activity.session_ids(), sessions_file=SESSIONS_FILE)
     try:
         await ai_connections.offer_system()
     except (ValueError, OSError):
@@ -280,7 +281,7 @@ def local_ai_settings(request: Request) -> None:
 
 @app.get("/api/runner/identity", dependencies=[Depends(local_ai_settings)])
 async def api_runner_identity():
-    return {"service": "roosta", "pid": os.getpid()}
+    return {"service": "roosta", "pid": os.getpid(), "workspace": str(paths.WORKSPACE)}
 
 
 def same_origin_upload(request: Request) -> None:
@@ -387,7 +388,7 @@ async def api_settings_workspace_set(body: dict):
         if action == "adopt" and not target.is_dir():
             return ai_settings_result({"error": f"{target} does not exist, so there is nothing to adopt."}, 400)
         code, message = await asyncio.to_thread(
-            captured, lambda: cli.init(target, adopt=action == "adopt", initialise_git=git))
+            captured, cli.init, target, adopt=action == "adopt", initialise_git=git)
         if code:
             return ai_settings_result({"error": message or "Could not set up the workspace."}, 400)
     return ai_settings_result({"workspace": str(target), "active": str(paths.WORKSPACE),
@@ -423,7 +424,7 @@ async def api_settings_service():
                                    "A background service would start a second runner."}, 409)
     if not (await asyncio.to_thread(cli.service_status, paths.WORKSPACE))["supported"]:
         return ai_settings_result({"error": "Background services are not available on this platform."}, 400)
-    code, message = await asyncio.to_thread(captured, lambda: cli.service_install(paths.WORKSPACE, paths.PORT))
+    code, message = await asyncio.to_thread(captured, cli.service_install, paths.WORKSPACE, paths.PORT)
     if code:
         return ai_settings_result({"error": message or "Could not install the service."}, 400)
     return ai_settings_result({"service": await asyncio.to_thread(cli.service_status, paths.WORKSPACE),
@@ -756,9 +757,9 @@ async def api_task_settings(task_id: str, body: dict, request: Request):
         if isinstance(body.get("connection_model"), str) and body["connection_model"].strip():
             existing = runner.get_state(task_id)
             chosen = body["connection"] if isinstance(body.get("connection"), str) else (existing or {}).get("connection", "")
-            if existing and chosen:
+            if existing:
                 connection = ai_connections.get("" if chosen == "default" else chosen, connected=False)
-                current = existing.get("model") or ""
+                current = existing.get("model", "") if chosen == existing.get("connection", "") else ""
                 await validate_model(connection["provider"], body["connection_model"].strip(), connection["id"], current)
         state = runner.set_settings(task_id, body)
     except ValueError as exc:
@@ -927,7 +928,7 @@ async def index(request: Request):
 
 @app.get("/api/pages")
 async def api_pages():
-    return JSONResponse(pages.custom_pages())
+    return JSONResponse(await asyncio.to_thread(pages.custom_pages))
 
 
 @app.get("/api/workspace/files")
@@ -937,7 +938,7 @@ async def api_workspace_files(glob: str = "**/*.md"):
         files = await asyncio.to_thread(pages.workspace_files, glob)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
-    return JSONResponse(files, headers={"Cache-Control": "no-store"})
+    return JSONResponse(jsonable_encoder(files), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/pages/{name}/data/{file}")
@@ -1013,7 +1014,10 @@ async def api_board(threads: str = "", thread: Annotated[list[str] | None, Query
     states = runner.get_states()
     handled = board.handled()
     doc["items"], doc["later"] = live_lanes(states)
-    raised = board.record_raised([item["id"] for item in doc["items"] + doc["later"] if item.get("id")])
+    try:
+        raised = board.record_raised([item["id"] for item in doc["items"] + doc["later"] if item.get("id")])
+    except (OSError, ValueError):
+        raised = board.raised()  # A damaged ancillary store must not prevent displaying the board.
     attach_raised_at(doc["items"], raised)
     attach_raised_at(doc["later"], raised)
     done = [{"text": v.get("result", ""), "at": v.get("at", "")}
@@ -1034,7 +1038,7 @@ async def api_board(threads: str = "", thread: Annotated[list[str] | None, Query
     return JSONResponse({
         "status": (state or {}).get("status", "idle"),
         "last_run": (state or {}).get("last_run", ""),
-        "agent_up": ai_backend.connection_available(),
+        "agent_up": await ai_runtime.cancellable_readiness(ai_backend.connection_available),
         "ai_backend": ai_backend.label(),
         "health": {**board_health(states), "restart_pending": restart_pending()},
         "chat_progress": chat_router.active_progress if chat_router else {},
@@ -1128,8 +1132,11 @@ async def api_board_close(body: dict):
         return JSONResponse({"error": "need item_id"}, status_code=400)
     item_id = str(body["item_id"])
     snapshot = _current_board_item(item_id) or (chat_router.known_item(item_id) if chat_router else None)
-    board.mark_handled(item_id, str(body.get("result", "Closed by " + profile.load().user)), snapshot)
-    return JSONResponse({"closed": True})
+    try:
+        warning = board.mark_handled(item_id, str(body.get("result", "Closed by " + profile.load().user)), snapshot)
+    except (OSError, ValueError):
+        return JSONResponse({"error": "Could not save the closed card."}, status_code=500)
+    return JSONResponse({"closed": True, **({"warning": warning} if warning else {})})
 
 
 @app.post("/api/board/reopen")
@@ -1418,18 +1425,16 @@ async def api_board_chat_upload(request: Request, item_id: str = "", name: str =
 async def api_board_chat_upload_get(upload_id: str, item_id: str = ""):
     """Serve an upload back: sniffed images inline, everything else as a download."""
     try:
-        path = attachments.resolve(UPLOADS_DIR, item_id, upload_id)
+        name, data = await asyncio.to_thread(attachments.download, UPLOADS_DIR, item_id, upload_id)
     except ValueError:
         return JSONResponse({"error": "invalid attachment"}, status_code=400)
     except FileNotFoundError:
         return JSONResponse({"error": "attachment not found"}, status_code=404)
-    with path.open("rb") as handle:
-        kind = attachments.image_type(handle.read(16))
+    kind = attachments.image_type(data[:16])
     headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"}
-    if kind:
-        return FileResponse(path, media_type=kind, headers=headers)
-    return FileResponse(path, media_type="application/octet-stream",
-                        filename=path.name[len(upload_id) + 1:], headers=headers)
+    if not kind:
+        headers["Content-Disposition"] = f'attachment; filename="{attachments.safe_name(name)}"'
+    return Response(data, media_type=kind or "application/octet-stream", headers=headers)
 
 
 @app.post("/api/chats/context")
@@ -1730,6 +1735,8 @@ async def api_project_review(slug: str, body: dict):
         )
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+    except document_editor.EditError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
     except FileNotFoundError:
         return JSONResponse({"error": "page not found"}, status_code=404)
     return JSONResponse(brief)

@@ -32,7 +32,7 @@ function render(data) {
     );
     head.append(
       identity,
-      element("span", `status status-${run.status}`, run.status),
+      element("span", `status status-${run.status}`, run.status === "auth-failed" ? "auth failed" : run.status),
     );
     card.append(
       head,
@@ -59,7 +59,7 @@ function render(data) {
       element("div", "", run.label),
       element("div", "run-meta", `${relativeTime(run.started)} · ${run.source} · ${run.duration || 0}s`),
     );
-    row.append(copy, element("span", `status status-${run.status}`, run.status));
+    row.append(copy, element("span", `status status-${run.status}`, run.status === "auth-failed" ? "auth failed" : run.status));
     recent.appendChild(row);
   }
   if (!data.recentRuns.length) recent.appendChild(element("div", "meta", "No recent runs."));

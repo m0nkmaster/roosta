@@ -83,7 +83,7 @@ async def create_chat(binary: str, env: dict, workspace: str, *, probe: bool = F
         raise
     session_id = raw.decode(errors="replace").strip()
     if proc.returncode != 0 or not re.fullmatch(r"[0-9a-fA-F-]{20,}", session_id):
-        raise ValueError(error.decode(errors="replace").strip()[:300] or "Cursor could not create a chat")
+        raise ValueError("Cursor could not create a chat")
     return session_id
 
 
@@ -123,8 +123,12 @@ def cursor_result_text(stdout: str) -> str:
     # Cursor can emit a stale progress-only `result` while the assistant stream
     # contains the actual final task envelope. Prefer whichever source proves it
     # reached the required completion contract.
+    from roosta.task_output import TASK_STATUS_ALIASES, parse_task_output
+
     if "<task-output>" in streamed:
-        return streamed
+        status = str(parse_task_output(streamed).get("status", "")).strip().lower()
+        if status == "blocked" or status in TASK_STATUS_ALIASES:
+            return streamed
     if "<task-output>" in result:
         return result
     return result or streamed

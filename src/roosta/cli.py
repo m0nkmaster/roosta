@@ -8,7 +8,9 @@ import os
 import platform
 import plistlib
 import re
+import shlex
 import shutil
+from xml.parsers.expat import ExpatError
 import subprocess
 import sys
 from pathlib import Path
@@ -22,12 +24,12 @@ GITIGNORE_LINES = (".roosta/state/", ".env", ".env.*", "__pycache__/", ".DS_Stor
 # --- init ---
 
 
-def preflight() -> list[str]:
+def preflight(initialise_git=True) -> list[str]:
     """What is missing for a first run. Empty means ready."""
     problems = []
     if sys.version_info < (3, 11):
         problems.append(f"Python 3.11 or newer is needed (this is {platform.python_version()}).")
-    if not shutil.which("git"):
+    if initialise_git and not shutil.which("git"):
         problems.append("git is not installed.")
     return problems
 
@@ -137,19 +139,20 @@ def default_address() -> tuple[str, int]:
     return host, port
 
 
-def init(target: Path, adopt: bool = False, check: bool = True, initialise_git: bool = True) -> int:
+def init(target: Path, adopt: bool = False, check: bool = True, initialise_git: bool = True, *, output=None) -> int:
     from roosta import paths
 
     target = target.expanduser().resolve()
     if check:
-        problems = preflight()
+        problems = preflight(initialise_git)
         if problems:
-            print("Roosta needs a few things first:")
+            print("Roosta needs a few things first:", file=output)
             for problem in problems:
-                print(f"  - {problem}")
+                print(f"  - {problem}", file=output)
             return 1
-    if target.exists() and any(target.iterdir()) and not adopt and not (target / ".roosta").exists():
-        print(f"{target} already has files. Use `roosta init --adopt {target}` to convert it in place.")
+    occupied = target.exists() and any(target.iterdir())
+    if occupied and not adopt and not (target / ".roosta").exists():
+        print(f"{target} already has files. Use `roosta init --adopt {target}` to convert it in place.", file=output)
         return 1
     target.mkdir(parents=True, exist_ok=True)
     created = copy_skeleton(paths.SKELETON_DIR, target)
@@ -158,21 +161,25 @@ def init(target: Path, adopt: bool = False, check: bool = True, initialise_git: 
     ensure_gitignore(target)
     notes = ensure_links(target)
     if initialise_git and not (target / ".git").exists() and shutil.which("git"):
-        subprocess.run(["git", "init", "-q"], cwd=target, check=False)
-        if not adopt:
+        if subprocess.run(["git", "init", "-q"], cwd=target, check=False).returncode:
+            print("git init failed. Workspace files were created.", file=output)
+            return 1
+        if not occupied and not adopt:
             # A fresh workspace holds only Roosta's files, so commit them; setup and the
             # gardener then commit their own work on top. Adopted folders are left to the user.
-            subprocess.run(["git", "add", "-A"], cwd=target, check=False)
+            if subprocess.run(["git", "add", "-A"], cwd=target, check=False).returncode:
+                print("git add failed. Workspace files were created.", file=output)
+                return 1
             committed = subprocess.run(["git", "commit", "-qm", "chore: initialise Roosta workspace"],
                                        cwd=target, check=False, capture_output=True)
             if committed.returncode != 0:
                 notes.append("could not make the first commit (is git's user.name set?); commit it yourself")
     remember_workspace(target)
-    print(f"Roosta {__version__} workspace ready at {target}")
-    print(f"  {len(created)} starter files. Core skills run from the installed package.")
+    print(f"Roosta {__version__} workspace ready at {target}", file=output)
+    print(f"  {len(created)} starter files. Core skills run from the installed package.", file=output)
     for note in notes:
-        print(f"  note: {note}")
-    print(f"\nNext: roosta start --workspace {target}")
+        print(f"  note: {note}", file=output)
+    print(f"\nNext: roosta start --workspace {target}", file=output)
     return 0
 
 
@@ -212,35 +219,26 @@ LAUNCHD_LABEL = "dev.roosta.runner"
 
 
 def launchd_plist(executable: str, workspace: Path, port: int, log_dir: Path) -> str:
-    return f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>{LAUNCHD_LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>{executable}</string><string>start</string>
-    <string>--workspace</string><string>{workspace}</string>
-    <string>--port</string><string>{port}</string>
-  </array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>{Path.home()}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
-  <key>StandardOutPath</key><string>{log_dir}/runner.log</string>
-  <key>StandardErrorPath</key><string>{log_dir}/runner.log</string>
-</dict>
-</plist>
-"""
+    log = str(log_dir / "runner.log")
+    return plistlib.dumps({
+        "Label": LAUNCHD_LABEL,
+        "ProgramArguments": [executable, "start", "--workspace", str(workspace), "--port", str(port)],
+        "RunAtLoad": True, "KeepAlive": True,
+        "EnvironmentVariables": {"PATH": f"{Path.home()}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
+        "StandardOutPath": log, "StandardErrorPath": log,
+    }).decode()
 
 
 def systemd_unit(executable: str, workspace: Path, port: int) -> str:
+    def argument(value):
+        return json.dumps(str(value).replace("%", "%%").replace("$", "$$"), ensure_ascii=False)
+
     return f"""[Unit]
 Description=Roosta runner
 After=network-online.target
 
 [Service]
-ExecStart={executable} start --workspace {workspace} --port {port}
+ExecStart={argument(executable)} start --workspace {argument(workspace)} --port {port}
 Restart=on-failure
 Environment=PATH={Path.home()}/.local/bin:/usr/local/bin:/usr/bin:/bin
 
@@ -258,7 +256,7 @@ def systemd_path() -> Path:
 
 
 def activation_command(system: str, path: Path) -> str:
-    return f"launchctl load -w {path}" if system == "Darwin" else "systemctl --user enable --now roosta"
+    return f"launchctl load -w {shlex.quote(str(path))}" if system == "Darwin" else "systemctl --user enable --now roosta"
 
 
 def _service_arguments(arguments: list[str]) -> tuple[str | None, int | None]:
@@ -298,8 +296,8 @@ def service_status(workspace: Path, *, probe: bool = True) -> dict:
             arguments = [str(a) for a in plistlib.loads(text).get("ProgramArguments", [])]
         else:
             match = re.search(r"^ExecStart=(.*)$", text, re.M)
-            arguments = match.group(1).split() if match else []
-    except (ValueError, AttributeError, plistlib.InvalidFileException):
+            arguments = [arg.replace("%%", "%").replace("$$", "$") for arg in shlex.split(match[1])] if match else []
+    except (ValueError, TypeError, AttributeError, ExpatError, plistlib.InvalidFileException):
         arguments = []
     status["workspace"], status["port"] = _service_arguments(arguments)
     if not probe:
@@ -309,7 +307,7 @@ def service_status(workspace: Path, *, probe: bool = True) -> dict:
     return status
 
 
-def service_install(workspace: Path, port: int) -> int:
+def service_install(workspace: Path, port: int, *, output=None) -> int:
     workspace = workspace.expanduser().resolve()
     executable = shutil.which("roosta") or sys.argv[0]
     system = platform.system()
@@ -319,15 +317,15 @@ def service_install(workspace: Path, port: int) -> int:
         path = launchd_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(launchd_plist(executable, workspace, port, log_dir), encoding="utf-8")
-        print(f"Wrote {path}\nStart it with: {activation_command(system, path)}")
+        print(f"Wrote {path}\nStart it with: {activation_command(system, path)}", file=output)
         return 0
     if system == "Linux":
         path = systemd_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(systemd_unit(executable, workspace, port), encoding="utf-8")
-        print(f"Wrote {path}\nStart it with: {activation_command(system, path)}")
+        print(f"Wrote {path}\nStart it with: {activation_command(system, path)}", file=output)
         return 0
-    print("On Windows, run `roosta start` from Task Scheduler at log-on; see the README.")
+    print("On Windows, run `roosta start` from Task Scheduler at log-on; see the README.", file=output)
     return 1
 
 

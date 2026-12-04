@@ -88,10 +88,7 @@ class UsageStore:
             return
         lines = self.path.read_text(encoding="utf-8").splitlines()
         if len(lines) > self.max_entries:
-            self.path.write_text(
-                "\n".join(lines[-self.max_entries:]) + "\n",
-                encoding="utf-8",
-            )
+            paths.write_atomic(self.path, "\n".join(lines[-self.max_entries:]) + "\n")
 
     def rows(self) -> list[dict]:
         if not self.path.is_file():

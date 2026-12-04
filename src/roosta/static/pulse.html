@@ -1082,8 +1082,8 @@
         }
 
         function md(markdown, node, brief) {
-            return typeof safeMarkdown === 'function' && typeof marked !== 'undefined'
-                ? safeMarkdown(wikiLinks(markdown, brief.linked_paths || [], node.path, location.pathname + location.search))
+            return typeof safeMarkdown === 'function'
+                ? safeMarkdown(markdown, brief.linked_paths || [], node.path, location.pathname + location.search)
                 : `<p>${esc(markdown)}</p>`;
         }
 
@@ -1092,7 +1092,7 @@
         }
 
         async function loadBrief(name, force = false) {
-            if (!force && (briefs.has(name) || briefErrors.has(name))) return;
+            if (!force && briefs.has(name)) return;
             try {
                 const res = await fetch(`/api/projects/${encodeURIComponent(name)}`);
                 const data = await res.json();

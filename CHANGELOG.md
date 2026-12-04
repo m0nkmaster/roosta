@@ -2,6 +2,13 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.29.12 - 2026-12-04
+
+- Firing a worker preserves account state and other skills’ files. Saved chat sessions survive cleanup, and a damaged board store can be repaired without losing earlier records.
+- Workers recover after storage failures, honour offline retry times, and recheck schedule membership before dispatch. Independent local models keep their own configuration.
+- Document refreshes, folder selection and Office polling keep the latest selection and data. Failed actions remain retryable, and a successful delivery reports any separate board error.
+- Workspace setup preserves existing documents and supports service paths with spaces. Desktop upgrades retain the previous app on copy failure, and desktop recovery respects the runner retry limit.
+
 ## 0.29.11 - 2026-12-04
 
 - Your chat messages keep the formatting you type. Line breaks, bold, lists, links and code show in your message as soon as you send it and after reloading, so the bubble matches the text the model receives.

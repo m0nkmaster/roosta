@@ -83,15 +83,23 @@ SESSION_STORE_RETENTION_DAYS = 30
 def prune_cursor_session_stores(
     retention_days: int = SESSION_STORE_RETENTION_DAYS,
     referenced: set[str] | None = None,
+    sessions_file: Path | None = None,
 ) -> int:
     """Delete Cursor CLI session-store dirs older than the retention window.
 
     Each store is `<config>/chats/<hash>/<session-uuid>/`. A store is kept when its
-    newest file is within the window or its uuid is still referenced by the activity
-    log (so a resumable chat is never pulled out from under the CLI). Returns the count
+    newest file is within the window or its UUID is referenced by Activity or a saved chat. Returns the count
     removed. Never raises: a stale store is cheaper than a crashed startup.
     """
-    keep = referenced or set()
+    keep = set(referenced or ())
+    if sessions_file is not None:
+        from roosta.chat import SessionMap
+
+        try:
+            keep.update(SessionMap(sessions_file).session_ids())
+        except (ValueError, OSError, RecursionError):
+            log.warning("Skipping Cursor cleanup until saved chat bindings are readable")
+            return 0
     cutoff = time.time() - retention_days * 86400
     removed = 0
     for config_dir in ai_connections.CONNECTIONS_DIR.glob("*/cursor"):
@@ -99,15 +107,15 @@ def prune_cursor_session_stores(
         if not chats.is_dir():
             continue
         for store in chats.glob("*/*"):
-            if not store.is_dir() or store.name in keep:
-                continue
             try:
+                if store.resolve() != store.absolute() or not store.is_dir() or store.name in keep:
+                    continue
                 newest = max((p.stat().st_mtime for p in store.rglob("*")), default=store.stat().st_mtime)
                 if newest >= cutoff:
                     continue
                 shutil.rmtree(store)
                 removed += 1
-            except OSError:
+            except (OSError, RuntimeError):
                 continue
     if removed:
         log.info("pruned %d stale Cursor session store(s)", removed)

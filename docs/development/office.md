@@ -118,3 +118,5 @@ The page chrome follows the [shared UI rules](ui.md); simulation and art details
   same layout when casting someone new
 
 - **`static/fonts/PressStart2P-*` and `PixelifySans*`** - OFL pixel fonts for text drawn inside the Office canvas; the page chrome uses Inter
+
+Office applies valid task snapshots in increasing request order. An overlapping request can still be in flight when the earlier snapshot updates the scene, activity and Kanban.

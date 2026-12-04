@@ -5,14 +5,15 @@ from __future__ import annotations
 import base64
 import os
 import re
-import tempfile
+from urllib.parse import urlencode
+from roosta.document_editor import edit_document
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
 
 from roosta.task_config import workspace_skills
 from roosta.workspace import (catalogue_files, index_links, index_members, metadata,
-                              read_document, selected_collections)
+                              selected_collections)
 
 STALE_AFTER_DAYS = 30
 LIVE_STATUSES = {"active", "blocked"}
@@ -245,10 +246,8 @@ def _review_page(root: Path, slug: str, action: str, status: str,
     today = now.date().isoformat()
     page, _, _ = selected_page(root, slug)
     path = page["path"]
-    canonical, original, _ = read_document(root, path)
-    if canonical.as_posix() != path:
-        raise ValueError("Page path changed")
-    readme = root.resolve() / canonical
+    snapshot = edit_document(root, path)
+    original = snapshot["content"]
     newline = "\r\n" if original.startswith("---\r\n") else "\n"
     header = re.match(r"\A---[ \t]*\r?\n(.*?)^---[ \t]*(?=\r?$)", original, re.M | re.S)
     if not header and re.match(r"\A---[ \t]*(?:\r?\n|$)", original):
@@ -315,20 +314,7 @@ def _review_page(root: Path, slug: str, action: str, status: str,
     if updated != original:
         if metadata(updated) != expected:
             raise ValueError("Page has incompatible frontmatter")
-        with tempfile.NamedTemporaryFile(dir=readme.parent, delete=False) as stream:
-            temp = Path(stream.name)
-            try:
-                stream.write(updated.encode())
-                temp.chmod(readme.stat().st_mode & 0o777)
-            except OSError:
-                temp.unlink(missing_ok=True)
-                raise
-        try:
-            if readme.resolve() != readme or readme.read_bytes() != original.encode():
-                raise ValueError("Page changed during review")
-            temp.replace(readme)
-        finally:
-            temp.unlink(missing_ok=True)
+        edit_document(root, path, snapshot["revision"], updated.encode())
     return project_brief(root, slug, now)
 
 
@@ -571,7 +557,7 @@ def running_workloads(
             "status": "running",
             "started": "",
             "action": "open",
-            "href": f"/assistant?item={item_id}" if item_id else "/assistant",
+            "href": "/assistant?" + urlencode({"item": item_id}) if item_id else "/assistant",
         }
         project_ref = str(chat.get("project_ref", "")).strip()
         if re.fullmatch(r"projects/[a-z0-9]+(?:-[a-z0-9]+)*", project_ref):

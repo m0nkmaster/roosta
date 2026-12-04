@@ -976,7 +976,10 @@
         async function refresh() {
             try {
                 const res = await fetch('/api/tasks');
-                latestTasks = await res.json();
+                if (!res.ok) throw new Error(res.statusText);
+                const tasks = await res.json();
+                if (!Array.isArray(tasks)) throw new Error("Invalid task list");
+                latestTasks = tasks;
             } catch (e) {
                 console.error('Failed to fetch tasks:', e);
                 return;
@@ -1003,11 +1006,16 @@
             btn.disabled = true;
             btn.textContent = 'Starting';
             try {
-                await fetch(`/api/tasks/${encodeURIComponent(id)}/run`, { method: 'POST' });
+                const response = await fetch(`/api/tasks/${encodeURIComponent(id)}/run`, { method: 'POST' });
+                if (!response.ok) throw new Error(response.statusText);
             } catch (e) {
-                console.error('Failed to trigger task:', e);
+                btn.textContent = 'Retry run';
+                btn.title = 'Could not start worker. Try again.';
+                btn.disabled = false;
+                return;
             }
-            refresh();
+            await refresh();
+            if (btn.isConnected) { btn.textContent = 'Run now'; btn.disabled = false; btn.title = ''; }
         }
 
         // First click arms, a second within 4s fires: no browser dialog (they block the page).

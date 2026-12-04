@@ -132,9 +132,12 @@ async function loadDocument(){
     const data=await response.json();
     if(token!==loadToken || editor.active()) return;
     if(!response.ok) throw new Error(data.error||'Document could not be loaded');
-    editor.setPath(path,data.title);
     const version=JSON.stringify([data.content,data.properties]);
     if(version===shownVersion) return;
+    const paths=await workspacePaths(data.content);
+    if(token!==loadToken || editor.active()) return;
+    const html=safeMarkdown(data.content,paths,data.path);
+    editor.setPath(path,data.title);
     const firstLoad=shownVersion===null;
     shownVersion=version;
     shownMarkdown=data.content;
@@ -145,7 +148,7 @@ async function loadDocument(){
     const chat=document.getElementById('chat');
     chat.href='/assistant?item='+encodeURIComponent('doc:'+data.path);
     chat.hidden=!/\.md$/i.test(data.path);
-    article.innerHTML=safeMarkdown(wikiLinks(data.content,await workspacePaths(data.content),data.path));
+    article.innerHTML=html;
     keepLinksInPage(article,params);
     renderProperties(article,data.properties);
     const heading=firstLoad && linkedHeading(article,location.hash);
@@ -181,7 +184,7 @@ function keepLinksInPage(article,params){
     const url=new URL(link.href);
     if(url.origin!==location.origin||url.pathname!=='/document') return;
     ['from','item'].forEach(key=>{ if(params.get(key)) url.searchParams.set(key,params.get(key)); });
-    link.href=url.pathname+url.search;
+    link.href=url.pathname+url.search+url.hash;
     link.removeAttribute('target');link.removeAttribute('rel');
   });
 }

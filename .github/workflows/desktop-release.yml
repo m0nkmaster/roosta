@@ -94,6 +94,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
         with:
           name: Roosta-x64
@@ -102,10 +103,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          cd intel-assets
-          sha256sum -c ./*.sha256
-          existing="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"
-          for file in *.dmg *.sha256; do
-            grep -Fxq "$file" <<<"$existing" || gh release upload "$GITHUB_REF_NAME" "$file" --clobber
-          done
+        run: python scripts/release.py publish-intel intel-assets

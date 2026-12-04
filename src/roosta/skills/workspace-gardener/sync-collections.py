@@ -19,7 +19,7 @@ Usage (from the workspace root):
   sync-collections.py --write    # apply
   sync-collections.py --json     # machine-readable report
 
-Standard library only; run with `python3 -I`.
+Run through `roosta sync-collections` with the installed workspace parser.
 """
 from __future__ import annotations
 
@@ -28,11 +28,13 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
-# Matches roosta.workspace.EXCLUDED so members are pages the Workspace can show.
-EXCLUDED = {"private", "code", "node_modules", "cache", "__pycache__"}
+from roosta.document_editor import edit_document
+from roosta.workspace import EXCLUDED, metadata, navigation_text, strip_frontmatter, text_values
+
 LINK_RE = re.compile(r"\[[^\]]*\]\((<[^>]+>|[^)\s]+)[^)]*\)")
-ITEM_RE = re.compile(r"^[-*+] \[")
+ITEM_RE = re.compile(r"^(?:[-*+]|\d+\.)[ \t]+\[")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
 
 
@@ -53,40 +55,8 @@ def glob_match(rel: str, pattern: str) -> bool:
     return re.fullmatch(out, rel) is not None
 
 
-def frontmatter(text: str) -> dict[str, object]:
-    m = re.match(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", text, re.S)
-    if not m:
-        return {}
-    data: dict[str, object] = {}
-    lines = m.group(1).splitlines()
-    for i, line in enumerate(lines):
-        km = re.match(r"^([A-Za-z_][\w-]*):\s*(.*?)\s*$", line)
-        if not km:
-            continue
-        key, raw = km.group(1), km.group(2)
-        if raw == "":
-            items = []
-            for nxt in lines[i + 1:]:
-                bm = re.match(r"^\s+-\s+(.*?)\s*$", nxt)
-                if not bm:
-                    break
-                items.append(bm.group(1).strip("'\""))
-            data[key] = items
-        elif raw.startswith("[") and raw.endswith("]"):
-            data[key] = [v.strip().strip("'\"") for v in raw[1:-1].split(",") if v.strip()]
-        else:
-            data[key] = raw.split(" #", 1)[0].strip().strip("'\"")
-    return data
-
-
-def values(raw: object) -> list[str]:
-    if isinstance(raw, str):
-        return [raw] if raw else []
-    return [v for v in raw if isinstance(v, str) and v] if isinstance(raw, list) else []
-
-
 def title_of(path: Path, text: str) -> str:
-    t = frontmatter(text).get("title")
+    t = metadata(text).get("title")
     if isinstance(t, str) and t:
         return t
     m = re.search(r"^#\s+(.+)$", text, re.M)
@@ -114,8 +84,8 @@ def link_target(index: Path, line: str) -> Path | None:
     m = LINK_RE.search(line)
     if not m:
         return None
-    dest = m.group(1).strip("<>").split("#", 1)[0].replace("%20", " ")
-    if not dest or re.match(r"^[a-z][a-z0-9+.-]*:", dest, re.I):
+    dest = unquote(m.group(1).strip("<>").split("#", 1)[0])
+    if not dest or dest.startswith("/") or re.match(r"^[a-z][a-z0-9+.-]*:", dest, re.I):
         return None
     return Path(os.path.normpath(index.parent / dest))
 
@@ -125,7 +95,7 @@ def collections(root: Path) -> list[Path]:
     if not visible(root, ws):
         return []
     seen, out = set(), []
-    for line in ws.read_text(encoding="utf-8").splitlines():
+    for line in navigation_text(strip_frontmatter(ws.read_text(encoding="utf-8"))).splitlines():
         if ITEM_RE.match(line):
             target = link_target(ws, line)
             if target and target not in seen and visible(root, target):
@@ -135,17 +105,26 @@ def collections(root: Path) -> list[Path]:
 
 
 def sync(root: Path, index: Path, docs: list[Path], write: bool) -> dict | None:
+    relative = index.relative_to(root).as_posix()
     text = index.read_text(encoding="utf-8")
-    fm = frontmatter(text)
-    tags = values(fm.get("collect_tag"))
-    globs = values(fm.get("collect_path"))
+    fm = metadata(text)
+    if write:
+        if not any(text_values(fm.get(key)) for key in ("collect_tag", "collect_path")):
+            return None
+        snapshot = edit_document(root, relative)
+        text = snapshot["content"]
+        fm = metadata(text)
+    tags = text_values(fm.get("collect_tag"))
+    globs = text_values(fm.get("collect_path"))
     if not tags and not globs:
         return None
     order = fm.get("collect_order") if isinstance(fm.get("collect_order"), str) else ""
-    excluded = {Path(os.path.normpath(index.parent / e)) for e in values(fm.get("exclude"))}
+    excluded = {Path(os.path.normpath(index.parent / e)) for e in text_values(fm.get("exclude"))}
     lines = text.splitlines()
     linked, rows, missing = set(), [], []
-    for i, line in enumerate(lines):
+    body = strip_frontmatter(text)
+    first_line = text.count("\n", 0, len(text) - len(body))
+    for i, line in enumerate(navigation_text(body).splitlines(), start=first_line):
         if not ITEM_RE.match(line):
             continue
         rows.append(i)
@@ -160,7 +139,7 @@ def sync(root: Path, index: Path, docs: list[Path], write: bool) -> dict | None:
         if any(glob_match(rel, g) for g in globs):
             return True
         texts = doc.read_text(encoding="utf-8", errors="replace")
-        return bool(set(tags) & set(values(frontmatter(texts).get("tags"))))
+        return bool(set(tags) & set(text_values(metadata(texts).get("tags"))))
 
     new = [d for d in docs if d != index and d not in linked and d not in excluded and wanted(d)]
     added = []
@@ -178,7 +157,7 @@ def sync(root: Path, index: Path, docs: list[Path], write: bool) -> dict | None:
         pos = rows[-1] + 1
         for r in rows:
             if order == "alphabetical":
-                m = re.match(r"^[-*+] \[([^\]]*)\]", lines[r])
+                m = re.match(r"^(?:[-*+]|\d+\.)[ \t]+\[([^\]]*)\]", lines[r])
                 if m and m.group(1).lower() > title.lower():
                     pos = r
                     break
@@ -190,7 +169,8 @@ def sync(root: Path, index: Path, docs: list[Path], write: bool) -> dict | None:
         lines.insert(pos, entry)
         rows = sorted([r + 1 if r >= pos else r for r in rows] + [pos])
     if added and write:
-        index.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        newline = "\r\n" if "\r\n" in text else "\n"
+        edit_document(root, relative, snapshot["revision"], (newline.join(lines) + newline).encode())
     if not added and not missing:
         return None
     return {"index": index.relative_to(root).as_posix(), "added": added, "missing": missing}

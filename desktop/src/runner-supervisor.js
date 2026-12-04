@@ -169,19 +169,20 @@ class RunnerSupervisor extends EventEmitter {
   }
 
   async isHealthy() {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
+    let response;
+    const signal = AbortSignal.timeout(HEALTH_TIMEOUT_MS);
     try {
-      const response = await fetch(`${this.baseUrl}/api/tasks`, {
-        signal: controller.signal,
-        cache: "no-store",
-      });
-      return response.ok;
+      response = await fetch(`${this.baseUrl}/api/runner/identity`, { signal, redirect: "error", cache: "no-store" });
     } catch {
       return false;
-    } finally {
-      clearTimeout(timeout);
     }
+    const identity = response.ok && await response.json().catch(() => null);
+    if (identity?.service !== "roosta" || !Number.isSafeInteger(identity.pid) || identity.pid <= 1
+        || (this.child && this.child.pid !== identity.pid)) {
+      throw new Error(`Port ${portFromBaseUrl(this.baseUrl)} is occupied by a different service.`);
+    }
+    this.servingWorkspace = identity.workspace || this.workspaceDir;
+    return true;
   }
 
   async start() {
@@ -270,9 +271,14 @@ class RunnerSupervisor extends EventEmitter {
       if (child.exitCode !== null) {
         throw new Error(`Roosta runner exited with code ${child.exitCode}`);
       }
-      if (await this.isHealthy()) {
-        this._markReady("owned");
-        return { mode: "owned" };
+      try {
+        if (await this.isHealthy()) {
+          this._markReady("owned");
+          return { mode: "owned" };
+        }
+      } catch (error) {
+        if (this.child === child) await this.stop();
+        throw error;
       }
       await new Promise((resolve) => setTimeout(resolve, 250));
     }

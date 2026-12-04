@@ -132,9 +132,9 @@ isolation: importing the runner against the real workspace can seed configs cont
 tokens. Runner tests fake task loading, auth, execution and cache paths; never invoke real
 harnesses, external tools or the live workspace. Pulse tests use relative instants, not fixed dates.
 
-Tests are grouped by subsystem: `test_runner.py`, `test_board.py`, `test_claude_code.py`,
-`test_sessions.py`, `test_pulse.py`, `test_office.py`, `test_usage.py`, `test_uploads.py`, `test_changelog.py`.
-Board and Office tests also run extracted JavaScript helpers under Node.
+Test observable behaviour with independent expectations. Use doubles at external boundaries.
+Remove tautologies, checks of incidental source spelling and cases that repeat a covered failure.
+Keep artifact checks when the shipped artifact itself is the contract.
 
 HTML/CSS changes load on refresh; Python changes need a runner restart; core skill edits apply on the next turn; only `desktop/` changes need an Electron rebuild. Task YAML reloads
 without a restart.

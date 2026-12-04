@@ -160,6 +160,32 @@ def verify_pypi(directory: Path) -> None:
             raise ValueError(f"PyPI contents differ from this build: {path.name}")
 
 
+def publish_intel(directory: Path) -> None:
+    version = check()
+    tag = f"v{version}"
+    image = directory / f"Roosta-{version}-x64.dmg"
+    checksum = directory / (image.name + ".sha256")
+    with image.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if checksum.read_text().strip() != f"{digest}  {image.name}":
+        raise ValueError(f"Checksum mismatch: {image.name}")
+    local = {image.name: "sha256:" + digest,
+             checksum.name: "sha256:" + hashlib.sha256(checksum.read_bytes()).hexdigest()}
+
+    def published():
+        assets = json.loads(run("gh", "release", "view", tag, "--json", "assets"))["assets"]
+        return {asset["name"]: asset.get("digest") for asset in assets}
+
+    remote = published()
+    if any(name in remote and remote[name] != expected for name, expected in local.items()):
+        raise ValueError("Published Intel asset differs from the verified build")
+    for name in local.keys() - remote.keys():
+        run("gh", "release", "upload", tag, str(directory / name))
+    remote = published()
+    if any(remote.get(name) != expected for name, expected in local.items()):
+        raise ValueError("Published Intel assets failed verification")
+
+
 def publish(directory: Path) -> None:
     version = check()
     files = artifacts(directory)
@@ -202,7 +228,7 @@ def main() -> None:
         command.add_argument("version", nargs="?" if name == "ship" else None)
         command.add_argument("--note", action="append", default=[])
     commands.add_parser("notes")
-    for name in ("publish", "verify-pypi", "verify-artifacts"):
+    for name in ("publish", "publish-intel", "verify-pypi", "verify-artifacts"):
         commands.add_parser(name).add_argument("directory", type=Path)
     args = parser.parse_args()
     if args.command == "check": print(check(args.tag))
@@ -211,6 +237,7 @@ def main() -> None:
     elif args.command == "notes": print(release_notes())
     elif args.command == "verify-pypi": verify_pypi(args.directory)
     elif args.command == "verify-artifacts": artifacts(args.directory)
+    elif args.command == "publish-intel": publish_intel(args.directory)
     else: publish(args.directory)
 
 

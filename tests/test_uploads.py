@@ -82,18 +82,18 @@ def test_save_limits(tmp_path, monkeypatch):
     attachments.save(tmp_path, "other", "b.txt", b"123")
 
 
-def test_resolve_rejects_unsafe_ids_and_foreign_or_symlinked_files(tmp_path):
+def test_download_rejects_unsafe_ids_and_foreign_or_symlinked_files(tmp_path):
     saved = attachments.save(tmp_path, "c", "a.txt", b"x")
     for bad in ["../x", "zzzzzzzzzzzz", None, 12, saved["id"] + "0", "ABCDEF012345"]:
         with pytest.raises(ValueError):
-            attachments.resolve(tmp_path, "c", bad)
+            attachments.download(tmp_path, "c", bad)
     with pytest.raises(FileNotFoundError):
-        attachments.resolve(tmp_path, "other", saved["id"])
+        attachments.download(tmp_path, "other", saved["id"])
     outside = tmp_path / "secret.txt"
     outside.write_text("secret")
     (attachments.upload_dir(tmp_path, "c") / "abcdef012345-link.txt").symlink_to(outside)
     with pytest.raises(ValueError):
-        attachments.resolve(tmp_path, "c", "abcdef012345")
+        attachments.download(tmp_path, "c", "abcdef012345")
 
 
 def test_path_like_item_ids_get_distinct_directories_inside_root(tmp_path):
@@ -110,7 +110,7 @@ def test_remove_deletes_only_that_conversation(tmp_path):
     attachments.remove(tmp_path, "a")
     attachments.remove(tmp_path, "never-existed")
     assert not attachments.upload_dir(tmp_path, "a").exists()
-    assert attachments.resolve(tmp_path, "b", keep["id"]).exists()
+    assert attachments.download(tmp_path, "b", keep["id"]) == ("b.txt", b"x")
 
 
 @pytest.fixture
@@ -248,7 +248,7 @@ def test_firing_a_worker_removes_its_uploads(tmp_path, monkeypatch):
     assert asyncio.run(appmod.api_task_delete("scout")).status_code == 200
     assert forgotten == [item_id]
     assert not attachments.upload_dir(appmod.UPLOADS_DIR, item_id).exists()
-    assert attachments.resolve(appmod.UPLOADS_DIR, "chat:0123456789ab", kept["id"]).exists()
+    assert attachments.download(appmod.UPLOADS_DIR, "chat:0123456789ab", kept["id"]) == ("a.txt", b"x")
 
 
 def test_history_store_keeps_attachment_only_turns_and_never_paths(tmp_path):
@@ -351,3 +351,55 @@ assert.match(out,/2 KB/);
 assert.ok(!out.includes('<script>')&&!out.includes('passwd')&&!out.includes('bad.txt'));
 '''
     subprocess.run([node, "-e", js], capture_output=True, text=True, check=True)
+
+
+def test_concurrent_uploads_respect_chat_quota(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import os
+    from threading import Event
+    monkeypatch.setattr(attachments, "MAX_CHAT_UPLOAD_BYTES", 5)
+    creating, contending = Event(), Event()
+    lock = attachments._upload_lock
+    class ObservedLock:
+        def __enter__(self):
+            if lock.locked():
+                contending.set()
+            lock.acquire()
+        def __exit__(self, *_):
+            lock.release()
+    monkeypatch.setattr(attachments, "_upload_lock", ObservedLock())
+    open_file = os.open
+    def before_create(name, flags, *args, **kwargs):
+        if flags & os.O_EXCL:
+            if creating.is_set():
+                contending.set()
+            creating.set()
+            assert contending.wait(2)
+        return open_file(name, flags, *args, **kwargs)
+    monkeypatch.setattr(os, "open", before_create)
+    def save(name):
+        try:
+            attachments.save(tmp_path, "same", name, b"1234")
+            return True
+        except ValueError as exc:
+            assert "200 MB upload limit" in str(exc)
+            return False
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(save, "first")
+        assert creating.wait(2)
+        second = pool.submit(save, "second")
+        assert first.result() and not second.result()
+    assert sum(p.stat().st_size for p in attachments.upload_dir(tmp_path, "same").iterdir()) == 4
+
+
+def test_linked_chat_directory_is_rejected_for_reads_and_writes(tmp_path):
+    root, other = tmp_path / "uploads", tmp_path / "other"
+    root.mkdir()
+    other.mkdir()
+    (other / "0123456789ab-note").write_text("fixture")
+    attachments.upload_dir(root, "chat").symlink_to(other)
+    with pytest.raises((ValueError, OSError)):
+        attachments.save(root, "chat", "test", b"test")
+    with pytest.raises(ValueError):
+        attachments.describe(root, "chat", ["0123456789ab"])
+    assert [p.name for p in other.iterdir()] == ["0123456789ab-note"]

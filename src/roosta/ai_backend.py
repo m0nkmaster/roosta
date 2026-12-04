@@ -224,11 +224,17 @@ def connection_env(connection: dict) -> dict:
         target.mkdir(exist_ok=True, mode=0o700)
     if connection["provider"] == "openai" and connection["auth"] == "cli":
         auth = directory / "pi/auth.json"
-        if auth.is_symlink() or (auth.exists() and not auth.is_file()):
-            raise ValueError("Invalid AI authentication storage")
         if not auth.exists():
-            with open(auth, "x", opener=lambda p, flags: os.open(p, flags, 0o600)) as output:
-                output.write("{}")
+            # Publish complete JSON without replacing a sign-in created by another run.
+            with tempfile.NamedTemporaryFile(dir=auth.parent) as output:
+                output.write(b"{}")
+                output.flush()
+                try:
+                    os.link(output.name, auth)
+                except FileExistsError:
+                    pass
+        if auth.is_symlink() or not auth.is_file():
+            raise ValueError("Invalid AI authentication storage")
     return env
 
 
@@ -333,19 +339,22 @@ def prepare(connection_id: str, workspace: str, *, model: str = "", session_id: 
         args = cursor_agent.cursor_args(workspace=workspace, session_id=sid, model=model, binary=binary)
     else:
         pi_dir = directory / "pi" / workspace_key
-        if pi_dir.is_symlink() or not pi_dir.resolve().is_relative_to(directory.resolve()):
+        session_root = pi_dir
+        if connection["provider"] == "ollama":
+            pi_dir = pi_dir / hashlib.sha256(model.encode()).hexdigest()
+        if session_root.is_symlink() or pi_dir.is_symlink() or not pi_dir.resolve().is_relative_to(directory.resolve()):
             raise ValueError("Invalid AI workspace state directory")
         pi_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         if connection["auth"] == "cli":
             # Pi locks the resolved auth file, sharing refreshes across this account's workspaces.
             auth, shared_auth = pi_dir / "auth.json", directory / "pi/auth.json"
-            if auth.is_symlink():
-                if auth.resolve() != shared_auth.resolve():
-                    raise ValueError("AI authentication storage belongs to another connection")
-            elif auth.exists():
-                raise ValueError("AI workspace authentication must use its connection's sign-in")
-            else:
+            try:
                 auth.symlink_to(shared_auth)
+            except FileExistsError:
+                if not auth.is_symlink():
+                    raise ValueError("AI workspace authentication must use its connection's sign-in")
+                if auth.resolve() != shared_auth:
+                    raise ValueError("AI authentication storage belongs to another connection")
         env["PI_CODING_AGENT_DIR"] = str(pi_dir)
         paths.write_json(pi_dir / "mcp.json", mcp)
         paths.write_json(pi_dir / "settings.json", {"retry": {"enabled": False}})
@@ -357,7 +366,7 @@ def prepare(connection_id: str, workspace: str, *, model: str = "", session_id: 
                             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}],
             }}})
         env["ROOSTA_PI_POLICY"] = json.dumps(policy)
-        args = pi_agent.pi_args(binary, connection, model, pi_dir, sid, workspace)
+        args = pi_agent.pi_args(binary, connection, model, session_root, sid, workspace, probe=probe)
         if effort:
             args.extend(["--thinking", effort])
         if probe:
@@ -385,9 +394,6 @@ async def kill_group(proc) -> None:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        if probe:
-            await proc.communicate()
-            return
     await _drain_pipes(proc)
 
 

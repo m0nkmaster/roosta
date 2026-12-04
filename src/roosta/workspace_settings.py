@@ -6,7 +6,6 @@ import io
 import os
 import sys
 from collections.abc import Callable
-from contextlib import redirect_stdout
 from pathlib import Path
 
 from roosta import cli
@@ -37,10 +36,9 @@ def workspace_target(body: dict) -> tuple[Path | None, str]:
     return target, ""
 
 
-def captured(call: Callable[[], int]) -> tuple[int, str]:
+def captured(call: Callable[..., int], *args, **kwargs) -> tuple[int, str]:
     out = io.StringIO()
-    with redirect_stdout(out):
-        code = call()
+    code = call(*args, output=out, **kwargs)
     return code, out.getvalue().strip()
 
 

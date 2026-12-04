@@ -4,13 +4,14 @@ Usage: claude_guard.py <keyword>... (tool input JSON on stdin). The keywords com
 from the Cursor profile's `Mcp(*:*<keyword>*)` denials. Matching ignores case, so
 camelCase tools such as `addCommentToJiraIssue` are caught too.
 """
+from fnmatch import fnmatchcase
 import json
 import sys
 
 
 def decide(tool_name: str, keywords: list[str]) -> dict:
     tool = tool_name.split("__", 2)[-1].lower()
-    blocked = next((k for k in keywords if k.lower() in tool), None)
+    blocked = next((k for k in keywords if fnmatchcase(tool, k.lower() if "*" in k else f"*{k.lower()}*")), None)
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",

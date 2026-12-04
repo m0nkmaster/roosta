@@ -182,3 +182,44 @@ def test_pypi_hash_mismatch_is_not_hidden_by_skip_existing(assets, monkeypatch):
     from io import BytesIO
     monkeypatch.setattr(release.urllib.request, 'urlopen', lambda *args, **kwargs: BytesIO(b'{"urls":[]}'))
     with pytest.raises(ValueError, match='PyPI contents differ'): release.verify_pypi(assets)
+
+
+@pytest.mark.parametrize("existing", ["missing", "same", "different", "complete", "corrupt-upload", "bad-checksum"])
+def test_late_intel_upload_compares_existing_assets(project, monkeypatch, existing):
+    directory = project / "artifacts"
+    directory.mkdir()
+    image = directory / f"Roosta-{release.check()}-x64.dmg"
+    image.write_bytes(b"disk image")
+    checksum = directory / (image.name + ".sha256")
+    checksum.write_text(f"{hashlib.sha256(image.read_bytes()).hexdigest()}  {image.name}\n")
+    digests = {p.name: "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest() for p in directory.iterdir()}
+    published = {} if existing in ("missing", "corrupt-upload") else {image.name: digests[image.name]}
+    if existing == "different":
+        published[image.name] = "different"
+    if existing == "complete":
+        published.update(digests)
+    def gh(*args):
+        assert existing != "bad-checksum", "local verification must precede any remote request"
+        if args[2] == "view":
+            return json.dumps({"assets": [{"name": n, "digest": h} for n, h in published.items()]})
+        name = Path(args[-1]).name
+        assert args[2] == "upload" and name not in published
+        data = Path(args[-1]).read_bytes()
+        if existing == "corrupt-upload" and name == checksum.name:
+            data += b"damage"
+        published[name] = "sha256:" + hashlib.sha256(data).hexdigest()
+    monkeypatch.setattr(release, "run", gh)
+    if existing == "bad-checksum":
+        checksum.write_text("invalid")
+        with pytest.raises(ValueError, match="Checksum mismatch"):
+            release.publish_intel(directory)
+    elif existing == "corrupt-upload":
+        with pytest.raises(ValueError, match="failed verification"):
+            release.publish_intel(directory)
+    elif existing == "different":
+        with pytest.raises(ValueError, match="differs"):
+            release.publish_intel(directory)
+        assert checksum.name not in published
+    else:
+        release.publish_intel(directory)
+        assert published == digests

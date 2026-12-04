@@ -39,8 +39,8 @@ API-key connections remain a separate billing choice. Pi 1.5.2 requires a termin
 so the backend supplies a private PTY and discards authentication output. The browser must run on
 the same computer; competing OpenAI sign-ins are rejected and login times out after five minutes.
 Pi owns OAuth storage and refresh: each connection has one private `pi/auth.json`, linked into its
-workspace-specific Pi directories. Pi locks the resolved file so concurrent refreshes share a lock;
-foreign links and replacement auth files fail closed. Logout removes that connection’s credential.
+workspace-specific Pi directories. Concurrent first runs share the fully initialized private file.
+Pi locks the resolved file during refresh. Foreign links and replacement auth files fail closed. Logout removes that connection’s credential.
 See Pi’s [OpenAI provider](https://github.com/earendil-works/pi/blob/v1.5.2/packages/ai/src/providers/openai.ts)
 and [auth commands](https://github.com/earendil-works/pi/blob/v1.5.2/packages/coding-agent/docs/cli.md#auth), and the official [authentication contract](https://code.claude.com/docs/en/authentication)
 and [redistribution terms](https://code.claude.com/docs/en/legal-and-compliance).
@@ -106,7 +106,7 @@ messages are checked even on exit 0. The Pi extension translates the existing pe
 and connector denials; these shell/MCP rules are guardrails, not an OS sandbox. Only an explicitly
 approved sender or an existing privileged task uses the unrestricted profile.
 
-Worker and chat cancellation check descendants across process groups and sessions before releasing the writer slot or starting the next reply. Approved senders use the same process ownership during shutdown. Cursor dispatches the prompt when its action process starts with the prompt in argv. Claude and Pi dispatch on the prompt write to stdin, before drain completes. Cursor chat creation and Pi policy confirmation are setup steps. Chat ownership starts before provider session creation. The prompt write, stdout reads, and final wait for the leader and stderr share the idle and absolute deadlines. A timed-out turn sweeps its owned descendants even if the leader has already exited. During cleanup, pipe draining has a one-second deadline after the owned tree exits.
+Worker and chat cancellation check descendants across process groups and sessions before releasing the writer slot or starting the next reply. Approved senders use the same process ownership during shutdown. Cursor dispatches the prompt when its action process starts with the prompt in argv. Claude and Pi dispatch on the prompt write to stdin, before drain completes. Cursor chat creation and Pi policy confirmation are setup steps. Chat ownership starts before provider session creation. The prompt write, stdout reads, and final wait for the leader and stderr share the idle and absolute deadlines. A timed-out turn sweeps its owned descendants even if the leader has already exited. During cleanup, pipe draining has a one-second deadline after the owned tree exits. A cancelled or timed-out readiness probe closes its own pipe ends and reaps its group leader even if an independent process still holds a writer.
 macOS uses kernel process identities and versioned signals. Linux uses procfs and pidfds, with an inherited run ID to identify reparented children. A complete pre-spawn ancestry snapshot lets Linux exclude jobs still parented by an unrelated, pre-existing shell. A namespace init on that path can adopt orphans even when created after the snapshot, so cleanup checks the run marker.
 Each run remembers verified roots of overlapping runs so cleanup can exclude their descendants even after a macOS leader exits.
 If an orphan in a newly created session cannot be attributed, cleanup leaves it alone and keeps the slot until its exit or a subsequent check resolves ownership. The cancellation endpoint waits at most ten seconds per request.
@@ -165,8 +165,7 @@ engine picker, per-task `harness:`/`claude_model:` keys and the OpenCode runtime
   so no bypass mode is involved. The settings are generated from `permissions.for_run`
   (for `safe`, `permissions.json` plus connector denials, in Cursor rule syntax; absolute paths become `//path`). Shell rules become
   `Bash(... :*)` denials, Write rules become Edit and Write denials, and the `Mcp(*:*keyword*)` denials become a `claude_guard.py` hook, because Claude permission rules cannot
-  wildcard inside MCP tool names. The guard ignores case, so it is stricter than Cursor
-  (`get_comments` is blocked too). The `unrestricted` profile, used by the approved sender and by
+  wildcard inside MCP tool names. The guard ignores case. Comment lookups remain available while posting and adding comments require approval. The `unrestricted` profile, used by the approved sender and by
   tasks marked `unrestricted: true`, retains only the file-tool denials for private roots and
   the installed package described above. General-purpose commands such as `curl`,
   `wget`, `rm`, `git reset` and `git clean` are available in both profiles. The `safe` profile

@@ -232,3 +232,19 @@ test("a failed compatibility link restores the original setup", async (t) => {
     fs.symlinkSync = originalSymlink;
   }
 });
+
+test("readiness requires a Roosta identity and checks the owned child's PID", async (t) => {
+  const { RunnerSupervisor } = require("../src/runner-supervisor");
+  const runner = new RunnerSupervisor({workspaceDir: "/fixture", roosta: null, logFile: "/unused"});
+  let identity = { unrelated: true };
+  t.mock.method(global, "fetch", async url => {
+    assert.ok(url.endsWith("/api/runner/identity"));
+    return {ok: true, json: async () => identity};
+  });
+  await assert.rejects(runner.isHealthy(), /occupied/);
+  identity = {service: "roosta", pid: 12345, workspace: "/serving"};
+  assert.equal(await runner.isHealthy(), true);
+  assert.equal(runner.servingWorkspace, "/serving");
+  runner.child = {pid: 12346};
+  await assert.rejects(runner.isHealthy(), /occupied/);
+});

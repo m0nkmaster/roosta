@@ -20,8 +20,14 @@ def run_probe(chrome, page, width, height, probe_id):
     pattern = rf'<pre id="{re.escape(probe_id)}">([^<]*)</pre>'
     try:
         rendered = subprocess.run(command, capture_output=True, text=True, check=True, timeout=120)
-    except subprocess.TimeoutExpired as timeout:
-        stdout = timeout.stdout or ''
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as failure:
+        reason = 'timed out'
+        if isinstance(failure, subprocess.CalledProcessError):
+            diagnostic = 'Teardown watchdog expired; recording dump and terminating.'
+            if failure.returncode != 2 or diagnostic not in (failure.stderr or '').splitlines():
+                raise
+            reason = 'exited 2 (teardown watchdog expired)'
+        stdout = failure.stdout or ''
         try:
             if isinstance(stdout, bytes):
                 stdout = stdout.decode('utf-8')
@@ -30,8 +36,8 @@ def run_probe(chrome, page, width, height, probe_id):
                 raise
             result = json.loads(html.unescape(match[1]), parse_constant=_invalid_constant)
         except ValueError as invalid:
-            raise timeout from invalid
-        warnings.warn(f'Chrome timed out after emitting the complete {probe_id} probe', RuntimeWarning, stacklevel=2)
+            raise failure from invalid
+        warnings.warn(f'Chrome {reason} after emitting the complete {probe_id} probe', RuntimeWarning, stacklevel=2)
         return result
 
     match = re.search(pattern, rendered.stdout)

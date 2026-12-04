@@ -45,7 +45,8 @@ def document_chat_item(item_id: str, root: Path | None = None) -> dict | None:
     workspace = (root or paths.WORKSPACE).resolve()
     try:
         document = resolve_workspace_markdown(raw[len(DOCUMENT_CHAT_PREFIX):], workspace)
-        content = document.read_text(encoding="utf-8", errors="ignore")
+        with document.open(encoding="utf-8", errors="replace") as stream:
+            content = stream.read(8192)
     except (ValueError, OSError):
         return None
     relative = document.relative_to(workspace).as_posix()

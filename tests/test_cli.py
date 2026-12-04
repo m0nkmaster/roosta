@@ -272,7 +272,9 @@ def test_fresh_init_starts_with_ai_connection_before_workspace_setup(tmp_path):
                 time.sleep(0.3)
         assert board is not None, "runner did not start"
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/runner/identity", timeout=2) as response:
-            assert json.load(response) == {"service": "roosta", "pid": proc.pid}
+            assert json.load(response) == {
+                "service": "roosta", "pid": proc.pid, "workspace": str(ws.resolve()),
+            }
         ids = [item["id"] for item in board["document"]["items"]]
         assert "roosta-ai-setup" in ids and "roosta-setup" not in ids
         card = next(i for i in board["document"]["items"] if i["id"] == "roosta-ai-setup")
@@ -481,3 +483,43 @@ def test_pointer_symlink_loop_only_blocks_pointer_migration(tmp_path):
     assert pointer.is_symlink()
     assert any("operating-model.md" in issue for issue in skills.status(core, ws)["problems"])
     assert skills.find_skill_files("actor", ws, ws, core) == [core / "actor/SKILL.md"]
+
+
+def test_reinitialise_does_not_stage_existing_user_documents(tmp_path, monkeypatch):
+    folder = tmp_path / "workspace"
+    folder.mkdir()
+    assert cli.init(folder, initialise_git=False) == 0
+    (folder / "personal.md").write_text("authored")
+    commands = []
+    def record(argv, **kwargs):
+        commands.append(argv)
+        return subprocess.CompletedProcess(argv, 0)
+    monkeypatch.setattr(cli.subprocess, "run", record)
+    monkeypatch.setattr(cli.shutil, "which", lambda _: "/fixture/git")
+    assert cli.init(folder) == 0
+    assert commands == [["git", "init", "-q"]]
+
+
+def test_no_git_setup_keeps_other_preflight_checks(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.shutil, "which", lambda _: None)
+    assert cli.main(["init", "--no-git", str(tmp_path / "new")]) == 0
+    assert cli.main(["init", str(tmp_path / "ordinary")]) == 1
+
+
+def test_shipped_invocable_skills_have_descriptions(tmp_path):
+    entries = skills.invocation_catalogue(tmp_path, paths.CORE_SKILLS_DIR)
+    assert any(e["name"] == "workspace-gardener" for e in entries)
+    assert all(e["description"].strip() for e in entries)
+
+
+@pytest.mark.parametrize("failed,expected", [("init", ["init"]), ("add", ["init", "add"])])
+def test_git_setup_stops_after_failure(tmp_path, monkeypatch, capsys, failed, expected):
+    calls = []
+    def git(argv, **kwargs):
+        calls.append(argv[1])
+        return subprocess.CompletedProcess(argv, int(argv[1] == failed))
+    monkeypatch.setattr(cli.subprocess, "run", git)
+    monkeypatch.setattr(cli.shutil, "which", lambda _: "/fixture/git")
+    assert cli.init(tmp_path / "child", check=False) == 1
+    assert calls == expected
+    assert "git " + failed in capsys.readouterr().out

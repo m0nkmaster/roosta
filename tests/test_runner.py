@@ -1518,25 +1518,33 @@ def test_a_task_added_to_tasks_yaml_starts_even_without_file_events(tmp_path):
     asyncio.run(scenario())
 
 
-def test_firing_a_worker_removes_it_and_its_rubbish(tmp_path, monkeypatch):
+@pytest.mark.parametrize("task_id,skill,keep_scratch", [
+    ("local", "local", False),
+    ("local", "different", True),
+    ("ai-connections", "ai-connections", True),
+    ("AI-Connections", "AI-Connections", True),
+    ("SKILL", "SKILL", True),
+])
+def test_firing_a_worker_removes_only_owned_scratch(tmp_path, monkeypatch, task_id, skill, keep_scratch):
     (tmp_path / "tasks.yaml").write_text(
-        "tasks:\n  - id: local\n    skill: skill\n  - id: other\n    skill: skill\n")
+        f"tasks:\n  - id: {task_id}\n    skill: {skill}\n  - id: other\n    skill: skill\n")
     monkeypatch.setattr(appmod.paths, "STATE_DIR", tmp_path / "state")
-    (tmp_path / "state" / "local").mkdir(parents=True)
-    (tmp_path / "state" / "local.json").write_text("{}")
-    task = task_config.TaskConfig(id="local", skill="skill", interval=3600)
-    runner = make_runner(tmp_path, [task], lambda _task: None)
+    (tmp_path / "state" / task_id).mkdir(parents=True)
+    (tmp_path / "state" / f"{task_id}.json").write_text("{}")
+    task = task_config.TaskConfig(id=task_id, skill=skill, interval=3600)
+    other = task_config.TaskConfig(id="other", skill="skill")
+    runner = make_runner(tmp_path, [task, other], lambda _task: None)
     runner._states[task.id] = runner._load_state(task)
     runner._save_state(runner._states[task.id])
     runner._triggers[task.id] = asyncio.Event()
 
-    assert runner.remove("local") is True
-    assert "local" not in (tmp_path / "tasks.yaml").read_text()
-    assert runner.get_state("local") is None
-    assert not (tmp_path / "cache" / "local.json").exists()
-    assert not (tmp_path / "state" / "local.json").exists()
-    assert not (tmp_path / "state" / "local").exists()
-    assert runner.remove("local") is False
+    assert runner.remove(task_id) is True
+    assert task_id not in (tmp_path / "tasks.yaml").read_text()
+    assert runner.get_state(task_id) is None
+    assert not (tmp_path / "cache" / f"{task_id}.json").exists()
+    assert (tmp_path / "state" / f"{task_id}.json").exists() is keep_scratch
+    assert (tmp_path / "state" / task_id).exists() is keep_scratch
+    assert runner.remove(task_id) is False
 
 
 def test_every_task_state_field_is_loaded_from_config_or_cache():
@@ -2311,17 +2319,12 @@ def test_merge_base_yaml_failure_keeps_dismissal(tmp_path, monkeypatch):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("old_output,completed_error,repeat", [
-    pytest.param(False, True, True, id="same-diagnostic-after-cancel"),
-    pytest.param(True, True, False, id="older-delivery"),
-    pytest.param(False, False, False, id="immediate-retry"),
-])
-def test_cancel_legacy_supervisor_retry(tmp_path, monkeypatch, old_output, completed_error, repeat):
+def test_cancelled_legacy_retry_preserves_older_delivery_and_snooze(tmp_path, monkeypatch):
     from roosta import board
 
     task = task_config.TaskConfig(id="roosta-engineer", skill="roosta-engineer", interval=3600)
     failed_at = "2024-01-02T12:34:56+00:00"
-    output_at = "2024-01-01T00:00:00+00:00" if old_output else failed_at
+    output_at = "2024-01-01T00:00:00+00:00"
     diagnostic = "Scheduler loop crashed and restarted: ValueError: hour must be in 0..23"
 
     async def execute(_task):
@@ -2331,9 +2334,8 @@ def test_cancel_legacy_supervisor_retry(tmp_path, monkeypatch, old_output, compl
     runner._cache_dir.mkdir()
     (runner._cache_dir / f"{task.id}.json").write_text(json.dumps({
         "status": "error", "last_run": failed_at, "output_at": output_at,
-        "last_error": diagnostic if completed_error else
-                      "Scheduler loop crashed and restarted: ValueError('hour must be in 0..23')",
-        "last_completed_error": diagnostic if completed_error else "",
+        "last_error": diagnostic,
+        "last_completed_error": diagnostic,
     }))
     parked = board.BoardState(tmp_path / "board")
     monkeypatch.setattr(board, "setup_item", lambda _: None)
@@ -2346,9 +2348,6 @@ def test_cancel_legacy_supervisor_retry(tmp_path, monkeypatch, old_output, compl
             runner.trigger(task.id)
             await wait_until(lambda: runner.get_state(task.id)["run_id"])
             assert await runner.cancel_run(task.id, runner.get_state(task.id)["run_id"]) is None
-            if repeat:
-                task.run_at = "25:00"
-                await wait_until(lambda: runner.get_state(task.id)["status"] == "error")
             state = vars(runner._load_state(task))
             assert state["output_at"] == output_at
             assert state["last_run"] > failed_at
@@ -2361,47 +2360,7 @@ def test_cancel_legacy_supervisor_retry(tmp_path, monkeypatch, old_output, compl
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("output_at", ["", "2024-01-01T00:00:00+00:00"])
-def test_cancel_undated_legacy_scheduler_failure_keeps_dismissal(tmp_path, monkeypatch, output_at):
-    from roosta import board
-
-    task = task_config.TaskConfig(id="roosta-engineer", skill="roosta-engineer", run_at="25:00")
-
-    async def execute(_task):
-        await asyncio.Future()
-
-    runner = make_runner(tmp_path, [task], execute)
-    runner._cache_dir.mkdir()
-    (runner._cache_dir / f"{task.id}.json").write_text(json.dumps({
-        "status": "error", "last_run": "", "output_at": output_at,
-        "last_error": "Scheduler loop crashed and restarted: ValueError('hour must be in 0..23')",
-    }))
-    closed = board.BoardState(tmp_path / "board")
-    monkeypatch.setattr(board, "setup_item", lambda _: None)
-
-    async def scenario():
-        runner.start()
-        try:
-            assert runner.trigger(task.id)
-            await wait_until(lambda: runner.get_state(task.id)["run_id"])
-            assert await runner.cancel_run(task.id, runner.get_state(task.id)["run_id"]) is None
-            (card,), _ = board.board_lanes([], runner.get_states(), closed)
-            stamp = datetime.fromisoformat(output_at or runner.get_state(task.id)["last_run"])
-            assert card["id"] == f"roosta-engineer-failed-{stamp:%Y%m%d%H%M}"
-            closed.mark_handled(card["id"], "Closed", card)
-
-            await wait_until(lambda: runner.get_state(task.id)["status"] == "error")
-            for state in (runner.get_state(task.id), vars(runner._load_state(task))):
-                assert board.roosta_engineer_item([state])["id"] == card["id"]
-                assert board.board_lanes([], [state], closed) == ([], [])
-        finally:
-            await runner.stop()
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("elapsed_us", [0, 1])
-def test_engineer_run_failure_after_dismissed_supervisor_error(tmp_path, monkeypatch, elapsed_us):
+def test_engineer_run_failure_after_dismissed_supervisor_error(tmp_path, monkeypatch):
     from unittest.mock import AsyncMock, Mock
     from roosta import board
 
@@ -2422,7 +2381,6 @@ def test_engineer_run_failure_after_dismissed_supervisor_error(tmp_path, monkeyp
             (first,), _ = board.board_lanes([], runner.get_states(), closed)
             closed.mark_handled(first["id"], "Closed", first)
             task.run_at = ""
-            clock.now.return_value += timedelta(microseconds=elapsed_us)
             runner.trigger(task.id)
             await wait_until(lambda: runner.get_state(task.id)["last_error"] == "build failed")
             state = vars(runner._load_state(task))
@@ -4148,4 +4106,237 @@ def test_model_output_fits_restorable_worker_cache(tmp_path, monkeypatch, arrays
         finally:
             await runner.stop()
 
+    asyncio.run(scenario())
+
+
+def test_storage_recovery_keeps_supervisor_and_manual_trigger(tmp_path, monkeypatch):
+    async def scenario():
+        task = task_config.TaskConfig(id="worker", skill="skill")
+        async def execute(task):
+            return "success", {}, "", ""
+        runner = make_runner(tmp_path, [task], execute)
+        failed = asyncio.Event()
+        def full_disk(state):
+            if state.status == "error":
+                failed.set()
+            raise OSError("fixture disk full")
+        runner.start()
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(runner, "_save_state", full_disk)
+                await asyncio.wait_for(failed.wait(), 1)
+            assert runner.trigger(task.id)
+            await wait_until(lambda: runner.get_state(task.id)["run_count"] == 1)
+        finally:
+            await runner.stop()
+    asyncio.run(scenario())
+
+
+def test_removed_scheduled_writer_never_dispatches(tmp_path):
+    async def scenario():
+        tasks = [task_config.TaskConfig(id="waiting", skill="skill", writer=True)]
+        calls = []
+        async def execute(task):
+            calls.append(task.id)
+            return "success", {}, "", ""
+        runner = make_runner(tmp_path, tasks, execute)
+        async with runner._writer_slot("first"):
+            runner.start()
+            await wait_until(lambda: runner.waiting_behind("waiting") == "first")
+            tasks.clear()
+        try:
+            await wait_until(lambda: runner.get_state("waiting") is None)
+            assert not calls and not runner.trigger("waiting")
+        finally:
+            await runner.stop()
+    asyncio.run(scenario())
+
+
+def test_bad_row_and_bad_retry_do_not_disable_healthy_sibling(tmp_path, monkeypatch):
+    schedule = tmp_path / "tasks.yaml"
+    monkeypatch.setattr(task_config.paths, "TASKS_FILE", schedule)
+    schedule.write_text("tasks:\n  - id: healthy\n    skill: healthy\n  - id: typo\n    skill: typo\n    idle_timeout: soon\n")
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "healthy.json").write_text('{"retry_at": "yesterday"}')
+    async def scenario():
+        async def execute(task):
+            return "success", {}, "", ""
+        runner = make_runner(tmp_path, [], execute, task_loader=task_config.load_tasks)
+        runner.start()
+        try:
+            assert runner.trigger("healthy")
+            await wait_until(lambda: runner.get_state("healthy")["run_count"] == 1)
+            assert runner.get_state("typo")["status"] == "error"
+            assert not runner.get_state("healthy")["retry_at"]
+            schedule.write_text(schedule.read_text().replace("soon", "90"))
+            await wait_until(lambda: runner.get_state("typo")["run_count"] == 1)
+        finally:
+            await runner.stop()
+    asyncio.run(scenario())
+
+
+def test_precheck_uses_worker_directory_and_treats_bad_quotes_as_inconclusive(tmp_path):
+    import shlex
+    import sys
+    (tmp_path / "unchanged.py").write_text("raise SystemExit(1)")
+    task = task_config.TaskConfig(id="worker", skill="skill", dir=str(tmp_path),
+                                  precheck=shlex.join([sys.executable, "unchanged.py"]))
+    assert asyncio.run(scheduler.precheck_unchanged(task))
+    task.precheck = "broken '"
+    assert not asyncio.run(scheduler.precheck_unchanged(task))
+
+
+def test_offline_deadline_overrides_short_interval_until_manual_trigger(tmp_path):
+    async def scenario():
+        calls = []
+        async def offline(task):
+            calls.append(task.id)
+            return "error", {}, scheduler.ai_backend.OFFLINE_MESSAGE, ""
+        task = task_config.TaskConfig(id="worker", skill="skill", interval=.01)
+        runner = make_runner(tmp_path, [task], offline)
+        runner.start()
+        try:
+            await wait_until(lambda: runner.get_state("worker")["retry_at"])
+            await asyncio.sleep(.08)
+            assert calls == ["worker"]
+            assert runner.trigger("worker")
+            await wait_until(lambda: len(calls) == 2)
+        finally:
+            await runner.stop()
+    asyncio.run(scenario())
+
+
+def test_add_task_field_at_unterminated_eof(tmp_path):
+    path = tmp_path / "tasks.yaml"
+    path.write_text("tasks:\n  - id: test\n    skill: example")
+    task_config.update_task_fields(path, "test", {"name": "Worker"})
+    assert task_config.yaml.safe_load(path.read_text())["tasks"] == [
+        {"id": "test", "skill": "example", "name": "Worker"}]
+
+
+def test_edit_and_clear_first_task_field_preserves_neighbour(tmp_path):
+    path = tmp_path / "tasks.yaml"
+    other = "  # other worker\n  - id: other\n    skill: other\n"
+    path.write_text("tasks:\n  - name: Before\n    id: test\n    skill: example\n" + other)
+    task_config.update_task_fields(path, "test", {"name": "After"})
+    assert path.read_text().count("name:") == 1
+    task_config.update_task_fields(path, "test", {}, ["name"])
+    assert "name:" not in path.read_text() and path.read_text().endswith(other)
+
+
+@pytest.mark.parametrize("extra", ["junk", '{"status":"error"}'])
+def test_result_envelope_rejects_trailing_content(extra):
+    text = '<task-output>{"status":"success"}' + extra + '</task-output>'
+    assert scheduler.parse_task_output(text)["status"] == "unknown"
+
+
+def test_worker_runtime_discovery_yields_to_event_loop(monkeypatch):
+    async def scenario():
+        progressed = threading.Event()
+        asyncio.get_running_loop().call_soon(progressed.set)
+        monkeypatch.setattr(ai_settings.ai_backend, "connection_available", lambda _: progressed.wait(.5))
+        assert await ai_settings.check_task_runtime(task_config.TaskConfig(id="a", skill="a"))
+    asyncio.run(scenario())
+
+
+def test_cursor_pruning_preserves_chat_only_sessions_and_defers_on_read_failure(tmp_path, monkeypatch):
+    accounts = tmp_path / "accounts"
+    monkeypatch.setattr(appmod.ai_connections, "CONNECTIONS_DIR", accounts)
+    config = accounts / ("c" * 32) / "cursor"
+    sid = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+    saved = _make_store(config, sid, age_days=90)
+    activity = _make_store(config, "activity-only", age_days=90)
+    orphan = _make_store(config, "orphan", age_days=90)
+    sessions = tmp_path / "sessions.json"
+    sessions.write_text("invalid")
+    prune = cursor_sessions.prune_cursor_session_stores
+    assert prune(referenced={"activity-only"}, sessions_file=sessions) == 0
+    assert orphan.exists()
+    sessions.write_text(json.dumps({"doc:a.md": {"session_id": sid, "connection": "c" * 32}}))
+    assert prune(referenced={"activity-only"}, sessions_file=sessions) == 1
+    assert saved.exists() and activity.exists() and not orphan.exists()
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_firing_malformed_worker_preserves_unowned_scratch(tmp_path, monkeypatch, stale):
+    schedule = tmp_path / "tasks.yaml"
+    schedule.write_text("tasks:\n  - id: notes\n")
+    monkeypatch.setattr(task_config.paths, "TASKS_FILE", schedule)
+    monkeypatch.setattr(task_config.paths, "STATE_DIR", tmp_path / "state")
+    scratch = tmp_path / "state/notes/existing"
+    scratch.parent.mkdir(parents=True)
+    scratch.write_text("authored")
+    task, = task_config.read_task_list()
+    assert task.config_error
+    if stale:
+        task = task_config.TaskConfig(id="notes", skill="notes")  # Last poll preceded the edit.
+    runner = make_runner(tmp_path, [task], None)
+    runner._states[task.id] = runner._load_state(task)
+    assert runner.remove("notes")
+    assert not task_config.read_task_list()
+    assert scratch.read_text() == "authored"
+
+
+@pytest.mark.parametrize("edit", ["dir: []", "script: legacy.sh"])
+def test_firing_newly_malformed_worker_uses_removed_row(tmp_path, monkeypatch, edit):
+    schedule = tmp_path / "tasks.yaml"
+    valid = "tasks:\n  - id: notes\n    skill: notes\n"
+    schedule.write_text(valid)
+    monkeypatch.setattr(task_config.paths, "TASKS_FILE", schedule)
+    monkeypatch.setattr(task_config.paths, "STATE_DIR", tmp_path / "state")
+    task, = task_config.read_task_list()
+    assert not task.config_error
+    runner = make_runner(tmp_path, [task], None, task_loader=task_config.read_task_list)
+    runner._states[task.id] = runner._load_state(task)
+    scratch = tmp_path / "state/notes/authored"
+    scratch.parent.mkdir(parents=True)
+    scratch.write_text("authored")
+    metadata = tmp_path / "state/notes.json"
+    metadata.write_text("{}")
+
+    schedule.write_text(valid + f"    {edit}\n")
+    current = task_config.read_task_list()
+    assert current == [] or current[0].config_error
+    assert runner.remove("notes")
+    assert task_config.read_task_list() == []
+    assert scratch.read_text() == "authored"
+    assert metadata.read_text() == "{}"
+
+
+@pytest.mark.parametrize("change", ["delete", "invalidate", "fire"])
+def test_worker_removed_during_readiness(tmp_path, change):
+    async def scenario():
+        started, release = asyncio.Event(), asyncio.Event()
+        tasks = [task_config.TaskConfig(id="worker", skill="skill")]
+        calls = []
+        async def auth(task):
+            started.set()
+            await release.wait()
+            return change != "fire"
+        async def execute(task):
+            calls.append(task.id)
+            return "success", {}, "", ""
+        runner = make_runner(tmp_path, tasks, execute, auth_checker=auth)
+        (tmp_path / "tasks.yaml").write_text("tasks:\n  - id: worker\n    skill: skill\n")
+        runner.start()
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            if change == "invalidate":
+                tasks[0].config_error = "invalid"
+            else:
+                if change == "fire":
+                    assert runner.remove("worker")
+                tasks.clear()
+            release.set()
+            if change == "invalidate":
+                await wait_until(lambda: runner.get_state("worker")["last_error"] == "invalid")
+            else:
+                await wait_until(lambda: runner.get_state("worker") is None)
+        finally:
+            release.set()
+            await asyncio.sleep(0)
+            await runner.stop()
+        assert calls == []
+        assert not (tmp_path / "cache/worker.json").exists()
     asyncio.run(scenario())
