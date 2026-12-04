@@ -273,6 +273,20 @@ You can use a private Telegram bot conversation as another way into Roosta Chats
 
 4. Start Roosta on that workspace under the same OS account. Open the bot privately and send `/start` or `/help`. Send text to continue the same chat across restarts, or `/new` to open another chat. Both are accessible in the desktop Chats tab. When approval is required, open the conversation indicated in the reply on your local Roosta server and use its approval controls.
 
+Type `/` in the bot chat to see the commands. None of them needs an AI connection, and only `/chat`, `/done` and `/snooze` change anything.
+
+| Command | What it does |
+| --- | --- |
+| `/status` | Running workers, workers needing attention, inbox count and the selected chat |
+| `/workers`, `/worker <id>`, `/updates [worker]` | Worker statuses, one worker's schedule and latest result, recent results |
+| `/inbox`, `/item <ref>` | Open inbox items and one item's detail |
+| `/done <ref>`, `/snooze <ref> 2h` | Close an item, or hide it for `30m`, `2h`, `1d` or `1w` (up to 4 weeks) |
+| `/chats [words]`, `/history [ref]` | Recent chats, and a conversation's messages without switching to it |
+| `/chat <ref>` | Continue a chat, inbox item or document conversation with your next message |
+| `/search <words>`, `/doc <ref or path>`, `/projects`, `/project <ref>` | Find and read workspace documents and projects |
+
+References such as `i3fa2c1` come from the lists: `i` for items, `c` chats, `d` documents and `p` projects. They stay tied to the same thing, so an old reference either still works or asks you to list again. Long lists and documents end with the command for the next page. An unknown command gets a reply instead of going to chat.
+
 Only new private messages from the configured account are accepted. Use a plain private chat with topic mode disabled. Roosta ignores topic messages, groups, other users, bots and edits. Media and attachments stay on Telegram. Replies are plain text with link previews disabled. If desktop is already answering in the same chat, wait for it to finish and resend your message.
 
 `roosta telegram status --workspace /path/to/workspace` shows the local binding. Check the server log for polling or authentication errors. To disconnect, stop the server and run `roosta telegram disconnect --workspace /path/to/workspace`. This removes the local binding and the credential stored for the current workspace path. Desktop conversations remain available. To rotate a token, revoke it with BotFather, disconnect and configure again. Disconnect can recover a damaged checkpoint if its user ID is readable. If the ID is lost, the command prints the checkpoint path and instructions for removing the credential.

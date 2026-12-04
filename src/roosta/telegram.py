@@ -19,20 +19,26 @@ import warnings
 
 import httpx
 
-from roosta import ai_connections, ai_runtime, paths, skills
-from roosta.board import ai_setup_item
+from roosta import ai_connections, ai_runtime, paths, skills, telegram_commands
+from roosta.board import AI_SETUP_ITEM_ID, SETUP_ITEM_ID, ai_setup_item
 from roosta.chat import ConversationHistoryStore, extract_marker, is_general_chat_id
-from roosta.chat_items import GENERAL_CHAT_ITEM
+from roosta.chat_items import GENERAL_CHAT_ITEM, HIRE_CHAT_PREFIX
 
 log = logging.getLogger(__name__)
 STATE = ".roosta/state/ai-connections/telegram.json"
 SERVICE = "Roosta Telegram"
 CHECKPOINT_LIMIT = 64 * 1024  # Includes up to 4096 JSON-escaped Telegram characters.
 OFFSET_EXPIRY = 2 * 86400
-HELP = ("Send private text to chat with your Roosta workspace. /new starts a new conversation "
-        "in Chats. Review and approve actions in the Roosta app. Attachments are unsupported.")
+HELP = telegram_commands.HELP
+COMMAND = re.compile(r"/([A-Za-z0-9_]{1,32})(?:@[A-Za-z0-9_]{1,64})?")
 TOKEN = re.compile(r"[1-9][0-9]*:[A-Za-z0-9_-]+")
 NEW_CHAT = "Started a new chat from Telegram."
+
+
+def selectable(item_id) -> bool:
+    """A conversation Telegram may continue: a chat, document, worker 1:1 or board item."""
+    return (isinstance(item_id, str) and 0 < len(item_id) <= 520 and item_id == item_id.strip()
+            and item_id not in {SETUP_ITEM_ID, AI_SETUP_ITEM_ID} and not item_id.startswith(HIRE_CHAT_PREFIX))
 
 
 @dataclass
@@ -64,7 +70,7 @@ class State:
                 or type(state.last_private_message) is not int or state.last_private_message < 0
                 or (state.last_private_update == -1) != (state.last_private_message == 0)
                 or not state.user or bool(state.offset) != bool(state.claimed_at)
-                or (state.item != "" and not is_general_chat_id(state.item))):
+                or (state.item != "" and not selectable(state.item))):
             raise ValueError("Invalid Telegram settings")
         if state.pending is not None:
             pending = state.pending
@@ -81,7 +87,7 @@ class State:
                     or (state.item and state.item != pending["item"])
                     or type(pending["message_id"]) is not int or pending["message_id"] <= 0
                     or pending["message_id"] != state.last_private_message
-                    or not is_general_chat_id(pending["item"]) or not isinstance(pending["text"], str)
+                    or not selectable(pending["item"]) or not isinstance(pending["text"], str)
                     or not pending["text"].strip() or len(pending["text"]) > 4096):
                 raise ValueError("Invalid pending Telegram message")
         return state
@@ -288,7 +294,7 @@ def chunks(text):
         yield text[start:]
 
 
-async def reply(router, state, message, history):
+async def reply(router, state, message, history, context=None):
     item = state.item
     location = f"Open /assistant?item={item} on your Roosta server."
     approval = "Review the pending action in Roosta. " + location
@@ -299,7 +305,8 @@ async def reply(router, state, message, history):
     if item in router.active_items():
         return "This conversation is busy. Send your message again when the reply finishes. " + location
     message_key = state.message_key
-    handle = router.start_turn(item, {**GENERAL_CHAT_ITEM, "id": item, "telegram_message_key": message_key}, message)
+    context = context or {**GENERAL_CHAT_ITEM, "id": item}
+    handle = router.start_turn(item, {**context, "telegram_message_key": message_key}, message)
     parts = []
     while True:
         event = await handle.events.get()
@@ -347,31 +354,46 @@ def private_message(update, state):
         "reply_to_message", "external_reply", "reply_to_story",
         "quote", "reply_to_checklist_task_id", "reply_to_poll_option_id",
     )):
-        return None, "reply"
+        return None, "reply", message["date"]
     command_text = ""
-    if isinstance(text, str) and text.rstrip() in {"/new", "/start", "/help", "/status"}:
-        token = text.rstrip()
-        # Supported commands are ASCII, so the UTF-16 entity length equals len(token).
-        if any(isinstance(e, dict) and e.get("type") == "bot_command"
-               and e.get("offset") == 0 and e.get("length") == len(token)
-               for e in message.get("entities", [])):
-            command_text = token
-    return text, command_text
+    if isinstance(text, str):
+        token = text.split(maxsplit=1)[0] if text.strip() else ""
+        # Telegram must mark the whole first token as a command. Commands are ASCII, so the
+        # UTF-16 entity length equals len(token); prose such as /Users/… carries no entity.
+        if (text.startswith(token) and (match := COMMAND.fullmatch(token))
+                and any(isinstance(e, dict) and e.get("type") == "bot_command"
+                        and e.get("offset") == 0 and e.get("length") == len(token)
+                        for e in message.get("entities", []))):
+            command_text = "/" + match[1].lower()
+    return text, command_text, message["date"]
 
 
-async def process(message, state, workspace, router, history, api):
+async def process(message, state, workspace, router, history, api, office=None):
     if message is None:
         return
-    text, command_text = message
+    text, command_text, sent_at = message
     new = command_text == "/new"
+    args = text.split()[1:] if isinstance(text, str) else []
+    context = None
     if command_text == "reply":
         answer = "Send a standalone message. Roosta cannot route Telegram replies."
     elif not isinstance(text, str) or not text.strip():
         answer = "Send plain text. Roosta does not download Telegram media."
     elif command_text in {"/start", "/help"}:
         answer = HELP
-    elif command_text == "/status":
-        answer = f"Open /assistant?item={state.item} on your Roosta server." if state.item else "No current Telegram chat."
+    elif command_text == "/chat":
+        answer, target = await telegram_commands.select(args, state, office, router, history)
+        if target:
+            paths.write_json(skills.local(workspace, STATE), asdict(replace(state, item=target, switch_failed=False)))
+            state.item, state.switch_failed = target, False
+    elif command_text in telegram_commands.COMMANDS:
+        try:
+            answer = await telegram_commands.answer(command_text, args, state, office, router, history, sent_at)
+        except (OSError, ValueError):
+            log.warning("Telegram %s could not read the workspace.", command_text, exc_info=True)
+            answer = "Roosta could not read that just now. Try again, or check the Roosta app."
+    elif command_text and not new:
+        answer = f"Unknown command {command_text}. Send /help for the list."
     elif new:
         path = skills.local(workspace, STATE)
         if notice := await state.open_new(history, path):
@@ -380,6 +402,8 @@ async def process(message, state, workspace, router, history, api):
         answer = NEW_CHAT
     elif state.switch_failed:
         answer = "The chat switch failed. Send /new to start a chat before resending your message."
+    elif state.item and not (context := chat_context(state.item, office)):
+        answer = "That conversation is no longer available. Send /chats or /inbox to pick another, or /new."
     elif ((not state.item or not router.sessions.has_item(state.item))
           and (setup := await ai_runtime.cancellable_readiness(ai_setup_item))):
         answer = f"{setup['title']} in Settings → AI connections and resend your message."
@@ -388,8 +412,16 @@ async def process(message, state, workspace, router, history, api):
             item = state.pending["item"] if state.pending else "chat:" + uuid.uuid4().hex[:12]
             paths.write_json(skills.local(workspace, STATE), {**asdict(state), "item": item})
             state.item = item
-        answer = await reply(router, state, text, history)
+        answer = await reply(router, state, text, history, context)
     await send(api, state.user, answer)
+
+
+def chat_context(item_id, office):
+    """The chat item for a selected conversation, or None when it no longer resolves to the same ID."""
+    if is_general_chat_id(item_id):
+        return {**GENERAL_CHAT_ITEM, "id": item_id}
+    context = office.chat_item(item_id) if office else None
+    return context if context and context.get("id") == item_id else None
 
 
 async def send_part(api, user, text):
@@ -427,7 +459,7 @@ async def backoff(delay, reason):
     return min(60, delay * 2)
 
 
-async def poll(workspace, state, router, history, api):
+async def poll(workspace, state, router, history, api, office=None):
     delay = 1
     request_offset = 0
     while True:
@@ -458,7 +490,7 @@ async def poll(workspace, state, router, history, api):
                         claimed.last_private_update = uid
                         claimed.last_private_message = message_id
                 if message is not None:
-                    text, cmd = message
+                    text, cmd, _ = message
                     if cmd == "/new":
                         claimed.pending = {"new_item": claimed.new_item}
                     elif isinstance(text, str) and text.strip() and not cmd:
@@ -466,7 +498,7 @@ async def poll(workspace, state, router, history, api):
                             # There is no safe recovery transcript. Claim only after visible rejection.
                             if router is not None and router.shutdown_requested:
                                 return
-                            await process(message, state, workspace, router, history, api)
+                            await process(message, state, workspace, router, history, api, office)
                             message = None
                         else:
                             claimed.pending = {"item": state.item or "chat:" + uuid.uuid4().hex[:12],
@@ -477,7 +509,7 @@ async def poll(workspace, state, router, history, api):
                 state = claimed
                 request_offset = offset
                 if message is not None:
-                    await process(message, state, workspace, router, history, api)
+                    await process(message, state, workspace, router, history, api, office)
                 if state.pending is not None:
                     state.finish(skills.local(workspace, STATE))
             delay = 1
@@ -498,7 +530,16 @@ async def poll(workspace, state, router, history, api):
         delay = await backoff(delay, reason)
 
 
-async def run(workspace, state, router, history):
+async def register_menu(api):
+    """Fill Telegram's / menu. Telegram keeps the latest list, so repeating it on start is harmless."""
+    try:
+        await api("setMyCommands", {"scope": {"type": "all_private_chats"},
+                                    "commands": [{"command": c, "description": d} for c, d in telegram_commands.MENU]})
+    except Exception:
+        log.warning("Telegram command menu not registered.")
+
+
+async def run(workspace, state, router, history, office=None):
     # Native credential prompts cannot be cancelled. A daemon thread may outlive this task.
     credential = Future()
 
@@ -527,12 +568,13 @@ async def run(workspace, state, router, history):
             async def api(method, payload, *, claimed_at=None):
                 return await call(transport, token, method, payload, claimed_at=claimed_at)
 
-            await poll(workspace, state, router, history, api)
+            await register_menu(api)
+            await poll(workspace, state, router, history, api, office)
     except Exception:
         log.warning("Telegram disabled. Check the workspace settings, OS credential store and chat setup.")
 
 
-def start(workspace, router, history):
+def start(workspace, router, history, office=None):
     try:
         path = skills.local(workspace, STATE)
         if not path.exists():
@@ -541,4 +583,4 @@ def start(workspace, router, history):
     except Exception:
         log.warning("Telegram disabled. Check the workspace settings and chat setup.")
         return None
-    return asyncio.create_task(run(workspace, state, router, history), name="telegram")
+    return asyncio.create_task(run(workspace, state, router, history, office), name="telegram")

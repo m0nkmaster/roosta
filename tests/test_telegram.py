@@ -47,6 +47,15 @@ async def process(update, state, *args):
     await tg.process(tg.private_message(update, state), state, *args)
 
 
+register_menu = tg.register_menu
+
+
+@pytest.fixture(autouse=True)
+def no_menu(monkeypatch):
+    # Transport tests script every Bot API response; the menu call has its own test.
+    monkeypatch.setattr(tg, "register_menu", AsyncMock())
+
+
 @pytest.fixture
 def ready_chat(monkeypatch):
     monkeypatch.setattr(tg, "ai_setup_item", lambda: None)
@@ -378,7 +387,8 @@ def test_commands_media_edits_and_chunks(tmp_path):
                          state, tmp_path, None, None, api)
     asyncio.run(run())
     assert [c.args[1]["text"] for c in api.await_args_list] == [
-        tg.HELP, tg.HELP, "No current Telegram chat.", "Send plain text. Roosta does not download Telegram media."]
+        tg.HELP, tg.HELP, "The workspace is unavailable. Check that the Roosta server is running.\n"
+        "Telegram chat: none yet. Send text to start one.", "Send plain text. Roosta does not download Telegram media."]
     assert all(c.args[0] == "sendMessage" for c in api.await_args_list)
     message = "a" * 4095 + "🚀" * 2049 + "<&>"
     parts = list(tg.chunks(message))
@@ -402,8 +412,7 @@ def server(tmp_path, binding, monkeypatch):
     return router, history
 
 
-@pytest.mark.parametrize("update", [incoming_command(2, "/tmp"), incoming_command(2, "/approve now"),
-                                    incoming(2, "/Applications"), incoming(2, "/Users/rob/Documents is the folder I meant"),
+@pytest.mark.parametrize("update", [incoming(2, "/Applications"), incoming(2, "/Users/rob/Documents is the folder I meant"),
                                     incoming(2, "/new")])
 def test_lifespan_uses_desktop_router_and_approval(tmp_path, server, monkeypatch, ready_chat, update):
     router, history = server
@@ -878,7 +887,7 @@ def test_checkpoint_survives_failed_delivery_and_restart(tmp_path, binding, monk
     state, _ = binding
     path = tmp_path / tg.STATE
     turns = []
-    async def reply(router, state, text, history):
+    async def reply(router, state, text, history, context=None):
         item = state.item
         saved = tg.State.load(path)
         assert saved.item == item and saved.offset == int(text) + 1
@@ -1327,7 +1336,7 @@ def test_restart_recovers_claim_in_chats_without_replaying(tmp_path, server, mon
     follow_up = AsyncMock(side_effect=[[incoming_command(10, "/status"), incoming(11, "next")],
                                        None, None, tg.BotError(401)])
     asyncio.run(tg.poll(tmp_path, restored, router, history, follow_up))
-    assert item in follow_up.await_args_list[1].args[1]["text"]
+    assert tg.telegram_commands.conversation_ref(item) in follow_up.await_args_list[1].args[1]["text"]
     assert start.call_args.args[0] == item
     assert [row["telegram_message_key"] for row in history.read(item, strict=True)] == [
         replay_key(state, 109), replay_key(state, 111)]
@@ -1440,7 +1449,7 @@ def test_poll_processes_returned_batch_after_clock_jump(tmp_path, binding, monke
     asyncio.run(tg.poll(tmp_path, state, None, None, api))
     assert offsets == [0, 0, 4]
     assert [call.args[1]["offset"] for call in write.call_args_list] == [101, 101, 4, 4]
-    assert [(c.args[0], c.args[1].offset) for c in process.await_args_list] == [
+    assert [(c.args[0][:2], c.args[1].offset) for c in process.await_args_list] == [
         (("hello", ""), 101), (("hello", ""), 4)]
 
 
@@ -1845,7 +1854,7 @@ async def main():
         paths.write_json(root / tg.STATE, asdict(state))
         job = tg.start(root, Mock(), history)
     else:
-        job = asyncio.create_task(tg.process(('hello', None), state, root, None, history, AsyncMock()))
+        job = asyncio.create_task(tg.process(('hello', None, 0), state, root, None, history, AsyncMock()))
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, job.cancel)
     try:
         await job
