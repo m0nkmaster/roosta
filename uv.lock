@@ -746,9 +746,11 @@ dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "keyring" },
+    { name = "opentelemetry-api" },
     { name = "packaging" },
     { name = "pyyaml" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "watchfiles" },
 ]
 
 [package.optional-dependencies]
@@ -761,10 +763,12 @@ requires-dist = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "keyring", specifier = ">=25" },
+    { name = "opentelemetry-api", specifier = "<1.46" },
     { name = "packaging" },
     { name = "pytest", marker = "extra == 'dev'" },
     { name = "pyyaml" },
     { name = "uvicorn", extras = ["standard"] },
+    { name = "watchfiles" },
 ]
 provides-extras = ["dev"]
 

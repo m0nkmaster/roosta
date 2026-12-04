@@ -26,15 +26,16 @@
   .dashboard-page-header .board-status{max-width:48%;font-size:.75rem;text-align:right;line-height:1.5}
   .dot-down,.err-line{color:var(--danger)}
   .health-warn{color:var(--warning)}
-  .main{position:relative;flex:1;display:flex;flex-direction:row;min-height:0;overflow:hidden;border-top:1px solid var(--tblr-border-color-translucent)}
+  .main{flex:1;display:flex;flex-direction:row;min-height:0;overflow:hidden;border-top:1px solid var(--tblr-border-color-translucent)}
   .attention-queue{width:var(--inbox-width,304px);flex:none;display:flex;flex-direction:column;min-height:0;
     background:var(--console-rail);border-right:1px solid var(--tblr-border-color-translucent)}
-  .attention-queue[hidden],.attention-queue[hidden]+#inbox-divider{display:none}
+  .attention-queue.collapsed{width:auto}.attention-queue.collapsed>:not(.rail-foot),.attention-queue.collapsed+#inbox-divider{display:none}
   .queue-header{padding:1.4rem 1.15rem 1rem;border-bottom:1px solid var(--tblr-border-color-translucent)}
-  .main>#toggle-rail{position:absolute;z-index:1;top:1rem;left:.75rem}
+  /* The toggle keeps one spot in both states: the collapsed rail is just this footer. */
+  .rail-foot{margin-top:auto;padding:.4rem}
+  #toggle-rail{color:var(--tertiary);opacity:.7}#toggle-rail:hover,#toggle-rail:focus-visible{opacity:1;color:var(--text)}
   #toggle-rail[aria-expanded="false"] svg{transform:rotate(180deg)}
-  .attention-queue[hidden]~.pane .conversation-header{padding-left:3.5rem}
-  .rail-tabs{display:flex;flex:1;gap:.25rem;padding:.2rem;background:var(--console-tint);border-radius:7px}
+  .rail-tabs{display:flex;gap:.25rem;margin:0 0 .9rem;padding:.2rem;background:var(--console-tint);border-radius:7px}
   .rail-tabs button{flex:1;border:0;background:none;color:var(--secondary);font-size:.8125rem;font-weight:550;
     padding:.4rem .5rem;border-radius:5px}
   .rail-tabs button[aria-selected="true"]{background:var(--console-selected);color:var(--text)}
@@ -235,6 +236,7 @@
     .assistant-page{padding:calc(var(--shell-header-height) + 1rem) .75rem 0}.dashboard-page-header{margin-bottom:1rem}
     .dashboard-page-header .page-title{font-size:1.4rem}
     .main{flex-direction:column;overflow-y:auto}.main>.column-divider{display:none}.attention-queue{width:100%;height:36%;min-height:190px;border-right:0;border-bottom:1px solid var(--line)}
+    .attention-queue.collapsed{height:auto;min-height:0}
     .pane{min-height:20rem}
     .queue-header{padding:.75rem}.queue-header p,.queue-header h2{display:none}.queue-header .form-control{padding:.4rem .6rem}
     .conversation-header{min-height:62px}.conversation-header .page-pretitle{display:none}
@@ -252,21 +254,20 @@
 <div class="main">
   <aside class="attention-queue" aria-label="Attention inbox" id="attention-queue">
     <div class="queue-header">
-      <div class="d-flex align-items-center gap-2 mb-2">
-        <button class="btn btn-sm btn-icon btn-ghost-secondary" type="button" id="toggle-rail" aria-expanded="true"
-                aria-controls="attention-queue" aria-label="Hide inbox and chats" title="Hide inbox and chats">
-          <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 7l-5 5l5 5"/><path d="M17 7l-5 5l5 5"/></svg>
-        </button>
-        <div class="rail-tabs" role="tablist" aria-label="Rail">
-          <button type="button" role="tab" id="tab-inbox" data-tab="inbox" aria-selected="true">Inbox<b id="inbox-count"></b></button>
-          <button type="button" role="tab" id="tab-chats" data-tab="chats" aria-selected="false">Chats</button></div>
-      </div>
+      <div class="rail-tabs" role="tablist" aria-label="Rail">
+        <button type="button" role="tab" id="tab-inbox" data-tab="inbox" aria-selected="true">Inbox<b id="inbox-count"></b></button>
+        <button type="button" role="tab" id="tab-chats" data-tab="chats" aria-selected="false">Chats</button></div>
       <textarea id="ask-box" class="form-control ask-box" hidden placeholder="Ask anything…" aria-label="Start a new chat"></textarea>
       <button id="send-new-chat" type="button" class="btn btn-primary btn-sm mb-2" hidden>Send</button>
       <input id="search" class="form-control rail-search" type="search" autocomplete="off" placeholder="Search inbox…" aria-label="Search the rail">
 
     </div>
     <div class="rail" id="rail"></div>
+    <div class="rail-foot">
+      <button class="btn btn-sm btn-icon btn-ghost-secondary" type="button" id="toggle-rail" aria-expanded="true"
+              aria-controls="rail" aria-label="Hide inbox and chats" title="Hide inbox and chats">
+        <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 7l-5 5l5 5"/><path d="M17 7l-5 5l5 5"/></svg>
+      </button></div>
   </aside>
   <div id="inbox-divider"></div>
   <div class="pane" id="pane"><div class="empty"><svg class="icon" aria-hidden="true"><use href="/static/ui-icons.svg#assistant"/></svg><h2>Your workspace is ready</h2><p>Select an inbox item or start a chat.</p></div></div>
@@ -2367,21 +2368,25 @@ startAssistant();
 (()=>{
   const main=document.querySelector('.main'),inbox=document.querySelector('.attention-queue'),docpane=document.getElementById('docpane');
   const toggle=document.getElementById('toggle-rail');
-  const tabRow=toggle.parentElement;
   const conversation=360;
   const inboxColumn=roostaColumns.attach(document.getElementById('inbox-divider'),{id:'assistant.inbox',label:'Resize inbox',target:inbox,container:main,
     variable:'--inbox-width',min:220,max:width=>Math.min(640,width-conversation-(docpane.hidden?0:docpane.getBoundingClientRect().width))});
   const documentColumn=roostaColumns.attach(document.getElementById('docpane-divider'),{id:'assistant.document',label:'Resize document',target:docpane,container:main,
     variable:'--docpane-width',grow:'left',min:280,max:width=>width-conversation-inbox.getBoundingClientRect().width});
-  toggle.onclick=()=>{
-    inbox.hidden=!inbox.hidden;
-    (inbox.hidden?main:tabRow).prepend(toggle);
-    toggle.focus({preventScroll:true});
-    toggle.setAttribute('aria-expanded',String(!inbox.hidden));
-    toggle.title=inbox.hidden?'Show inbox and chats':'Hide inbox and chats';
+  const RAIL_KEY='assistant-rail-collapsed';
+  function collapse(collapsed){
+    inbox.classList.toggle('collapsed',collapsed);
+    toggle.setAttribute('aria-expanded',String(!collapsed));
+    toggle.title=collapsed?'Show inbox and chats':'Hide inbox and chats';
     toggle.setAttribute('aria-label',toggle.title);
     inboxColumn.describe();
     documentColumn.describe();
+  }
+  try{ collapse(localStorage.getItem(RAIL_KEY)==='1'); }catch{ /* storage denied: start open */ }
+  toggle.onclick=()=>{
+    const collapsed=!inbox.classList.contains('collapsed');
+    collapse(collapsed);
+    try{ collapsed?localStorage.setItem(RAIL_KEY,'1'):localStorage.removeItem(RAIL_KEY); }catch{ /* storage full or denied */ }
   };
 })();
 </script></body></html>

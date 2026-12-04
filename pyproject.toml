@@ -11,6 +11,8 @@ license = "Apache-2.0"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi",
+    # shortcut: fastapi 0.165.1 calls get_logger with arguments opentelemetry-api 1.46 rejects; drop once fastapi fixes it.
+    "opentelemetry-api<1.46",
     "httpx",
     "packaging",
     "uvicorn[standard]",
