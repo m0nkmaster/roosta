@@ -27,14 +27,12 @@ from roosta.ai_settings import check_task_runtime, runtime_unavailable_message
 from roosta.board import reconcile_board_output
 from roosta.task_output import TASK_STATUS_ALIASES, parse_task_output
 from roosta.task_config import (
-    TASK_SETTING_FLAGS,
     TaskConfig,
     TaskState,
     connection_task_model,
     load_tasks,
     parse_task,
     remove_task,
-    skill_description,
     task_engine,
     task_settings_changes,
     update_task_fields,
@@ -676,29 +674,10 @@ class TaskRunner:
                 remove.add("model")
         if values or remove:
             try:
-                update_task_fields(self._tasks_file, task_id, values, remove)
+                saved = update_task_fields(self._tasks_file, task_id, values, remove)
             except (OSError, ValueError) as exc:
                 raise RuntimeError(str(exc)) from exc
-        for key in ("connection", "model"):
-            if key in values or key in remove:
-                setattr(state, key, values.get(key, ""))
-        # Apply now; the poll loop re-reads tasks.yaml on its next cycle anyway.
-        for key in ("name", "nickname"):
-            if key in values or key in remove:
-                setattr(state, key, values.get(key, ""))
-        if "description" in values or "description" in remove:
-            state.custom_description = values.get("description", "")
-            state.description = state.custom_description or skill_description(
-                state.skill, next((t.dir for t in self._tasks if t.id == task_id), paths.WORKSPACE),
-            )
-        for key in ("interval", "run_at", "weekdays_only", "days_of_week"):
-            if key in values:
-                setattr(state, key, values[key])
-            elif key in remove:
-                setattr(state, key, {"run_at": "", "weekdays_only": False, "days_of_week": []}[key])
-        for key in TASK_SETTING_FLAGS:
-            if key in values or key in remove:
-                setattr(state, key, key in values)
+            apply_config(state, parse_task(saved))
         return self.get_state(task_id)
 
     def _revoke_absent_offers(self, tasks):

@@ -262,7 +262,7 @@ def remove_task(path: Path, task_id: str) -> dict:
 
 def update_task_fields(
     path: Path, task_id: str, values: dict, remove: Iterable[str] = (),
-) -> None:
+) -> dict:
     """Set or remove top-level fields of one task, keeping every other line and comment.
 
     A field's trailing comment survives only while its value is unchanged, so an
@@ -307,6 +307,7 @@ def update_task_fields(
     if yaml.safe_load(updated) != expected:
         raise ValueError("updated tasks.yaml did not validate")
     paths.write_atomic(destination, updated)
+    return target
 
 
 def _one_line(value, limit: int, label: str) -> str:

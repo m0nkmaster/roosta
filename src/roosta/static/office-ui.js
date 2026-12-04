@@ -812,7 +812,6 @@ function clickCopier(now) {
                 vx: rnd(-24, 24),
                 vy: rnd(-24, 8),
                 life: 0.5,
-                max: 0.5,
                 c: i % 2 ? "#ffd166" : "#ff6b6b",
             });
         floatText(COPIER.x + 26, COPIER.y - 6, "PC LOAD LETTER", "#ffd166");
@@ -825,7 +824,6 @@ function clickCopier(now) {
                 vx: 16 + i * 5,
                 vy: -3 + i * 2,
                 life: 1.1,
-                max: 1.1,
             });
         floatText(COPIER.x + 26, COPIER.y - 6, "test page", "#b79bff");
     }
@@ -854,7 +852,7 @@ function clickCall(now) {
     callFlashUntil = now + 900;
     if (act.mode === "locked") {
         const w = workers.get(act.id);
-        spawn({ type: "knock", x: CALL.x + 15, y: CALL.y + 11, vx: 0, vy: 0, life: 0.25, max: 0.25 });
+        spawn({ type: "knock", x: CALL.x + 15, y: CALL.y + 11, vx: 0, vy: 0, life: 0.25 });
         select(act.id, true, act.arm);
         if (w) {
             w.emote = "lock";
@@ -871,7 +869,6 @@ function clickCall(now) {
             vx: rnd(-18, 18),
             vy: rnd(-18, 12),
             life: 0.5,
-            max: 0.5,
             c: i % 2 ? "#7ee0b5" : "#b79bff",
         });
     floatText(CALL.x + 15, CALL.y - 6, "call: connected", "#7ee0b5");
@@ -886,7 +883,6 @@ function clickDoor(now) {
             vx: rnd(-18, 18),
             vy: rnd(-18, 12),
             life: 0.5,
-            max: 0.5,
             c: i % 2 ? "#7ee0b5" : "#fffaf0",
         });
     floatText(DOOR.x + 20, DOOR.y - 4, "badge reader: all green", "#7ee0b5");
@@ -985,83 +981,50 @@ function hintUsed(kind) {
     }
     hint.since = Infinity;
 }
-function hintKind(p, w, c) {
-    return c
-        ? "cat"
-        : w
-          ? "worker"
-          : hitEgg(p)
-            ? "egg"
-            : hitFrame(p)
-              ? "frame"
-              : hitPost(p)
-                ? "post"
-                : hitCall(p)
-                  ? "call"
-                  : hitCopier(p)
-                    ? "copier"
-                    : hitDoor(p)
-                      ? "door"
-                      : hitDartboard(p)
-                        ? "darts"
-                        : hitConsole(p)
-                          ? "console"
-                          : hitArcade(p)
-                            ? "arcade"
-                            : hitPong(p)
-                              ? "pong"
-                              : hitFoos(p)
-                                ? "foos"
-                                : hitCoffee(p)
-                                  ? "coffee"
-                                  : hitFridge(p)
-                                    ? "fridge"
-                                    : hitFire(p)
-                                      ? "fire"
-                                      : hitClock(p)
-                                        ? "clock"
-                                        : hitTV(p)
-                                          ? "tv"
-                                          : hitBoard(p)
-                                            ? "board"
-                                            : null;
+const fixtures = [
+    ["egg", hitEgg, (now, egg) => clickEgg(egg, now)],
+    ["frame", hitFrame, clickFrame],
+    ["post", hitPost, checkPost],
+    ["call", hitCall, clickCall],
+    ["copier", hitCopier, clickCopier],
+    ["door", hitDoor, clickDoor],
+    ["darts", hitDartboard, throwDart],
+    ["console", hitConsole, swapConsole],
+    ["arcade", hitArcade, (now, cabinet) => insertCoin(cabinet, now)],
+    ["pong", hitPong, clickPong],
+    ["foos", hitFoos, clickFoos],
+    ["coffee", hitCoffee, brewCoffee],
+    ["fridge", hitFridge, openFridge],
+    ["fire", hitFire, pokeFire],
+    ["clock", hitClock, () => strikeClock()],
+    ["tv", hitTV, () => openCeefax(!ceefax.open)],
+    ["board", hitBoard, () => { location.href = "/assistant"; }],
+];
+function pointerTarget(p) {
+    if (hitCat(p)) return { kind: "cat" };
+    const worker = hit(p);
+    if (worker) return { kind: "worker", worker };
+    for (const [kind, test, click] of fixtures) {
+        const value = test(p);
+        if (value) return { kind, value, click };
+    }
+    return { kind: null };
+}
+function hoverTarget(p, { kind, worker }) {
+    if (worker) return worker.id;
+    if (kind === "cat" || kind === "egg" || kind === "frame") return kind;
+    if (hitUserDesk(p)) return "userDesk";
+    if (["post", "call", "copier", "door"].includes(kind)) return kind;
+    return hitConsole(p) ? "console" : null;
 }
 view.addEventListener("mousemove", (e) => {
-    const p = worldPoint(e),
-        c = hitCat(p),
-        w = c ? null : hit(p),
-        cl = !c && !w && hitCall(p),
-        cp = !c && !w && !cl && hitCopier(p),
-        dr = !c && !w && !cl && !cp && hitDoor(p),
-        cn = !c && !w && !cl && !cp && !dr && hitConsole(p);
-    hoverEgg = !c && !w ? hitEgg(p) : null;
-    const fr = !c && !w && !hoverEgg && hitFrame(p),
-        rd = !c && !w && !hoverEgg && !fr && hitUserDesk(p);
-    hovered = c
-        ? "cat"
-        : w
-          ? w.id
-          : hoverEgg
-            ? "egg"
-            : fr
-              ? "frame"
-              : rd
-                ? "userDesk"
-                : !c && !w && hitPost(p)
-                  ? "post"
-                  : cl
-                    ? "call"
-                    : cp
-                      ? "copier"
-                      : dr
-                        ? "door"
-                        : cn
-                          ? "console"
-                          : null;
-    const bn = w || c ? null : hitBoardNote(p);
-    boardHover = bn ? bn.title : null;
-    const kind = hintKind(p, w, c),
-        id = w ? w.id : null;
+    const p = worldPoint(e), target = pointerTarget(p);
+    const { kind, worker } = target;
+    hoverEgg = kind === "egg" ? target.value : null;
+    hovered = hoverTarget(p, target);
+    const note = worker || kind === "cat" ? null : hitBoardNote(p);
+    boardHover = note ? note.title : null;
+    const id = worker ? worker.id : null;
     if (kind !== hint.kind || id !== hint.id) {
         hint.kind = kind;
         hint.id = id;
@@ -1150,11 +1113,9 @@ view.addEventListener("click", (e) => {
     }
     const p = worldPoint(e),
         now = last || tnow();
-    {
-        const c = hitCat(p);
-        hintUsed(hintKind(p, c ? null : hit(p), c));
-    }
-    if (hitCat(p)) {
+    const target = pointerTarget(p);
+    hintUsed(target.kind);
+    if (target.kind === "cat") {
         catHearts();
         catSay(pick(["mrrp?", "meow", "prrrr", "mew!", "…"], Math.random()), now);
         if (cat.mode === "sleep") {
@@ -1163,7 +1124,7 @@ view.addEventListener("click", (e) => {
         }
         return;
     }
-    const w = hit(p);
+    const w = target.worker;
     if (w) {
         const arm = shouldArmClick(w.state, w.task && w.task.status, DEMO, !!(w.task && w.task.queued));
         select(w.id, false, arm);
@@ -1178,78 +1139,8 @@ view.addEventListener("click", (e) => {
             );
         return;
     }
-    {
-        const e = hitEgg(p);
-        if (e) {
-            clickEgg(e, now);
-            return;
-        }
-    }
-    if (hitFrame(p)) {
-        clickFrame(now);
-        return;
-    }
-    if (hitPost(p)) {
-        checkPost(now);
-        return;
-    }
-    if (hitCall(p)) {
-        clickCall(now);
-        return;
-    }
-    if (hitCopier(p)) {
-        clickCopier(now);
-        return;
-    }
-    if (hitDoor(p)) {
-        clickDoor(now);
-        return;
-    }
-    if (hitDartboard(p)) {
-        throwDart(now);
-        return;
-    }
-    if (hitConsole(p)) {
-        swapConsole(now);
-        return;
-    }
-    {
-        const a = hitArcade(p);
-        if (a) {
-            insertCoin(a, now);
-            return;
-        }
-    }
-    if (hitPong(p)) {
-        clickPong(now);
-        return;
-    }
-    if (hitFoos(p)) {
-        clickFoos(now);
-        return;
-    }
-    if (hitCoffee(p)) {
-        brewCoffee(now);
-        return;
-    }
-    if (hitFridge(p)) {
-        openFridge(now);
-        return;
-    }
-    if (hitFire(p)) {
-        pokeFire(now);
-        return;
-    }
-    if (hitClock(p)) {
-        strikeClock();
-        return;
-    }
-    if (hitTV(p)) {
-        openCeefax(!ceefax.open);
-        return;
-    }
-    if (hitBoard(p)) {
-        location.href = "/assistant";
+    if (target.click) {
+        target.click(now, target.value);
         return;
     }
     select(null);

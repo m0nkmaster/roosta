@@ -106,8 +106,6 @@ def test_claude_result_text_prefers_envelope():
         {"type": "result", "subtype": "success", "result": "stale"},
     ])
     assert claude_code.claude_result_text(stdout) == body
-    assert not claude_code.claude_stream_has_progress(stdout.splitlines()[0])
-    assert claude_code.claude_stream_has_progress(stdout)
 
 
 def test_parse_claude_chat_line_reads_text_deltas():

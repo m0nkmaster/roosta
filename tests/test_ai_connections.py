@@ -724,10 +724,10 @@ def test_opening_setup_before_connecting_does_not_bind_legacy_account(accounts, 
     monkeypatch.setattr(app,'chat_router',router)
     monkeypatch.setattr(app,'read_task_list',lambda:[])
     first = json.loads(asyncio.run(app.api_ai_connections(item_id='setup')).body)
-    assert first['selected'] == '' and not sessions._connections
+    assert first['selected'] == '' and not sessions.has_item('setup')
     c=create(); connections.set_default(c['id'])
     after = json.loads(asyncio.run(app.api_ai_connections(item_id='setup')).body)
-    assert after['selected'] == c['id'] and not sessions._connections
+    assert after['selected'] == c['id'] and not sessions.has_item('setup')
     assert sessions.connection('setup') == c['id']
 
 
@@ -1170,8 +1170,8 @@ def test_account_lists_only_its_latest_ten_chats(accounts, tmp_path, monkeypatch
     monkeypatch.setattr(app, 'read_task_list', lambda: [])
     ids = [f'chat:{n:012d}' for n in range(12)]
     for item in ids:
-        sessions._connections[item] = claude['id']
-    sessions._connections['chat:other'] = pi['id']
+        sessions.bind(item, claude['id'])
+    sessions.bind('chat:other', pi['id'])
     now = datetime.now(timezone.utc)
     order = [5, 0, 9, 2, 7, 1, 10, 3, 8, 4, 6]
     topics = {ids[n]: {'title': f'Title {n}', 'last_active': (now - timedelta(minutes=rank)).isoformat()}
@@ -1529,12 +1529,12 @@ def test_first_run_requires_default_before_workspace_setup(accounts, tmp_path, m
     assert card['action_owner'] == 'user'
     assert ('Claude Code' in card['title']) == existing_claude
     assert 'default account' in card['opening_move']
-    assert not router._sessions._connections
+    assert not router.sessions.has_item(board.SETUP_ITEM_ID)
     for item in (board.AI_SETUP_ITEM_ID, board.SETUP_ITEM_ID, 'chat:0123456789ab'):
         response = asyncio.run(app.api_board_chat({'item_id':item,'message':'hello'}))
         assert response.status_code == 503
         assert json.loads(response.body)['settings_url'] == '/settings#account-setup'
-    assert not router._sessions._map and not router._sessions._connections
+        assert not router.sessions.has_item(item)
     # Cached model output cannot replace the deterministic prerequisite or show workspace setup early.
     monkeypatch.setattr(board, 'board_merges', lambda states, _board: {})
     monkeypatch.setattr(board, 'roosta_engineer_item', lambda states: None)
@@ -1553,7 +1553,7 @@ def test_first_run_requires_default_before_workspace_setup(accounts, tmp_path, m
     assert data['workspace_setup_ready'] is True
     assert data['workspace_setup_missing'] == ['your name in PROFILE.md', 'your priorities in PRIORITIES.md',
                                                'a starter schedule of workers']
-    assert not router._sessions._connections
+    assert not router.sessions.has_item(board.SETUP_ITEM_ID)
     assert router._sessions.connection(board.SETUP_ITEM_ID) == c['id']
     state.mark_handled(board.SETUP_ITEM_ID, 'done')
     data = json.loads(asyncio.run(app.api_ai_connections()).body)

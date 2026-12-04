@@ -666,7 +666,6 @@ function catHearts() {
             vx: (i - 1) * 4,
             vy: -12,
             life: 1.3,
-            max: 1.3,
         });
 }
 function catStep(dt, now) {
@@ -712,7 +711,7 @@ function catStep(dt, now) {
             return;
         }
         if (Math.random() < dt * 0.35)
-            spawn({ type: "zz", x: cat.x + 3, y: cat.y - 12, vx: 3, vy: -6, life: 2, max: 2 });
+            spawn({ type: "zz", x: cat.x + 3, y: cat.y - 12, vx: 3, vy: -6, life: 2 });
         if (now >= cat.until) {
             catSay(pick(["mrrp", "prrrr"], Math.random()), now);
             catHopOffBed(now);
@@ -820,7 +819,7 @@ function catStep(dt, now) {
         if (cat.onDesk || cat.onBed) return;
     }
     if (cat.mode === "sleep" && Math.random() < dt * 0.3)
-        spawn({ type: "zz", x: cat.x + 3, y: cat.y - 12, vx: 3, vy: -6, life: 2, max: 2 });
+        spawn({ type: "zz", x: cat.x + 3, y: cat.y - 12, vx: 3, vy: -6, life: 2 });
     // a passing colleague stops to give the cat a fuss
     if (now > cat.petCd)
         for (const w of workers.values()) {
