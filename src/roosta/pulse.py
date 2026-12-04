@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import Lock
 
 from roosta.task_config import workspace_skills
-from roosta.workspace import (catalogue_files, index_links, index_members, metadata,
+from roosta.workspace import (catalogue_files, index_links, index_members, metadata, text_values,
                               selected_collections)
 
 STALE_AFTER_DAYS = 30
@@ -23,33 +23,10 @@ WIKILINK = re.compile(r"\[\[([^\]|#]+)")
 README_LINK = re.compile(r"\]\(\s*(?:\.\./|/)?(?:projects/)?([a-z0-9][a-z0-9-]*)/README\.md")
 
 
-def frontmatter_field(content: str, field: str) -> str:
-    """Read one scalar value from a Markdown file's YAML frontmatter."""
-    if not content.startswith("---"):
-        return ""
-    end = content.find("\n---", 3)
-    if end == -1:
-        return ""
-    for line in content[3:end].splitlines():
-        key, sep, value = line.partition(":")
-        if sep and key.strip() == field:
-            return value.strip().strip("\"'")
-    return ""
-
-
 def frontmatter_text(content: str) -> str:
-    """Flatten a Markdown file's YAML frontmatter values into searchable text."""
-    if not content.startswith("---"):
-        return ""
-    end = content.find("\n---", 3)
-    if end == -1:
-        return ""
-    values = []
-    for line in content[3:end].splitlines():
-        _, sep, value = line.partition(":")
-        text = value if sep else line
-        values.append(re.sub(r"[\[\]\"']", " ", text).strip(" -"))
-    return " ".join(v for v in values if v)
+    """Flatten a Markdown file's front-matter values into searchable text."""
+    values = [v for value in metadata(content).values() for v in (value if isinstance(value, list) else [value])]
+    return " ".join(str(v).strip() for v in values if isinstance(v, (str, int, float)) and str(v).strip())
 
 
 def related_projects(content: str, known: set[str], path: str = "", by_path: dict | None = None) -> list[str]:
@@ -363,7 +340,7 @@ def scan_workspace(root: Path) -> dict:
         supporting = supporting_paths(page, known, entities)
         project_signals[slug] = {
             "name": slug, "path": path, "collections": groups, "title": page["title"],
-            "owner": frontmatter_field(text, "owner"), "status": page["status"] or "unknown",
+            "owner": ", ".join(text_values(front.get("owner"))), "status": page["status"] or "unknown",
             "keywords": frontmatter_text(text), "last_activity": instant.isoformat(), "attention_basis": basis,
             "age_days": round(age, 2), "stale": page["status"] in LIVE_STATUSES and age >= STALE_AFTER_DAYS,
             "provenance": check["state"], "verification_due": check["due"], "expired": check["expired"],

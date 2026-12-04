@@ -221,6 +221,8 @@ def test_invocation_api_validation_duplicate_activation_and_origin(catalogue, mo
         sessions = SimpleNamespace(has_item=lambda item: item in active or item == existing)
         known_item = lambda self, item: {'id': existing} if item == existing else None
         active_items = lambda self: list(active)
+        active_invocation_documents = set()
+        invocation_conflict = appmod.ChatRouter.invocation_conflict
         def start_turn(self, item_id, item, message):
             calls.append((item_id, item, message))
             active.add(item_id)

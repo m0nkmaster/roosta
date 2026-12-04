@@ -252,7 +252,7 @@ class RunnerSupervisor extends EventEmitter {
     // SECURITY-REVIEW: launches the installed roosta command with fixed arguments and no shell.
     const child = spawn(
       this.roosta,
-      ["start", "--workspace", this.workspaceDir, "--host", "127.0.0.1", "--port", portFromBaseUrl(this.baseUrl)],
+      ["start", "--workspace", this.workspaceDir, "--port", portFromBaseUrl(this.baseUrl)],
       {
         cwd: this.workspaceDir,
         env: buildRunnerEnv(),

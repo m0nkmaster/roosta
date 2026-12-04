@@ -96,7 +96,7 @@ def skill_files(skill: str, working_dir: str | Path) -> list[Path]:
 
 def skill_description(skill: str, working_dir: str | Path) -> str:
     """Read a skill's description from the first matching SKILL.md."""
-    from roosta.workspace import read_document
+    from roosta.workspace import FRONT_MATTER, metadata, read_document
     try:
         files = skill_files(skill, working_dir)
     except (ValueError, OSError, RuntimeError):
@@ -106,15 +106,11 @@ def skill_description(skill: str, working_dir: str | Path) -> str:
             _, text, _ = read_document(candidate.parent.parent, f"{skill}/SKILL.md")
         except (ValueError, OSError):
             continue
-        frontmatter = re.match(r"\A---\s*\n(.*?)\n---(?:\s*\n|$)", text, re.DOTALL)
+        frontmatter = FRONT_MATTER.match(text)
         if not frontmatter:
             continue
         raw_metadata = frontmatter.group(1)
-        try:
-            metadata = yaml.safe_load(raw_metadata)
-        except yaml.YAMLError:
-            metadata = None
-        description = metadata.get("description") if isinstance(metadata, dict) else None
+        description = metadata(text).get("description")
         if isinstance(description, str):
             return " ".join(description.split())
         # Some existing skills have an unquoted colon in a one-line description,

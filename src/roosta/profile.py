@@ -10,9 +10,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-import yaml
-
 from roosta import paths
+from roosta.workspace import metadata
 
 FIELDS = ("name", "short_name", "pronouns", "role", "assistant_name", "tone", "language",
           "timezone", "hours")
@@ -60,15 +59,7 @@ class Profile:
 
 
 def parse(text: str) -> Profile:
-    match = re.match(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", text or "", re.S)
-    if not match:
-        return Profile()
-    try:
-        data = yaml.safe_load(match.group(1))
-    except yaml.YAMLError:
-        return Profile()
-    if not isinstance(data, dict):
-        return Profile()
+    data = metadata(text or "")
     values = {key: str(data[key]).strip() for key in FIELDS
               if isinstance(data.get(key), (str, int, float)) and str(data[key]).strip()}
     return Profile(**values)

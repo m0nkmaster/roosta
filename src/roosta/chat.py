@@ -398,7 +398,7 @@ class SessionMap:
 
 
 
-class TopicStore:
+class TopicStore(JsonFile):
     """Compact continuity for one attention item across raw model sessions.
 
     The key is always the stable item id. Project-level grouping is deliberately
@@ -406,24 +406,8 @@ class TopicStore:
     """
 
     def __init__(self, path: Path, max_session_turns: int = TOPIC_SESSION_TURNS) -> None:
-        self._path = Path(path)
+        super().__init__(path, dict)
         self._max_session_turns = max_session_turns
-
-    def read(self, *, strict=False) -> dict:
-        try:
-            data = json.loads(self._path.read_text())
-            if not isinstance(data, dict):
-                raise ValueError("Invalid conversation topics")
-            return data
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError):
-            if strict:
-                raise
-            return {}
-
-    def write(self, data: dict) -> None:
-        paths.write_json(self._path, data)
 
     def get(self, item_id: str, *, strict=False) -> dict:
         record = self.read(strict=strict).get(item_id, {})
@@ -563,17 +547,7 @@ class ConversationHistoryStore:
         return files
 
     def _read_raw(self, *, strict=False) -> dict:
-        try:
-            data = json.loads(self._path.read_text())
-        except FileNotFoundError:
-            return {}
-        except (OSError, json.JSONDecodeError):
-            if strict:
-                raise
-            return {}
-        if strict and not isinstance(data, dict):
-            raise ValueError("Invalid conversation history")
-        return data if isinstance(data, dict) else {}
+        return JsonFile(self._path, dict).read(strict=strict)
 
     def _read_all(self, *, strict=False) -> dict[str, list[dict[str, str]]]:
         return {
@@ -989,6 +963,43 @@ class ChatRouter:
         """Each chat's last activity instant (ISO UTC), from its topic record."""
         data = self.topic_records()
         return {item: str(record.get("last_active") or "") for item, record in data.items() if isinstance(record, dict)}
+
+    def invocation_conflict(self, item_id: str, submitted_document: str | None, token: str | None,
+                            receipt: str | None, project: str | None):
+        """Why an explicit invocation must not start, as (status, payload or None for 204, headers), or None.
+
+        A draft token runs at most once: its receipt in the history replays the recorded outcome.
+        A project refresh (`project`) runs only in a fresh chat, or as the retry of its own failure.
+        """
+        if item_id in self.active_items() or (submitted_document and submitted_document in self.active_invocation_documents):
+            return 409, {"error": "Wait for the current turn. No invocation was queued."}, None
+        if token:
+            try:
+                history = (self.document_invocation_history(item_id, submitted_document) if submitted_document
+                           else self.conversation_history(item_id, strict=True, include_receipts=True))
+            except (ValueError, OSError):
+                return 503, {"error": "Could not read the conversation. Retry when history is available."}, None
+            for entry in history:
+                recorded = entry.get("invocation_receipt", "")
+                if recorded.startswith(token + ":"):
+                    if recorded != receipt:
+                        return 409, {"error": "The original draft already ran. Select the skill again to send a new task."}, None
+                    if failure := entry.get("invocation_failure"):
+                        return 503, failure, {"Roosta-Invocation-Receipt": token}
+                    if entry.get("invocation_pending"):
+                        return 503, {"error": "The invocation outcome could not be verified. Check the conversation before starting another turn."}, None
+                    return 204, None, None
+            if project is not None and history:
+                entry = history[-1]
+                if (len(history) >= 2 and entry.get("role") == "assistant" and entry["text"] == INTERRUPTED_REPLY
+                        and history[-2].get("invocation_failure", {}).get("error") == INTERRUPTED_REPLY):
+                    entry = history[-2]
+                failure = entry.get("invocation_failure", {})
+                if failure.get("retry_token") == token and failure.get("project") and failure["project"] == project:
+                    return None
+        if project is not None and (not is_general_chat_id(item_id) or self.known_item(item_id)):
+            return 409, {"error": "Start a fresh chat for project refresh. No invocation was queued."}, None
+        return None
 
     def known_item(self, item_id: str) -> dict | None:
         """Minimal item for an id that has left the live board but still has a

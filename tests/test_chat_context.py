@@ -314,7 +314,7 @@ def test_archive_restore_preserves_segments_and_stable_subject(tmp_path, monkeyp
     item = "chat:123456789abc"
     router = router_at(tmp_path)
     monkeypatch.setattr(app, "chat_router", router)
-    monkeypatch.setattr(app, "CHAT_HISTORY_FILE", tmp_path / "history.json")
+    monkeypatch.setattr(app, "history_store", app.ConversationHistoryStore(tmp_path / "history.json"))
     monkeypatch.setattr(app, "ARCHIVED_CHATS_FILE", tmp_path / "archive.json")
     router._persistent_history.append(item, "user", "Original chat subject")
     preview = context(router, item)

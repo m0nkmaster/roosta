@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import ipaddress
 import json
 import logging
 import os
@@ -32,7 +31,7 @@ from roosta import connectors as connectors_mod
 from roosta import cli, paths, profile, skills
 from roosta import __version__
 from roosta.chat import (ChatRouter, ChatShuttingDown, clip_body, ConversationHistoryStore, SessionMap, TopicStore,
-                  INTERRUPTED_REPLY, is_general_chat_id, normalise_defer_until)
+                  is_general_chat_id, normalise_defer_until)
 from roosta import ai_backend
 from roosta import ai_connections, ai_runtime, ai_settings, office, pages, teletext
 from roosta.activity_log import ActivityLog
@@ -112,7 +111,10 @@ shutting_down = False
 activity = ActivityLog()
 activity.hydrate()
 connectors = connectors_mod.Connectors(path=paths.CONNECTORS_FILE)
-board = BoardState(ASSISTANT_DIR, ConversationHistoryStore(CHAT_HISTORY_FILE))
+# One store per file, so every reader applies the same path rules.
+history_store = ConversationHistoryStore(CHAT_HISTORY_FILE, workspace=paths.WORKSPACE)
+topic_store = TopicStore(TOPICS_FILE)
+board = BoardState(ASSISTANT_DIR, history_store)
 runner = TaskRunner(activity_log=activity, connector_registry=connectors)
 
 
@@ -142,8 +144,8 @@ async def _start_chat_router() -> None:
         chat_router = ChatRouter(
             SessionMap(SESSIONS_FILE),
             str(paths.WORKSPACE),  # chats run at the workspace root
-            TopicStore(TOPICS_FILE),
-            ConversationHistoryStore(CHAT_HISTORY_FILE, workspace=paths.WORKSPACE),
+            topic_store,
+            history_store,
             board=board,
         )
         log.info("%s ready", ai_backend.label())
@@ -204,8 +206,7 @@ async def running_app(app: FastAPI):
     app.state.release_checks = updates.ReleaseChecks()
     update_task = asyncio.create_task(app.state.release_checks.run())
     if not shutting_down:
-        telegram_task = telegram.start(paths.WORKSPACE, chat_router,
-                                      ConversationHistoryStore(CHAT_HISTORY_FILE, workspace=paths.WORKSPACE))
+        telegram_task = telegram.start(paths.WORKSPACE, chat_router, history_store)
     try:
         yield
     finally:
@@ -227,24 +228,15 @@ async def running_app(app: FastAPI):
 app = FastAPI(title="Skill Runner", lifespan=lifespan)
 
 
-def trusted_host(hostname: str | None) -> bool:
-    """DNS rebinding sends the attacker's domain as Host; an IP literal or localhost cannot be one."""
-    if not hostname:
-        return False
-    if hostname in ("localhost", os.environ.get("ROOSTA_HOST")):
-        return True
-    try:
-        ipaddress.ip_address(hostname)
-        return True
-    except ValueError:
-        return False
+# DNS rebinding sends the attacker's domain as Host; the server only ever listens on loopback.
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
 class NoCacheHtmlMiddleware(BaseHTTPMiddleware):
     """Refuse requests addressed to a foreign host, and keep the desktop shell nav in sync."""
 
     async def dispatch(self, request, call_next):
-        if not trusted_host(request.url.hostname):
+        if request.url.hostname not in LOCAL_HOSTS:
             return JSONResponse({"error": "Open Roosta at 127.0.0.1 or localhost."}, status_code=403)
         response = await call_next(request)
         path = request.url.path
@@ -270,8 +262,6 @@ def local_ai_settings(request: Request) -> None:
     """Credential/runtime changes are local-only and reject cross-origin browser requests."""
     if not request.client or request.client.host not in {"127.0.0.1", "::1"}:
         raise HTTPException(403, "AI settings are available only on this computer")
-    if request.url.hostname not in {"127.0.0.1", "localhost", "::1"}:
-        raise HTTPException(403, "Invalid local host")
     origin = request.headers.get("origin")
     if origin and origin != f"{request.url.scheme}://{request.url.netloc}":
         raise HTTPException(403, "Cross-origin AI settings request denied")
@@ -346,8 +336,7 @@ async def api_settings_workspace():
     return ai_settings_result({
         "version": __version__, "workspace": str(paths.WORKSPACE),
         "remembered": config.get("workspace") if isinstance(config.get("workspace"), str) else "",
-        "host": os.environ.get("ROOSTA_HOST") or "127.0.0.1", "port": paths.PORT,
-        "saved_host": config.get("host") if isinstance(config.get("host"), str) else "",
+        "port": paths.PORT,
         "saved_port": port if isinstance(port, int) and not isinstance(port, bool) else None,
         "managed_by": workspace_managed_by(), "service": service,
         "skills": await asyncio.to_thread(skills.status, paths.CORE_SKILLS_DIR, paths.WORKSPACE)})
@@ -399,22 +388,11 @@ async def api_settings_workspace_set(body: dict):
 async def api_settings_address(body: dict):
     if workspace_managed_by() == "desktop":
         return ai_settings_result({"error": "The Roosta app always runs on 127.0.0.1:7667."}, 409)
-    host, port = body.get("host"), body.get("port")
+    port = body.get("port")
     if not isinstance(port, int) or isinstance(port, bool) or not 1024 <= port <= 65535:
         return ai_settings_result({"error": "Enter a port between 1024 and 65535."}, 400)
-    host = host.strip() if isinstance(host, str) else ""
-    if host.lower() == "localhost":
-        host, loopback = "localhost", True
-    else:
-        try:
-            loopback = ipaddress.ip_address(host).is_loopback
-        except ValueError:
-            return ai_settings_result({"error": "Enter an IP address such as 127.0.0.1, or localhost."}, 400)
-    if not loopback and body.get("confirm_network") is not True:
-        return ai_settings_result({"error": "Confirm that anyone on your network may reach Roosta.",
-                                   "needs_confirmation": True}, 400)
-    cli.remember_address(host, port)
-    return ai_settings_result({"saved_host": host, "saved_port": port, "restart_required": True})
+    cli.remember_port(port)
+    return ai_settings_result({"saved_port": port, "restart_required": True})
 
 
 @app.post("/api/settings/service", dependencies=[Depends(local_ai_settings)])
@@ -1027,9 +1005,8 @@ async def api_board(threads: str = "", thread: Annotated[list[str] | None, Query
     conversation_ids = [
         item["id"] for item in doc["items"] + doc["later"]
     ] + standing_thread_ids(threads, thread)
-    histories = (chat_router.conversation_histories() if chat_router else
-                 ConversationHistoryStore(CHAT_HISTORY_FILE).read_all())
-    topics = TopicStore(TOPICS_FILE).read()
+    histories = chat_router.conversation_histories() if chat_router else history_store.read_all()
+    topics = topic_store.read()
     chat_histories = {
         item_id: history
         for item_id in conversation_ids
@@ -1260,37 +1237,12 @@ async def api_board_chat(body: dict, request: Request = None):
             receipt = f"{token}:{digest}"
 
         def invocation_guard():
-            if item_id in chat_router.active_items() or (
-                submitted_document and submitted_document in chat_router.active_invocation_documents
-            ):
-                return JSONResponse({"error": "Wait for the current turn. No invocation was queued."}, status_code=409)
-            if token:
-                try:
-                    history = (chat_router.document_invocation_history(item_id, submitted_document) if submitted_document
-                               else chat_router.conversation_history(item_id, strict=True, include_receipts=True))
-                except (ValueError, OSError):
-                    return JSONResponse({"error": "Could not read the conversation. Retry when history is available."}, status_code=503)
-                for entry in history:
-                    recorded = entry.get("invocation_receipt", "")
-                    if recorded.startswith(token + ":"):
-                        if recorded != receipt:
-                            return JSONResponse({"error": "The original draft already ran. Select the skill again to send a new task."}, status_code=409)
-                        if failure := entry.get("invocation_failure"):
-                            return JSONResponse(failure, status_code=503, headers={"Roosta-Invocation-Receipt": token})
-                        if entry.get("invocation_pending"):
-                            return JSONResponse({"error": "The invocation outcome could not be verified. Check the conversation before starting another turn."}, status_code=503)
-                        return Response(status_code=204)
-                if fresh_only and history:
-                    entry = history[-1]
-                    if (len(history) >= 2 and entry.get("role") == "assistant" and entry["text"] == INTERRUPTED_REPLY
-                            and history[-2].get("invocation_failure", {}).get("error") == INTERRUPTED_REPLY):
-                        entry = history[-2]
-                    failure = entry.get("invocation_failure", {})
-                    if (failure.get("retry_token") == token and failure.get("project")
-                            and failure["project"] == body["invocation"]["project"]):
-                        return
-            if fresh_only and (not is_general_chat_id(item_id) or chat_router.known_item(item_id)):
-                return JSONResponse({"error": "Start a fresh chat for project refresh. No invocation was queued."}, status_code=409)
+            conflict = chat_router.invocation_conflict(item_id, submitted_document, token, receipt,
+                                                       body["invocation"]["project"] if fresh_only else None)
+            if conflict:
+                status, payload, headers = conflict
+                return Response(status_code=204) if payload is None else JSONResponse(payload, status_code=status,
+                                                                                      headers=headers)
 
         if response := invocation_guard():
             return response
@@ -1467,7 +1419,7 @@ async def api_chats_archive(body: dict):
     item_id = str((body or {}).get("item_id", "")).strip() if isinstance(body, dict) else ""
     if not is_chat_id(item_id):
         return JSONResponse({"error": "need a chat id"}, status_code=400)
-    if not ConversationHistoryStore(CHAT_HISTORY_FILE).read(item_id):
+    if not history_store.read(item_id):
         return JSONResponse({"archived": False})
     title = body.get("title")
     save_chat_state(ARCHIVED_CHATS_FILE, archived_chats(ARCHIVED_CHATS_FILE, strict=True), item_id, {
@@ -1479,7 +1431,7 @@ async def api_chats_archive(body: dict):
 
 @app.get("/api/chats/archived")
 async def api_chats_archived():
-    histories = ConversationHistoryStore(CHAT_HISTORY_FILE).read_all()
+    histories = history_store.read_all()
     return JSONResponse(chat_list(histories, archived_chats(ARCHIVED_CHATS_FILE, strict=True), limit=50, closed=True),
                         headers={"Cache-Control": "no-store"})
 
@@ -1490,7 +1442,7 @@ async def api_chats_restore(body: dict):
     if not is_chat_id(item_id):
         return JSONResponse({"error": "need a chat id"}, status_code=400)
     archived = archived_chats(ARCHIVED_CHATS_FILE, strict=True)
-    if item_id not in archived or not ConversationHistoryStore(CHAT_HISTORY_FILE).read(item_id):
+    if item_id not in archived or not history_store.read(item_id):
         return JSONResponse({"error": "Chat is unavailable."}, status_code=404)
     save_chat_state(ARCHIVED_CHATS_FILE, archived, item_id, {"restored_at": datetime.now(timezone.utc).isoformat()})
     return JSONResponse({"restored": True})
@@ -1667,8 +1619,7 @@ async def assistant_page(request: Request):
         try:
             target = resolve_workspace_markdown(path)
             canonical = DOCUMENT_CHAT_PREFIX + target.relative_to(paths.WORKSPACE.resolve()).as_posix()
-            history = ConversationHistoryStore(CHAT_HISTORY_FILE, workspace=paths.WORKSPACE)
-            if canonical != item and not history.read(item, strict=True):
+            if canonical != item and not history_store.read(item, strict=True):
                 query = request.url.include_query_params(item=canonical).query
                 headers = {"Content-Location": f"/assistant?{query}", "Cache-Control": "no-store"}
         except (ValueError, OSError, RuntimeError):

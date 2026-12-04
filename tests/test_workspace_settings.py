@@ -23,7 +23,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, 'WORKSPACE', workspace)
     monkeypatch.setattr(paths, 'ROOSTA_DIR', workspace / '.roosta')
     monkeypatch.setattr(paths, 'PORT', 7667)
-    for name in ('ASSISTANT_DESKTOP', 'XPC_SERVICE_NAME', 'INVOCATION_ID', 'ROOSTA_HOST'):
+    for name in ('ASSISTANT_DESKTOP', 'XPC_SERVICE_NAME', 'INVOCATION_ID'):
         monkeypatch.delenv(name, raising=False)
     calls = []
 
@@ -51,8 +51,8 @@ def test_get_reports_workspace_address_and_managers(env, client, monkeypatch):
     response = client.get('/api/settings/workspace')
     assert response.status_code == 200 and response.headers['cache-control'] == 'no-store'
     data = response.json()
-    assert data['workspace'] == str(env.workspace) and data['port'] == 7667 and data['host'] == '127.0.0.1'
-    assert data['remembered'] == '' and data['saved_port'] is None and data['saved_host'] == ''
+    assert data['workspace'] == str(env.workspace) and data['port'] == 7667
+    assert data['remembered'] == '' and data['saved_port'] is None
     assert data['managed_by'] == 'terminal' and data['service']['supported'] is False
     assert 'actor' in data['skills']['core'] and data['skills']['forks'] == {}
     monkeypatch.setenv('ASSISTANT_DESKTOP', '1')
@@ -126,48 +126,42 @@ def test_create_and_adopt_use_roosta_init(env, client):
     assert client.post('/api/settings/workspace', json={'action': 'delete', 'path': str(full)}).status_code == 400
 
 
-def test_address_validation_and_confirmation(env, client, monkeypatch):
+def test_port_validation(env, client, monkeypatch):
     post = lambda **body: client.post('/api/settings/address', json=body)
-    assert post(host='127.0.0.1', port=1023).status_code == 400
-    assert post(host='127.0.0.1', port=True).status_code == 400
-    assert post(host='127.0.0.1', port='7667').status_code == 400
-    assert post(host='not a host', port=7000).status_code == 400
-    assert post(host='', port=7000).status_code == 400
-    exposed = post(host='0.0.0.0', port=7000)
-    assert exposed.status_code == 400 and exposed.json()['needs_confirmation'] is True
-    assert post(host='0.0.0.0', port=7000, confirm_network='yes').status_code == 400
+    for bad in (1023, True, '7667', None):
+        assert post(port=bad).status_code == 400
     assert not cli.CONFIG_FILE.exists()
-    ok = post(host='0.0.0.0', port=7000, confirm_network=True)
-    assert ok.status_code == 200 and ok.json() == {'saved_host': '0.0.0.0', 'saved_port': 7000, 'restart_required': True}
-    assert post(host='localhost', port=7001).json()['saved_host'] == 'localhost'
-    assert saved()['host'] == 'localhost' and saved()['port'] == 7001
-    data = client.get('/api/settings/workspace').json()
-    assert (data['saved_host'], data['saved_port']) == ('localhost', 7001)
+    ok = post(host='0.0.0.0', port=7001)
+    assert ok.status_code == 200 and ok.json() == {'saved_port': 7001, 'restart_required': True}
+    assert saved() == {'port': 7001}
+    assert client.get('/api/settings/workspace').json()['saved_port'] == 7001
     monkeypatch.setenv('ASSISTANT_DESKTOP', '1')
-    assert post(host='127.0.0.1', port=7000).status_code == 409
+    assert post(port=7000).status_code == 409
 
 
-def test_address_preserves_the_remembered_workspace(env):
+def test_port_preserves_the_remembered_workspace(env):
     cli.remember_workspace(env.workspace)
-    cli.remember_address('127.0.0.1', 7000)
-    assert saved() == {'workspace': str(env.workspace), 'host': '127.0.0.1', 'port': 7000}
+    cli.remember_port(7000)
+    assert saved() == {'workspace': str(env.workspace), 'port': 7000}
     cli.CONFIG_FILE.write_text('[]')
     assert cli.read_config() == {}
 
 
-def test_start_uses_saved_address_and_flags_win(env, monkeypatch):
+def test_start_uses_saved_port_and_flag_wins(env, monkeypatch):
     seen = []
-    monkeypatch.setattr(cli, 'start', lambda workspace, host, port: seen.append((workspace, host, port)) or 0)
+    monkeypatch.setattr(cli, 'start', lambda workspace, port: seen.append(port) or 0)
     cli.main(['start', '--workspace', str(env.workspace)])
-    assert seen[-1][1:] == ('127.0.0.1', cli.DEFAULT_PORT)
-    cli.remember_address('localhost', 7000)
+    assert seen[-1] == cli.DEFAULT_PORT
+    cli.remember_port(7000)
     cli.main(['start', '--workspace', str(env.workspace)])
-    assert seen[-1][1:] == ('localhost', 7000)
-    cli.main(['start', '--workspace', str(env.workspace), '--host', '127.0.0.2', '--port', '7100'])
-    assert seen[-1][1:] == ('127.0.0.2', 7100)
-    cli.write_config({'host': '', 'port': 70000})
+    assert seen[-1] == 7000
+    cli.main(['start', '--workspace', str(env.workspace), '--port', '7100'])
+    assert seen[-1] == 7100
+    cli.write_config({'port': 70000})
     cli.main(['start', '--workspace', str(env.workspace)])
-    assert seen[-1][1:] == ('127.0.0.1', cli.DEFAULT_PORT)
+    assert seen[-1] == cli.DEFAULT_PORT
+    with pytest.raises(SystemExit):
+        cli.main(['start', '--host', '0.0.0.0'])
 
 
 def test_service_install_writes_the_unit_and_reports_status(env, client, monkeypatch):
@@ -366,17 +360,15 @@ def test_settings_page_has_the_notifications_switch_and_manual_macos_guidance():
     assert 'Allow notifications' in page and 'Send Test Notification' in page
 
 
-def test_foreign_host_is_refused_everywhere(monkeypatch):
-    """DNS rebinding names the attacker's domain in Host; only IPs, localhost and the saved host pass."""
-    monkeypatch.delenv('ROOSTA_HOST', raising=False)
+def test_foreign_host_is_refused_everywhere():
+    """DNS rebinding names the attacker's domain in Host; only loopback names pass."""
     client = TestClient(app.app, base_url='http://localhost', client=('127.0.0.1', 1234))
-    assert client.get('/api/profile', headers={'Host': 'attacker.example:7667'}).status_code == 403
     assert client.post('/api/board/chat', json={'item_id': 'chat:0123456789ab'},
                        headers={'Host': 'attacker.example'}).status_code == 403
-    for host in ('localhost:7667', '127.0.0.1:7667', '[::1]:7667', '192.168.1.20:7667'):
+    for host in ('attacker.example:7667', '192.168.1.20:7667', 'studio.local:7667'):
+        assert client.get('/api/profile', headers={'Host': host}).status_code == 403, host
+    for host in ('localhost:7667', '127.0.0.1:7667', '[::1]:7667'):
         assert client.get('/api/profile', headers={'Host': host}).status_code == 200, host
-    monkeypatch.setenv('ROOSTA_HOST', 'studio.local')
-    assert client.get('/api/profile', headers={'Host': 'studio.local:7667'}).status_code == 200
 
 
 def test_chat_model_change_without_chats_says_how_to_fix(monkeypatch):
