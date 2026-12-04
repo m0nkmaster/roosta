@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.29.11 - 2026-12-04
+
+- Your chat messages keep the formatting you type. Line breaks, bold, lists, links and code show in your message as soon as you send it and after reloading, so the bubble matches the text the model receives.
+
 ## 0.29.10 - 2026-12-04
 
 - Cancelling a worker retry keeps its previous failure card identifiable while workers awaiting Terminal approval or manual recovery remain visible on the board.

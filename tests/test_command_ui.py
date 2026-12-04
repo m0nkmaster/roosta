@@ -1007,7 +1007,7 @@ def test_poll_reconciles_an_already_rendered_receipt():
                  for name in ('renderMessages', 'syncConversation')]
     subprocess.run(['node', '-e', '\n'.join(functions) + """
 const assert=require('node:assert/strict');
-const esc=s=>s, escAttr=esc, stamp=()=>'', attachmentsHtml=()=>'';
+const esc=s=>s, escAttr=esc, userMd=esc, stamp=()=>'', attachmentsHtml=()=>'';
 const readPreference=()=>null;
 const CSS={escape:s=>s}, activeId=null, chatContexts={}, pendingApprovals={}, activeChats=new Set();
 let scrolls=0, rows=0, token, line;
@@ -1106,7 +1106,7 @@ def test_failed_replay_recovers_without_board_history():
 const assert=require('node:assert/strict');
 let activeChats=new Set(); const activeId='chat', convo=()=>c;
 const uploads=[{id:'proof'}],context=['notes.md'];
-const pendingUploads=()=>uploads,contextFor=()=>context,attachmentsHtml=()=>'',stamp=()=>'',esc=s=>s;
+const pendingUploads=()=>uploads,contextFor=()=>context,attachmentsHtml=()=>'',stamp=()=>'',esc=s=>s,userMd=esc;
 const trackUsage=()=>{},flushPreferences=()=>{},renderRail=()=>{},renderUploads=()=>{},scrollLog=()=>{};
 const isChatId=()=>false,isGeneralChatId=()=>true;
 let sendSequence=0,token='draft', savedLine=null, binding={draftToken:'draft'};
@@ -1474,7 +1474,7 @@ const activeChats=new Set([id]), chats=[{id}], c={draftRevision:0,log:{querySele
 const convo=()=>c, isDocId=key=>key===id, isGeneralChatId=()=>false, isChatId=isDocId;
 const picker={selected:()=>undefined,refresh:()=>false,clear(){}}, window={roostaSkillComposers:{for:()=>picker}};
 const document={getElementById:()=>input}, renderUploads=()=>{sendButton.disabled=!!c.submissionPending;};
-const autosizeComposer=()=>{},trackUsage=()=>{},attachmentsHtml=()=>'',stamp=()=>'',esc=s=>s,scrollLog=()=>{};
+const autosizeComposer=()=>{},trackUsage=()=>{},attachmentsHtml=()=>'',stamp=()=>'',esc=s=>s,userMd=esc,scrollLog=()=>{};
 const clearQueuedNotes=()=>{},load=()=>{};
 let payload;
 const fetch=(_,options)=>{payload=JSON.parse(options.body);return new Promise(done=>{finish=done;});};
