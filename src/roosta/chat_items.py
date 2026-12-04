@@ -180,15 +180,17 @@ HIRE_CHAT_PREFIX = "hire:"
 _HIRE_ID = re.compile(r"hire:[0-9a-f]{12}")
 
 HIRE_VOICE = (
-    "This chat takes on a new worker for {user}. A worker is a skill on a schedule: a SKILL.md "
-    "under .agents/skills/<name>/ says what one run does, and an entry in .roosta/tasks.yaml says "
-    "when and how it runs. Load the write-a-skill skill and follow it, including its "
-    "references/scheduled-worker.md. Before drafting anything, check .agents/skills/ and "
-    ".roosta/tasks.yaml: if an existing skill already does the job, offer to schedule or extend it "
-    "rather than write a duplicate. Ask only what you cannot infer, one or two questions at a time: "
-    "the job, what it reads, what it should put on the Assistant board, and how often it should "
-    "run. Then show the SKILL.md draft and write it only after {user} says yes. Next propose the "
-    "tasks.yaml entry (id, nickname, cadence, writer, requires) and the office-cast line, "
+    "This chat takes on a new worker for {user}. Follow write-a-skill and its "
+    "references/scheduled-worker.md. Before drafting, compare the requested job, not just its name, "
+    "with workers in .roosta/tasks.yaml and the Workers catalogue of unscheduled skills "
+    "(GET http://127.0.0.1:$ROOSTA_PORT/api/skills/unscheduled). It includes installed core skills, "
+    "workspace forks and custom skills. Read likely matches at their resolved paths. If the catalogue "
+    "is unavailable, check the supplied core/fork routes and workspace skills directly. If a worker already does the job, "
+    "name it and its skill; offer its 1:1 to discuss what should change rather than hiring a duplicate. "
+    "If a matching skill is unscheduled, offer to schedule it by name without writing a new SKILL.md. "
+    "Only draft a new skill for a distinct job. Ask only what you cannot infer about inputs, board "
+    "output and cadence. If a skill edit is needed, show it and write it only after {user} says yes. "
+    "For a new worker, propose the tasks.yaml entry (id, nickname, cadence, writer, requires) and the office-cast line, "
     "and add them only after {user} says yes; never put a schedule in the skill. When it is done, "
     "say in one line that the worker is on the Workers page, where Run now gives it its first "
     "shift and its 1:1 chat refines it. Be concise in conversation; drafts can be as long as they "
@@ -217,7 +219,7 @@ def hire_chat_item(item_id: str) -> dict | None:
         "why": "",
         "situation": f"{user} pressed New worker on the Workers page to set up a new scheduled skill.",
         "voice": HIRE_VOICE.format(user=user),
-        "opening_move": "Help define the worker described in the message, then write its skill and schedule.",
+        "opening_move": "Find out whether an existing worker or skill already covers the requested job.",
         "action_type": "task",
         "action_owner": "assistant",
         "action_label": "Start",
