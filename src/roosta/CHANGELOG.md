@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.28.2 - 2026-12-04
+
+- Your chat messages keep the formatting you type. Line breaks, bold, lists, links and code show in your message as soon as you send it and after reloading, so the bubble matches the text the model receives.
+
 ## 0.28.1 - 2026-12-03
 
 - Cancelling a worker records the interruption in Activity and keeps its next run on schedule, even if Roosta shuts down during cleanup.

@@ -307,11 +307,13 @@ function assistantLinkHref(href){
   if(!['http:','https:'].includes(url.protocol)) throw new Error('unsafe link');
   return url.toString();
 }
-function md(source,copyBlocks=true){
+// The user's own message: same sanitised Markdown, keeping every line break they typed.
+const userMd=source=>md(source,false,true);
+function md(source,copyBlocks=true,breaks=false){
   try{
     const template=document.createElement('template');
     // Markdown can parse the middle of a literal <<<STATE>>> as an HTML tag.
-    template.innerHTML=marked.parse(String(source||'')).replace(
+    template.innerHTML=marked.parse(String(source||''),{breaks}).replace(
       /(?:<|&lt;){2}<(STATE|PAUSE|DEFER|REMIND|DONE|ERROR)>(?:>|&gt;){2}/g,'&lt;&lt;&lt;$1&gt;&gt;&gt;');
     [...template.content.querySelectorAll('*')].forEach(element=>{
       if(!allowedMarkdownTags.has(element.tagName)){
@@ -1183,9 +1185,7 @@ function renderMessages(log,id,messages,prior){
     }
     const role=message.role==='user'?'you':'ai';
     const who=role==='you'?'You':'Assistant';
-    const text=role==='ai'
-      ?md(message.text)
-      :esc(message.text).replace(/\n/g,'<br>');
+    const text=role==='ai'?md(message.text):userMd(message.text);
     const files=role==='you'?attachmentsHtml(id,message.attachments):'';
     const token=message.invocation_receipt?.split(':',1)[0];
     const receipt=token?' data-draft-token="'+escAttr(token)+'"':'';
@@ -1917,7 +1917,7 @@ function send(id,message,extra={}){
   const optimisticChats=boardActive ? null : activeChats; // Only remove a run this request added.
   if(sent){
     c.log.insertAdjacentHTML('beforeend',
-      `<div class="msg you${queued?' queued':''}" ${queued?'data-queued="1"':''}><div class="who">You${stamp(c.log,new Date())}</div><div class="bubble">${esc(message)}${files}${queued?'<div class="queued-note">Queued…</div>':''}</div></div>`);
+      `<div class="msg you${queued?' queued':''}" ${queued?'data-queued="1"':''}><div class="who">You${stamp(c.log,new Date())}</div><div class="bubble">${userMd(message)}${files}${queued?'<div class="queued-note">Queued…</div>':''}</div></div>`);
     userRow=c.log.lastElementChild;
     note=userRow.querySelector('.queued-note');
     scrollLog(c);

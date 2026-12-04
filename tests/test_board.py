@@ -1731,6 +1731,34 @@ console.log(JSON.stringify([link.pathname, link.searchParams.get('path'), link.s
     assert (heading, missing, external) == ("Workspace scope", None, "https://example.com/other.md#section")
 
 
+def test_user_messages_render_markdown_with_their_line_breaks():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    assistant = (Path(appmod.DASHBOARD_ROOT) / "static" / "assistant.html").read_text()
+    # Both the just-sent bubble and reloaded history use the same sanitised renderer.
+    assert "<div class=\"bubble\">${userMd(message)}${files}" in assistant
+    assert "role==='ai'?md(message.text):userMd(message.text)" in assistant
+    helpers = assistant[assistant.index("const userMd="):assistant.index("const escAttr=")]
+    js = """
+const calls=[], allowedMarkdownTags=new Set();
+const esc=s=>String(s).replace(/</g,'&lt;');
+const marked={parse:(source,options)=>{ calls.push(options); return source; }};
+const document={createElement:()=>({content:{querySelectorAll:()=>[]}})};
+""" + helpers + """
+const html=userMd(process.argv[1]);
+marked.parse=()=>{ throw new Error('offline'); };
+console.log(JSON.stringify([html, calls, userMd('<b>a</b>\\nb'), md('x')]));
+"""
+    result = subprocess.run([node, "-e", js, "**Bold**\nnext line"],
+                            capture_output=True, text=True, check=True)
+    html, calls, fallback, reply = json.loads(result.stdout)
+    assert html == "**Bold**\nnext line"
+    assert calls == [{"breaks": True}]
+    assert fallback == "&lt;b>a&lt;/b><br>b"
+    assert reply == "x"
+
+
 def test_engineer_draft_survives_board_normalisation_and_opens(monkeypatch, tmp_path):
     path = ".roosta/engineer/upstream/2026-11-27-example.md"
     draft = tmp_path / path

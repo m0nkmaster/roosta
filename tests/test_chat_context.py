@@ -254,7 +254,7 @@ const message=text=>({role:'user',text});
 const old=[message('first segment')], next=message('second segment');
 const chatHistories={[activeId]:old}, chatContexts={}, log=new Element('div');
 const convos={[activeId]:{seeded:true,log,historyCount:1}};
-const scrollLog=()=>{}, stamp=()=>'', attachmentsHtml=()=>'', esc=s=>s;
+const scrollLog=()=>{}, stamp=()=>'', attachmentsHtml=()=>'', esc=s=>s, userMd=esc;
 const clearQueuedNotes=()=>{};
 let calls=[], failure='', revision='r1';
 const boundaries=[{end:1,at:'2026-11-19T12:00:00Z'}];
