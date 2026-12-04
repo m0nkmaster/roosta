@@ -35,7 +35,7 @@ Workers can cancel the current execution using its activity ID. A stale ID canno
 
 - **Tasks wait for their connectors.** A task with `requires: [...]` stays `blocked` while any of
   those connectors' probes is `auth-failed`, without spawning a harness or advancing its schedule,
-  and runs when the probe recovers. Probe errors do not block. **Any early-`continue` gate in
+  and runs when the probe recovers. A superseded check defers the worker until its next poll. Probe errors do not block. **Any early-`continue` gate in
   `_poll_loop` that a manual run cannot bypass must clear that task's trigger.**
   `_wait_or_trigger` returns without ever awaiting when the trigger is already set, so a leaked
   trigger turns the loop into a tight non-yielding spin that re-reads `tasks.yaml` and every
@@ -86,7 +86,7 @@ Workers can cancel the current execution using its activity ID. A stale ID canno
   forward (an unchanged pre-check) drop any old `details.error`, because the assistant task reads
   every sensor cache and would re-raise it as a board card.
 
-- **A failed run keeps its last cards.** When an `error` run omits `details.items` or returns an empty list, the
+- **A failed run keeps its last cards.** When an `error` or `blocked` run omits `details.items` or returns an empty list, the
   runner keeps the previous items (not the old `details.error`), so one AI failure cannot empty
   the Assistant board or blind the assistant task's next pass. A failed assistant pass also keeps its
   previous cards when the model returns a partial list.
@@ -141,6 +141,34 @@ actions on manual and scheduled runs. Both profiles retain Roosta’s protected 
 grants are ignored and never turn on Unrestricted. The loader and `roosta doctor` warn about
 enabled `allow_git_push` and `push_on_schedule` fields in `tasks.yaml`. Doctor does not inspect
 per-connection `issue-grants.json` files.
+
+## Reviewing a blocked worker command
+
+On Workers, expand the blocked worker and choose **Review in Terminal**. The terminal shows
+the purpose, resolved working directory and exact command. Type `yes` to run it, or press
+Enter to cancel. Login prompts and browser authentication belong to the CLI. Roosta receives
+only the exit status. Exit zero consumes the proposal even if settings become unreadable.
+Roosta queues this worker through the usual scheduler gates if
+the same proposal, worker configuration, connection and directory are still current. A manual run
+revokes the open review’s retry even if the run is cancelled. Run now during granted execution consumes the request and preserves the grant until Terminal reports its outcome. Only one terminal review per worker
+can be open at a time. If the AI connection settings file is missing or unreadable, review waits for it to return for both pinned and default accounts.
+A pending offer can be reviewed once the settings are readable and the worker still matches.
+A confirmed configuration mismatch revokes the offer across restarts, even when the worker directory is unavailable.
+Disconnect saves the disconnected state and identity revision before removing credentials. A failed credential cleanup can be retried on the disconnected account. Disconnecting an account, replacing its key or starting sign-in invalidates offers and queued command retries for both pinned workers and workers following that account as default. A replacement manual trigger after cancelling a queued writer checks the current worker settings again.
+Package offers bind both the configured directory and its resolved target, and both the configured connection selection and its resolved account. A saved or live package offer waits for its directory to return. Polling restores review after revalidation and retries failed revocation writes before running the affected worker.
+At startup and reconciliation, the runner requires a list-valued `tasks` field before revoking cached proposals for absent workers. This includes offers waiting for a directory. A per-worker `.revoke` marker preserves pending revocation across restart when a cache cannot be inspected or a live revocation cannot be saved. If both writes fail, the worker reports a storage error and retries. Reconciliation and restoration refuse non-regular cache entries and symlinked directory components. A marker clears when its cache entry has been removed. Invalid JSON, including trees with more than 128 nested containers, follows the unreadable-cache recovery path. Model output exceeding that limit inside the cache records a worker error. Configured workers with unreadable caches stay visible with a recovery reason while reconciliation retries the original file. A saved Terminal grant retains its unknown-outcome record.
+Removing a worker during granted execution preserves the Terminal outcome and requires a manual run if the worker returns.
+If final verification fails after exit zero, the saved result confirms success and offers a manual run.
+Before granting execution, the runner saves the grant. If it loses the result, it reports an unknown outcome and waits for a manual worker run. A failed, cancelled or interrupted review queues nothing. An ineligible package request records the reason as a worker error for board health.
+
+Connector blocks can offer the configured `msteams login` or `gh auth login` while the connector is signed out. Before granting execution, the runner rechecks an expired verdict and verifies the connector definition captured when review began. Every login-triggered retry rechecks the approved connector definition and probes sign-in immediately before dispatch. Writers do this after taking the writer slot. The runner discards the probe result if another sign-in check superseded it or the worker configuration changed. A changed definition or inconclusive probe leaves the worker blocked for manual recovery. A successful login clears the cached verdict so the next sign-in check probes again, including on a manual run. Other login hints remain manual. For a missing
+registry package the worker can return `status: "blocked"`, a short single-line purpose in
+`summary`, and `details.command` as an argv array such as `["npm", "install", "yaml"]` or
+`["python3", "-I", "-m", "pip", "install", "requests"]`. Only one named package is accepted.
+Approval applies once, in the worker's directory inside the workspace. The npm invocation includes
+`--prefix` with that directory so npm cannot select a parent project. The local-only review
+endpoint accepts an existing proposal ID. Terminal on macOS and x-terminal-emulator on Linux
+launch a private review session. A runner restart requires a fresh review.
 
 ## Adding a task
 

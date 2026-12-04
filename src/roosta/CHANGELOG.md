@@ -2,6 +2,64 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.29.10 - 2026-12-04
+
+- Cancelling a worker retry keeps its previous failure card identifiable while workers awaiting Terminal approval or manual recovery remain visible on the board.
+
+## 0.29.9 - 2026-12-03
+
+- Worker login approval rechecks the connector definition. Removing a worker during an approved command preserves its Terminal result and prevents an automatic retry.
+- Workers reject output too deeply nested to restore. Re-added workers can start after their broken cache is removed.
+- Settings offers Retry disconnect after a failed CLI logout.
+
+## 0.29.8 - 2026-12-03
+
+- Pending worker command reviews survive a missing AI settings file. Removing the account from readable settings withdraws the offer.
+- Removed workers’ pending proposals stay revoked after special cache entries are repaired. Failed cache reads release their file descriptors.
+
+## 0.29.7 - 2026-12-03
+
+- Workers wait for another sign-in check when theirs is superseded. A failed proposal revocation is marked for recovery after restart.
+- Cache reconciliation refuses linked directories. A deeply nested worker cache no longer interrupts startup for other workers.
+
+## 0.29.6 - 2026-12-03
+
+- Workers discard superseded sign-in probes before retrying. Removed workers’ pending command revocations survive restart and preserve any saved grant.
+- Sensors with unreadable caches stay visible on the board while Roosta retries. The engineer card shows its manual recovery reason even before its first completed run.
+- Settings can disconnect an account and retry credential cleanup while its affected workers are unavailable.
+
+## 0.29.5 - 2026-12-03
+
+- Workers preserve Terminal grants across duplicate reviews and cache read failures. Removing a worker revokes pending proposals once its cache is readable and the schedule contains a valid task list.
+- Login retries discard probe results when the worker changes. The Assistant board shows the saved reason when a worker needs a manual run.
+- Settings holds account edits until CLI logout finishes and shows **Retry disconnect** when API-key removal needs another attempt.
+
+## 0.29.4 - 2026-12-03
+
+- Run now preserves granted Terminal commands and their outcomes. Workers wait for manual recovery if a connector changes during the final sign-in check.
+- Removing a worker while Roosta is stopped revokes its pending package offer. The Assistant board shows when a worker directory must be restored before package review.
+- Disconnecting an AI account saves its new identity revision before removing the credential, so a failed cleanup can be retried.
+
+## 0.29.3 - 2026-12-03
+
+- Disconnecting an AI account invalidates open Terminal reviews. Every login-triggered worker retry verifies the approved connector and its sign-in before running.
+- Removing a worker from the schedule revokes pending command proposals and preserves the record of commands already granted.
+
+## 0.29.2 - 2026-12-03
+
+- Worker command reviews survive temporary directory outages and retry failed revocations. If Terminal received approval and its result is lost, check Terminal and run the worker manually.
+- Worker retries recheck the selected account and queued connector sign-in. Package requests that cannot open a review now explain the failure on the Assistant board.
+
+## 0.29.1 - 2026-12-03
+
+- Queued workers use their current permissions after cancellation. Changing an AI account invalidates its worker command reviews and retries.
+- Workers recover saved package reviews when their directory returns. A cache write failure stays local to the affected worker, and the Assistant board shows workers waiting for package approval.
+- A pinned worker can use a healthy AI account while another account record needs repair.
+
+## 0.29.0 - 2026-12-03
+
+- Review a blocked worker’s sign-in or package installation command on Workers. Approve it in Terminal to run it and retry that worker after success.
+
 ## 0.28.1 - 2026-12-03
 
 - Cancelling a worker records the interruption in Activity and keeps its next run on schedule, even if Roosta shuts down during cleanup.

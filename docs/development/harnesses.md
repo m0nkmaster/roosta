@@ -55,6 +55,10 @@ exists, one is auto-provisioned ("Claude Code") if `find("claude")` succeeds; a 
 `system_offered` flag in the connections file makes this happen once, so deleting it never
 re-creates it. An explicit **Add and use as default** submits `default_if_unset: true` on account creation. The account and default are saved together, preserving any default chosen in another window. Detection alone leaves the choice open. Choose any connected account as default with `POST /api/ai/default {connection}`. This does not list models or run a test. The first successful test sets the default only if none has been chosen.
 
+Settings locks account edits during CLI logout. Disconnect records pending cleanup before CLI logout or API-key deletion. Settings shows **Retry disconnect** until cleanup succeeds, including when the key is already absent. If the schedule cannot be read, Settings reports affected workers as unavailable and disconnect can still finish.
+
+Pinned workers validate their selected account and its directory independently of other account records. Default-bound approvals and changes to connection settings validate the complete file.
+
 A connection is an account (provider plus sign-in or key) and carries no model; any legacy `model`
 key in the file is ignored on load. Settings stores a top-level `model_choice: {provider, model, effort}` alongside the default account via
 `POST /api/ai/default {connection, model, effort}` after catalogue validation. This choice overrides old

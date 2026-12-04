@@ -16,7 +16,7 @@ MISSING_ACCOUNT = "d" * 32
 def chat_accounts(tmp_path, monkeypatch):
     default = {"id": "a" * 32, "provider": "openai", "connected": True, "label": "Work"}
     data = {"default": default["id"], "connections": [default]}
-    monkeypatch.setattr(ai_connections, "load", lambda: data)
+    monkeypatch.setattr(ai_connections, "_read_settings", lambda: data)
     monkeypatch.setattr(ai_connections, "CONNECTIONS_DIR", tmp_path)
     monkeypatch.setattr(ai_connections, "default_model", lambda *args, **kwargs: "work-model")
     new = AsyncMock(return_value=NEW_SESSION)

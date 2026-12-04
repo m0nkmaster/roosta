@@ -223,7 +223,7 @@ def carry_forward_board_items(details, previous) -> None:
 
 def reconcile_board_output(task_id: str, status: str, output: dict, previous) -> dict:
     details = output.get("details") if isinstance(output.get("details"), dict) else {}
-    if status == "error" and task_id == "assistant":
+    if status in ("blocked", "error") and task_id == "assistant":
         # Publish assistant edits as a unit. A partial merge can hide a preserved card.
         details = details.copy()
         for key in ("items", "merges", "done_today"):
@@ -233,7 +233,7 @@ def reconcile_board_output(task_id: str, status: str, output: dict, previous) ->
         output = {**output, "details": details}
     elif task_id == "assistant":
         carry_forward_board_items(details, previous)
-    elif (status == "error" and isinstance(previous, dict) and isinstance(previous.get("items"), list)
+    elif (status in ("blocked", "error") and isinstance(previous, dict) and isinstance(previous.get("items"), list)
           and (not isinstance(details.get("items"), list) or not details["items"])):
         output = {**output, "details": {**details, "items": previous["items"]}}
     return output
@@ -334,6 +334,11 @@ def merge_board_feed_items(assistant_items: list[dict], states: list[dict],
     return merged
 
 
+def pending_package(state: dict) -> bool:
+    offer = state.get("unblock")
+    return state.get("status") == "blocked" and isinstance(offer, dict) and offer.get("connector") == ""
+
+
 def roosta_engineer_item(states: list[dict]) -> dict | None:
     """Make the latest engineer delivery or failure visible on the Assistant board."""
     state = next((row for row in states if row.get("id") == "roosta-engineer"), None)
@@ -342,15 +347,18 @@ def roosta_engineer_item(states: list[dict]) -> dict | None:
     output = state.get("last_output", {})
     details = output.get("details", {}) if isinstance(output, dict) else {}
     details = details if isinstance(details, dict) else {}
-    timestamp = state.get("last_run")
+    timestamp = state.get("last_run", "")
     if state.get("status") in {"success", "interrupted"}:
         timestamp = state.get("output_at") or timestamp
     carried_error = state.get("status") == "interrupted" and state.get("last_completed_error")
-    failed = state.get("status") == "error" or carried_error
+    package = pending_package(state)
+    directory_unavailable = state.get("package_directory_unavailable")
+    manual_recovery = state.get("command_needs_manual_run")
+    failed = state.get("status") == "error" or carried_error or package or directory_unavailable
     failure_at = state.get("last_failure_at") if failed else None
     if failed:
         timestamp = failure_at or state.get("legacy_failure_at") or timestamp
-    if not timestamp:
+    if not timestamp and not manual_recovery:
         return None
     stamp = re.sub(r"[^0-9]", "", str(timestamp)) or "latest"
     if failure_at:
@@ -360,18 +368,22 @@ def roosta_engineer_item(states: list[dict]) -> dict | None:
     else:
         stamp = stamp[:12]
 
-    if failed:
+    if failed or manual_recovery:
         summary = str(output.get("summary", "") if isinstance(output, dict) else "").strip()
         reason = str(carried_error or state.get("last_error", "")).strip() or summary or "The pass did not finish."
         return {
             "id": f"roosta-engineer-failed-{stamp}",
             "project_ref": None,
             "title": "Dashboard engineer needs attention",
-            "why": "The latest autonomous improvement pass failed, so no app change shipped.",
+            "why": ("The engineer is waiting for manual recovery." if manual_recovery else
+                    "The engineer cannot access its worker directory." if directory_unavailable else
+                    "The engineer is waiting for package approval." if package else
+                    "The latest autonomous improvement pass failed, so no app change shipped."),
             "situation": reason[:240],
-            "opening_move": "Inspect the failed run and fix the blocker.",
+            "opening_move": (reason if directory_unavailable or manual_recovery else "Review the proposed package on Workers."
+                             if package else "Inspect the failed run and fix the blocker."),
             "action_owner": "assistant",
-            "action_label": "Diagnose failure",
+            "action_label": "Review package" if package else "Diagnose failure",
             "action_type": "task",
             "links": [{"label": "Open engineer run",
                        "url": f"{paths.BASE_URL}/runner?task=roosta-engineer"}],
@@ -709,7 +721,8 @@ def board_health(states: list[dict], now: datetime | None = None) -> dict:
         sid = s.get("id", "")
         sensor = sid in BOARD_SENSOR_IDS or s.get("sensor")
         reason = s.get("last_completed_error") if sensor or s.get("status") == "interrupted" else ""
-        if s.get("status") == "error":
+        if (s.get("status") == "error" or pending_package(s) or s.get("package_directory_unavailable")
+                or s.get("command_needs_manual_run")):
             reason = s.get("last_error") or reason or "last run failed"
         if reason:
             errors.append(str(reason))

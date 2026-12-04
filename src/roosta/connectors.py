@@ -54,6 +54,14 @@ class Connector:
     def label(self) -> str:
         return self.name or self.id
 
+    @property
+    def login_argv(self) -> list[str]:
+        argv = _command(self.login)
+        # Workspace YAML supplies the hint. Only known sign-in actions become executable offers.
+        if argv in (["gh", "auth", "login"], ["msteams", "login"]):
+            return argv
+        return []
+
 
 def _command(raw) -> list[str]:
     if isinstance(raw, str):
@@ -221,8 +229,24 @@ class Connectors:
                 status, message = await self._checker(connector)
             except Exception as exc:  # a broken check must never take the runner down
                 status, message = "error", f"{connector.label} check crashed: {exc}"
+            if self.by_id.get(cid) is not connector or self._locks.get(cid) is not lock:
+                return "superseded", "Connector check was superseded."
             self._cache[cid] = (self._clock(), status, message)
             return status, message
+
+    def login_offer(self, requires):
+        self.refresh()
+        for cid in requires:
+            connector = self.by_id.get(cid)
+            cached = self._cache.get(cid)
+            if connector and cached and self._clock() - cached[0] < CHECK_CACHE_SECONDS and cached[1] == "auth-failed":
+                if connector.login_argv:
+                    return cid, connector.login_argv
+        return "", []
+
+    def forget_verdict(self, cid):
+        self._cache.pop(cid, None)
+        self._locks.pop(cid, None)  # An older in-flight probe cannot refill the cache after sign-in.
 
     async def signed_out(self, requires: list[str]) -> list[str]:
         """Labels of required connectors whose check says signed out, with how to sign in."""
@@ -233,6 +257,8 @@ class Connectors:
             if connector is None or not connector.check:
                 continue
             status, _ = await self.verdict(cid)
-            if status == "auth-failed":
+            if status == "superseded":
+                out.append(connector.label)
+            elif status == "auth-failed":
                 out.append(f"{connector.label} (run `{connector.login}`)" if connector.login else connector.label)
         return out

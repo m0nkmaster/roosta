@@ -76,7 +76,7 @@ from roosta.ai_settings import (available_runtime_options, model_efforts, provid
 from roosta.workspace_settings import captured, list_folders, workspace_managed_by, workspace_target
 from roosta.scheduler import TaskRunner, outcome_summary, parse_task_output
 from roosta.task_config import (
-    load_tasks,
+    read_task_list,
     load_tasks_map,
     skill_files,
     unscheduled_skills,
@@ -301,8 +301,14 @@ AFFECTED_CHAT_LIMIT = 10
 
 def connection_affected(connection_id: str) -> dict:
     default = ai_backend.default_connection()
-    workers = [t.id for t in load_tasks() if t.connection == connection_id or
-               (not t.connection and default == connection_id)]
+    try:
+        tasks = read_task_list()
+    except Exception:
+        log.warning("Cannot list workers affected by this account while tasks.yaml is unreadable")
+        tasks = None
+    workers = None if tasks is None else [
+        t.id for t in tasks if t.connection == connection_id or (not t.connection and default == connection_id)
+    ]
     chats = chat_router.sessions.items_on(connection_id) if chat_router else []
     pending = chat_router.pending_on(connection_id) if chat_router else []
     chat_count = len(chats)
@@ -575,7 +581,7 @@ async def api_ai_operation(body: dict):
         if operation == "install":
             ai_runtime.INSTALLING.add(key)
         elif operation == "login":
-            ai_connections.update(key, tested=False)
+            ai_connections.update(key, tested=False, identity_revision=uuid.uuid4().hex)
         ai_settings.jobs[key] = {"status": "running", "operation": operation, "run_id": uuid.uuid4().hex}
         ai_settings.job_tasks[key] = asyncio.create_task(ai_settings.run_operation(key, operation))
         return ai_settings_result({"status": "running"}, 202)
@@ -646,24 +652,32 @@ async def api_ai_disconnect(connection_id: str):
     try:
         connection = ai_connections.get(connection_id, connected=False)
         affected = connection_affected(connection_id)
-        ai_connections.forget_credential(connection)
         if connection["auth"] == "cli":
             binary = ai_runtime.find(ai_connections.engine(connection["provider"]))
             if not binary:
                 raise ValueError("Repair the runtime before signing this account out")
-            ai_connections.update(connection_id, connected=False, tested=False)
+        cleanup = connection["auth"] in ("api_key", "cli")
+        ai_connections.update(connection_id, connected=False, tested=False, credential_cleanup_pending=cleanup)
+        if connection["auth"] == "api_key":
+            ai_connections.forget_credential(connection)
+        ai_settings.jobs.pop(connection_id, None)
+        if connection["auth"] == "cli":
             env = ai_backend.connection_env(connection)
             args = [binary, "auth", "logout"] + (["openai"] if connection["provider"] == "openai" else [])
-            proc = await asyncio.create_subprocess_exec(*args, env=env, cwd=env["PI_CODING_AGENT_DIR"],
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
+            ai_settings.jobs[connection_id] = {"operation": "disconnect", "status": "running"}
             try:
-                await asyncio.wait_for(proc.wait(), 20)
-                if proc.returncode:
-                    raise ValueError("The account could not sign out; retry")
+                proc = await asyncio.create_subprocess_exec(*args, env=env, cwd=env["PI_CODING_AGENT_DIR"],
+                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
+                try:
+                    await asyncio.wait_for(proc.wait(), 20)
+                    if proc.returncode:
+                        raise ValueError("The account could not sign out; retry")
+                finally:
+                    await ai_backend.terminate(proc)
             finally:
-                await ai_backend.terminate(proc)
-        ai_connections.update(connection_id, connected=False, tested=False)
-        ai_settings.jobs.pop(connection_id, None)
+                ai_settings.jobs.pop(connection_id, None)
+        if cleanup:
+            ai_connections.update(connection_id, credential_cleanup_pending=False)
         return ai_settings_result({"ok": True, "affected": affected})
     except ValueError as exc:
         return ai_settings_result({"error": str(exc)}, 400)
@@ -770,6 +784,17 @@ async def api_task_delete(task_id: str):
         chat_router.forget(f"{WORKER_CHAT_PREFIX}{task_id}")
         attachments.remove(UPLOADS_DIR, f"{WORKER_CHAT_PREFIX}{task_id}")
     return JSONResponse({"removed": True})
+
+
+@app.post("/api/tasks/{task_id}/command/{proposal_id}", dependencies=[Depends(local_ai_settings)])
+async def api_review_worker_command(task_id: str, proposal_id: str):
+    try:
+        result = await runner.review_command(task_id, proposal_id, admitted=lambda: not shutting_down)
+    except ValueError as exc:
+        return ai_settings_result({"error": str(exc)}, 409)
+    except OSError:
+        return ai_settings_result({"error": "Could not save the command review. Check Terminal and the worker status."}, 500)
+    return ai_settings_result({"result": result})
 
 
 @app.post("/api/tasks/{task_id}/run")

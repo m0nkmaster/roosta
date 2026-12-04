@@ -2784,6 +2784,12 @@ assert.doesNotMatch(html, /output-details/);
 html = detailPanel({id: 'quiet', last_run: ran.last_run, status: 'blocked', last_error: 'Sign in'});
 assert.match(html, /left no summary/);
 assert.match(html, /task-message blocked/);
+html = detailPanel({id: 'quiet', status: 'blocked', unblock: {id: 'ticket', purpose: 'Read <issues>',
+    cwd: '/workspace/A&B', argv: ['gh', 'auth', 'login'], reviewing: true}});
+assert.match(html, /Read &lt;issues&gt;/);
+assert.match(html, /&amp;B/);
+assert.match(html, /gh auth login/);
+assert.match(html, /disabled>Review in Terminal/);
 '''], check=True, capture_output=True, text=True)
 
 
@@ -2880,7 +2886,6 @@ def test_dashboard_uses_one_status_vocabulary():
     feed = ActivityLog()
     feed.finish(eid := feed.start("skill", "assistant", "manual"))
     assert feed.get(eid)["status"] == "success"
-    assert '"error" if status == "error" else "success"' in scheduler_py
     assert '"today_success": sum(1 for entry in today if entry.get("status") == "success")' in pulse_py
     assert ".act-state.success" in runner
     assert ".act-state.done" not in runner
@@ -4657,3 +4662,52 @@ print("12345678-1234-1234-1234-123456789abc")
                 os.kill(int(marker.read_text()), signal.SIGKILL)
 
     asyncio.run(scenario())
+
+
+def test_worker_terminal_review_displays_http_and_connection_failures():
+    html = (STATIC / "index.html").read_text()
+    function = re.search(r"async function reviewCommand\(button\) \{.*?\n        \}", html, re.S).group(0)
+    subprocess.run(["node", "-e", function + r"""
+const assert = require('node:assert/strict');
+const status = {}, button = {dataset: {worker: 'my worker', review: 'abc'}};
+const document = {getElementById: () => status};
+let refreshed = 0, response;
+const refresh = () => refreshed++;
+const fetch = async (url, opts) => {
+    assert.equal(url, '/api/tasks/my%20worker/command/abc');
+    assert.deepEqual(opts, {method: 'POST'});
+    assert.equal(button.disabled, true);
+    return response;
+};
+(async () => {
+    response = {ok: false, json: async () => ({detail: 'Local review required'})};
+    await reviewCommand(button);
+    assert.equal(status.textContent, 'Local review required');
+    response = {ok: false, json: async () => { throw Error('private diagnostic'); }};
+    await reviewCommand(button);
+    assert.match(status.textContent, /Check Terminal/);
+    assert.doesNotMatch(status.textContent, /private diagnostic/);
+    assert.equal(button.disabled, false);
+    assert.equal(refreshed, 2);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""], check=True, capture_output=True, text=True)
+
+
+def test_board_health_reports_package_waits_and_engineer_attention():
+    worker = {**_sensor("worker", status="blocked"), "sensor": False, "last_error": "Read YAML",
+              "unblock": {"id": "proposal", "connector": "", "argv": ["npm", "install", "yaml"]}}
+    engineer = {**worker, "id": "roosta-engineer"}
+    login = {**worker, "id": "login", "unblock": {"connector": "gh", "argv": ["gh", "auth", "login"]}}
+    health = board.board_health([worker, engineer, login], now=_NOW)
+    assert health["ok"] and health["automation_failures"] == [{"id": "worker", "nickname": "", "reason": "Read YAML"}]
+    attention = board.roosta_engineer_item([engineer])
+    assert attention["situation"] == "Read YAML" and attention["action_label"] == "Review package"
+    assert not board.roosta_engineer_item([{**login, "id": "roosta-engineer"}])
+
+    reason = "Check the gh connector and its sign-in before retrying."
+    held = {**login, "sensor": True, "command_needs_manual_run": True, "last_error": reason, "last_run": ""}
+    health = board.board_health([held], now=_NOW)
+    assert not health["ok"] and health["degraded"] == [{"id": "login", "nickname": "", "reason": reason}]
+    for last_run in ("", _NOW.isoformat()):
+        card = board.roosta_engineer_item([{**held, "id": "roosta-engineer", "last_run": last_run}])
+        assert card["situation"] == card["opening_move"] == reason

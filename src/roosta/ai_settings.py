@@ -7,6 +7,7 @@ import logging
 import os
 import ssl
 import urllib.error
+import uuid
 
 from roosta import ai_backend, ai_connections, ai_runtime
 from roosta.ai_runtime import agent_path
@@ -186,6 +187,7 @@ async def run_operation(key: str, operation: str) -> None:
                 raise ValueError("Sign-in timed out; retry in a browser on this computer and close any other pending AI sign-in") from None
             if proc.returncode:
                 raise ValueError("Sign-in did not complete; close other pending AI sign-ins, retry and check your organisation's account access")
+            ai_connections.update(key, identity_revision=uuid.uuid4().hex)
         job.update(status="success")
     except asyncio.CancelledError:
         job.update(status="interrupted")

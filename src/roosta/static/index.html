@@ -894,6 +894,11 @@
                         </div>
                     </div>
                     ${t.last_error ? `<div class="task-message ${t.status === 'blocked' ? 'blocked' : 'error'}">${esc(t.last_error)}</div>` : ''}
+                    ${t.status === 'blocked' && t.unblock?.id ? `<div class="mb-2"><p>${esc(t.unblock.purpose)}</p>
+                        <p>Directory <code>${esc(t.unblock.cwd)}</code></p><pre>${esc(t.unblock.argv.join(' '))}</pre>
+                        <button class="btn btn-sm btn-primary" data-review="${esc(t.unblock.id)}" data-worker="${esc(t.id)}"
+                            ${t.unblock.reviewing ? 'disabled' : ''}>Review in Terminal</button></div>` : ''}
+                    ${t.command_result ? `<p role="status">${esc(t.command_result)}</p>` : ''}
                     ${lastRunCard(t)}
                     <details class="worker-settings" data-settings-for="${esc(t.id)}" ${settingsOpen}>
                         <summary>Settings <span class="hint">schedule, AI and name</span></summary>
@@ -1027,6 +1032,25 @@
             }
         }
 
+        async function reviewCommand(button) {
+            button.disabled = true;
+            const {worker, review: proposal} = button.dataset;
+            const status = document.getElementById('cancel-result');
+            status.textContent = `Opening Terminal for ${worker}…`;
+            try {
+                const url = `/api/tasks/${encodeURIComponent(worker)}/command/${encodeURIComponent(proposal)}`;
+                const response = await fetch(url, {method: 'POST'});
+                const data = await response.json();
+                status.textContent = response.ok && data.result ? data.result
+                    : data.error || data.detail || 'Review result unavailable. Check Terminal and the worker status.';
+            } catch {
+                status.textContent = 'Review connection lost. Check Terminal and the worker status.';
+            } finally {
+                button.disabled = false;
+                refresh();
+            }
+        }
+
         async function cancelRun(id, btn) {
             btn.disabled = true;
             btn.textContent = 'Cancelling';
@@ -1118,6 +1142,11 @@
         taskList.addEventListener('click', (event) => {
             const skill = event.target.closest('[data-skill]');
             if (skill) { event.preventDefault(); viewSkill(skill.dataset.skill); return; }
+            const review = event.target.closest('[data-review]');
+            if (review) {
+                reviewCommand(review);
+                return;
+            }
             const run = event.target.closest('[data-run]');
             if (run) { event.stopPropagation(); runNow(run.dataset.run, run); return; }
             const cancel = event.target.closest('[data-cancel]');
