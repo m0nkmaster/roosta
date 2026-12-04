@@ -9,7 +9,7 @@ are relative to the workspace's `.roosta/state/`. See [harnesses](harnesses.md) 
 
 Desktop first launch uses `roosta init --skip-checks --no-git` so opening the bundled app
 does not require Git or trigger macOS developer-tool installation. CLI init retains its
-Git setup by default; `--no-git` only skips repository creation and its initial commit.
+Git setup by default and stops on a failed Git init or add; `--no-git` only skips repository creation and its initial commit.
 
 `roosta init` installs empty `tasks.yaml` and `connectors.yaml` from the packaged skeleton's
 `.roosta/` directory. Setup then adds the chosen workers and connectors. Keep repository runtime
@@ -306,3 +306,9 @@ to that connection id. Missing or disconnected connections wait with a Settings 
 manual triggers are cleared on the same auth gate as legacy tasks. See [AI harnesses](harnesses.md).
 
 Startup migrates legacy skill copies before starting workers or chats. Skills resolve to an active workspace fork, then installed core, then custom task/workspace/global skills. See [skill ownership and recovery](../skills.md) for CLI commands.
+
+An identifiable malformed task retains schedule membership and reports its configuration error while
+healthy workers continue. Every worker rechecks membership and configuration validity before dispatch, including after a writer wait. Future offline retries
+gate automatic runs and still allow Run now. Prechecks start in the configured worker directory.
+Firing removes scratch only for a valid worker with a matching worker and skill name with no remaining user of that skill.
+Scratch cleanup compares shared and reserved names case-insensitively to protect them on macOS filesystems.

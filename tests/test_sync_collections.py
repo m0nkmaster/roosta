@@ -92,3 +92,25 @@ def test_skips_collection_through_symlinked_parent(tmp_path):
     original = outside.read_bytes()
     run(root, "--write")
     assert outside.read_bytes() == original
+
+
+def test_sync_ignores_fenced_indexes_and_inserts_after_visible_numbered_row(tmp_path):
+    put(tmp_path, "WORKSPACE.md", "```md\n- [Example](example.md)\n```\n1. [Current](current.md)\n")
+    sample = "---\ncollect_path: notes/*.md\n---\n1. [First](notes/first.md)\n\n<!--\n- [Hidden](hidden.md)\n-->\n"
+    untouched = put(tmp_path, "example.md", sample)
+    actual = put(tmp_path, "current.md", sample)
+    put(tmp_path, "notes/first.md", "# First")
+    put(tmp_path, "notes/new.md", "# New")
+    run(tmp_path, "--write")
+    assert untouched.read_text() == sample
+    assert actual.read_text() == sample.replace("(notes/first.md)\n", "(notes/first.md)\n- [New](notes/new.md)\n")
+
+
+def test_readonly_plain_page_before_writable_collection(tmp_path):
+    put(tmp_path, "WORKSPACE.md", "- [Plain](plain.md)\n- [Members](index.md)")
+    plain = put(tmp_path, "plain.md", "# Plain")
+    plain.chmod(0o444)
+    index = put(tmp_path, "index.md", "---\ncollect_path: notes/*.md\n---\n# Index\n")
+    put(tmp_path, "notes/new.md", "# New")
+    run(tmp_path, "--write")
+    assert "- [New](notes/new.md)" in index.read_text() and plain.read_text() == "# Plain"

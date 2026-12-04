@@ -19,7 +19,7 @@ log = logging.getLogger(__name__)
 
 async def check_task_runtime(task: TaskConfig) -> bool:
     """Check the worker's AI connection without starting a model."""
-    return ai_backend.connection_available(task.connection)
+    return await ai_runtime.cancellable_readiness(lambda: ai_backend.connection_available(task.connection))
 
 
 def runtime_unavailable_message(task: TaskConfig) -> str:
@@ -40,8 +40,8 @@ async def command_output(
     proc = None
     try:
         # SECURITY-REVIEW: fixed local executables and arguments only; no shell.
-        proc = await asyncio.create_subprocess_exec(
-            *command,
+        proc = await ai_backend.spawn_group(
+            *command, probe=True,
             env=env,
             cwd=cwd,
             stdin=asyncio.subprocess.DEVNULL,
@@ -49,8 +49,11 @@ async def command_output(
             stderr=asyncio.subprocess.DEVNULL,
         )
         stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
-        await ai_backend.kill(proc)
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        if proc is not None:
+            await ai_backend.kill_group(proc)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         return ""
     except OSError:
         return ""
@@ -143,7 +146,7 @@ async def run_operation(key: str, operation: str) -> None:
     terminal = None
     try:
         if operation == "install":
-            await asyncio.to_thread(ai_runtime.install, key)
+            await ai_backend._join_on_cancel(asyncio.to_thread(ai_runtime.install, key))
         elif operation == "test":
             if job.get("cancelling"):
                 raise asyncio.CancelledError

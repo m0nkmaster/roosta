@@ -109,7 +109,7 @@ function renderPreview(){
   const terms=searchTerms($('search').value);
   const project=state.collections.find(c=>c.group==='projects'&&c.overview&&c.overview!==state.preview.path&&c.paths.includes(state.preview.path));
   const section=currentCollection()?.sections?.[state.preview.path];
-  $('preview').innerHTML=`<div class="preview-copy prose">${project?`<button type="button" class="btn btn-sm btn-ghost-primary mb-2 px-1" data-project="${escapeHtml(project.id)}">↑ ${escapeHtml(project.title)}</button>`:''}<div class="preview-path mb-3">${escapeHtml(state.preview.path)}</div><article>${safeMarkdown(wikiLinks(section||state.preview.content,state.files.map(file=>file.path),state.preview.path))}</article></div>`;
+  $('preview').innerHTML=`<div class="preview-copy prose">${project?`<button type="button" class="btn btn-sm btn-ghost-primary mb-2 px-1" data-project="${escapeHtml(project.id)}">↑ ${escapeHtml(project.title)}</button>`:''}<div class="preview-path mb-3">${escapeHtml(state.preview.path)}</div><article>${safeMarkdown(section||state.preview.content,state.files.map(file=>file.path),state.preview.path)}</article></div>`;
   if(!terms.length) return;
   const walker=document.createTreeWalker($('preview').querySelector('article'),NodeFilter.SHOW_TEXT),nodes=[];
   while(walker.nextNode()) nodes.push(walker.currentNode);

@@ -25,19 +25,20 @@ Other read-only endpoints pages may use: `/api/board` (the Assistant board), `/a
 
 ```html
 <!doctype html>
-<html lang="en" data-bs-theme="dark">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <title>Reading list</title>
   <link rel="icon" href="/static/favicon.png" type="image/png">
   <link rel="stylesheet" href="/static/vendor/tabler/tabler.min.css">
   <link rel="stylesheet" href="/static/shell.css">
+  <script src="/static/theme.js"></script>
   <script src="/static/nav-count.js" defer></script>
 </head>
 <body>
   <header class="workspace-header navbar" aria-label="Workspace"></header>
   <main class="container-fluid py-3" id="app"></main>
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="/pages/reading-list/app.js"></script>
 </body>
 </html>
 ```
@@ -50,9 +51,11 @@ Other read-only endpoints pages may use: `/api/board` (the Assistant board), `/a
 
 ## Replacing a shipped page
 
-A folder named like a shipped page (`assistant`, `pulse`, `office`, `workspace`, `index` for the runner, `document`, `changelog`) replaces it. Start from a copy of `/static/<name>.html` and say clearly that Roosta updates to that page will no longer reach the user.
+A folder named like a shipped page (`assistant`, `pulse`, `office`, `workspace`, `index` for the runner, `document`, `changelog`, `settings`) replaces it. Start from a copy of `/static/<name>.html` and say clearly that Roosta updates to that page will no longer reach the user.
 
 ## Check it
+
+Use your folder name in every `/pages/<name>/` asset URL. For an override, also open its navigation URL (such as `/pulse` or `/runner` for `index`) and verify its styles and modules there.
 
 1. Open `http://127.0.0.1:${ROOSTA_PORT:-7667}/pages/<name>/` and confirm it renders with real data.
 2. For a headless check, never point a browser at a live page that polls; build a throwaway static copy that loads the page with a saved JSON response, screenshot that, then delete it.

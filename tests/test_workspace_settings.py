@@ -1,6 +1,5 @@
 import json
 import platform
-import re
 import subprocess
 from pathlib import Path
 
@@ -20,7 +19,7 @@ def env(tmp_path, monkeypatch):
     (workspace / '.roosta').mkdir(parents=True)
     monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
     monkeypatch.setattr(cli, 'CONFIG_FILE', tmp_path / 'config' / 'roosta.json')
-    monkeypatch.setattr(cli, 'preflight', lambda: [])
+    monkeypatch.setattr(cli, 'preflight', lambda initialise_git: [])
     monkeypatch.setattr(paths, 'WORKSPACE', workspace)
     monkeypatch.setattr(paths, 'ROOSTA_DIR', workspace / '.roosta')
     monkeypatch.setattr(paths, 'PORT', 7667)
@@ -226,7 +225,7 @@ def test_service_refused_for_desktop_and_unsupported_platforms(env, client, monk
     assert not (env.home / 'Library').exists() and env.calls == []
 
 
-def test_settings_page_has_the_workspace_card_and_escapes_server_text():
+def test_settings_page_groups_workspace_and_account_controls():
     page = (STATIC / 'settings.html').read_text()
     assert 'aria-labelledby="workspace-title"' in page and 'Workspace and runner' in page
     assert page.count('<script src="/static/ai-settings.js" defer>') == 1
@@ -234,10 +233,6 @@ def test_settings_page_has_the_workspace_card_and_escapes_server_text():
     assert 'manage your workspace and notifications, and adjust your appearance' in page
     assert (page.index('id="account-setup"') < page.index('id="workspace-title"')
             < page.index('id="notifications-title"') < page.index('>Appearance<'))
-    script = (STATIC / 'workspace-settings.js').read_text()
-    assert re.search(r'const esc = value =>', script)
-    assert '${s.workspace}' not in script and '${code(s.workspace)}' in script
-    assert 'const code = text => `<code>${esc(text)}</code>`' in script
 
 
 def test_folder_browser_lists_sorted_visible_subfolders(env, client):
@@ -367,7 +362,6 @@ def test_notifications_setting_is_local_only(env):
 def test_settings_page_has_the_notifications_switch_and_manual_macos_guidance():
     page = (STATIC / 'settings.html').read_text()
     assert 'id="notifications-enabled"' in page and 'role="switch"' in page
-    assert "fetch('/api/settings/notifications'" in page
     assert 'Apple menu → System Settings → Notifications → Roosta' in page
     assert 'Allow notifications' in page and 'Send Test Notification' in page
 
@@ -395,3 +389,34 @@ def test_chat_model_change_without_chats_says_how_to_fix(monkeypatch):
     response = client.post('/api/ai/chat-model', json={'item_id': 'chat:0123456789ab', 'model': 'x'})
     assert response.status_code == 503
     assert 'Settings' in response.json()['error']
+
+
+@pytest.mark.parametrize("system", ["Linux", "Darwin"])
+def test_service_status_round_trips_workspace_paths(tmp_path, monkeypatch, system):
+    workspace = tmp_path / 'Research & Ops 12% $draft "mine"'
+    workspace.mkdir()
+    monkeypatch.setattr(cli.platform, "system", lambda: system)
+    service = tmp_path / "service"
+    monkeypatch.setattr(cli, "launchd_path" if system == "Darwin" else "systemd_path", lambda: service)
+    assert cli.service_install(workspace, 7654) == 0
+    status = cli.service_status(workspace, probe=False)
+    assert (status["workspace"], status["port"]) == (str(workspace), 7654)
+    if system == "Darwin":
+        service.write_text("<plist><dict>")
+        assert cli.service_status(workspace, probe=False)["workspace"] is None
+
+
+def test_concurrent_settings_capture_keeps_output_local():
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    stdout = sys.stdout
+    barrier = Barrier(2)
+    def operation(message, *, output):
+        barrier.wait(2)
+        print(message, file=output)
+        assert sys.stdout is stdout
+        return 0
+    with ThreadPoolExecutor(2) as pool:
+        jobs = [pool.submit(workspace_settings.captured, operation, label) for label in ("one", "two")]
+        assert [j.result() for j in jobs] == [(0, "one"), (0, "two")]

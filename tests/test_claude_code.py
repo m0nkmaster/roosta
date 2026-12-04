@@ -36,7 +36,7 @@ def test_translate_permissions_maps_cursor_profile():
     assert {"Edit(**/*.pem)", "Write(**/*.pem)"} <= set(deny)
     assert {"Bash(rm:*)", "Bash(rm)", "Bash(git push:*)",
             "Bash(jira --agent issue create:*)"} <= set(deny)
-    assert keywords == ["send"]
+    assert keywords == ["*send*"]
 
 
 def test_profiles_keep_push_denied_unless_unrestricted(claude):
@@ -56,11 +56,12 @@ def test_profiles_keep_push_denied_unless_unrestricted(claude):
 
 
 def test_guard_blocks_write_shaped_mcp_tools_case_insensitively():
-    keywords = ["create", "send", "comment"]
+    _, _, keywords = claude_code.translate_permissions(permissions.safe())
     decision = lambda name: claude_guard.decide(name, keywords)["hookSpecificOutput"][
         "permissionDecision"]
     assert decision("mcp__teams__teams_send_message") == "deny"
     assert decision("mcp__atlassian__addCommentToJiraIssue") == "deny"
+    assert decision("mcp__tracker__get_comments") == "allow"
     assert decision("mcp__tracker__getExperiment") == "allow"
 
 
@@ -186,4 +187,5 @@ def test_frozen_hook_quotes_app_path_and_uses_bundled_guard(claude, monkeypatch)
     command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     args = shlex.split(command)
     assert args[:2] == [executable, "--claude-guard"]
-    assert "send" in args[2:]
+    decision = claude_guard.decide("mcp__test__send_message", args[2:])
+    assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"

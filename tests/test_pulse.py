@@ -447,8 +447,22 @@ def test_scan_workspace_lists_project_pages_only(tmp_path):
     assert signals["agentx"]["pages"][0]["title"] == "AgentX notes"
 
 
-def test_detail_panel_does_not_carry_the_chip_attribute():
-    # The drawer's click handler routes any `[data-project]` ancestor to selectProject,
-    # so the panel itself carrying it swallowed every review and nav click.
-    html = (Path(__file__).resolve().parent.parent / "src" / "roosta" / "static" / "pulse.html").read_text()
-    assert "panel.dataset.project" not in html
+def test_review_conflicts_with_intervening_author_edit(tmp_path, monkeypatch):
+    from roosta import document_editor, pulse
+    readme = _readme(tmp_path, "demo", "---\nstatus: active\n---\n# Original\n")
+    original_save = document_editor.edit_document
+    def race(root, path, revision=None, content=None):
+        if content is not None:
+            readme.write_text("# Author's new version\n")
+        return original_save(root, path, revision, content)
+    monkeypatch.setattr(pulse, "edit_document", race)
+    with pytest.raises(document_editor.EditError) as error:
+        review_project(tmp_path, "demo", "status", "completed")
+    assert error.value.status == 409 and readme.read_text() == "# Author's new version\n"
+
+
+def test_running_chat_url_preserves_whole_document_id():
+    from urllib.parse import parse_qs, urlsplit
+    item = "doc:notes/R&D + café#.md"
+    workload, = running_workloads([], [], [{"id": item}])
+    assert parse_qs(urlsplit(workload["href"]).query) == {"item": [item]}

@@ -109,3 +109,8 @@ bundled backend on its selected port, with an obsolete CLI in the temporary home
 The dashboard's shared release notice and Settings check use the serving backend for
 version and installation guidance. A frozen Mac backend links its architecture's DMG.
 A shell attached to a Python runner shows that runner's instructions instead.
+
+Readiness verifies the Roosta identity endpoint and matches the PID of a supervised child.
+After a fatal exit, polling resumes on explicit recovery. Notification history is scoped to the
+serving workspace. Local installation stages the replacement bundle beside the target and checks its launch file is
+a regular executable before moving the old bundle aside.

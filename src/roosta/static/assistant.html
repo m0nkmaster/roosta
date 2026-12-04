@@ -1819,14 +1819,16 @@ function openItem(id){
 }
 async function closeItem(id){
   if(activeId===id && !docEditor.leave()) return;
-  let ok=false;
+  let ok=false, warning='';
   try{
     const res=await fetch('/api/board/close',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({item_id:id})});
     ok=res.ok;
+    if(ok) warning=(await res.json()).warning;
   }catch(e){}
-  if(ok) showClosedNotice(closedLabel(id));
-  if(ok) trackUsage('item_closed',{});
+  if(!ok){ showClosedNotice('Try closing the item again.',{heading:'Could not close item',error:true}); return; }
+  showClosedNotice(warning || closedLabel(id));
+  trackUsage('item_closed',{});
   dropItem(id);
 }
 async function snoozeItem(id,preset){
@@ -2180,12 +2182,13 @@ async function resolve(id,runId,approved,edit,div,kind,verb){
     div.remove();
     return;
   }
-  if(bb) bb.textContent = out.sent?done:(approved?failed:'Cancelled');
+  if(bb) bb.textContent = out.sent?(out.warning||done):(approved?failed:'Cancelled');
   // The sender's own summary carries the result, e.g. the new ticket key and link.
   if(approved && out.summary){
     const note=document.createElement('div'); note.className='approval-result';
     note.innerHTML=md(out.summary); div.appendChild(note);
   }
+  if(out.warning){ await load(); return; }
   if(out.sent){ showClosedNotice(closedLabel(id,out.summary)); items=items.filter(x=>x.id!==id); renderRail(); }
 }
 document.getElementById('rail').addEventListener('click',e=>{

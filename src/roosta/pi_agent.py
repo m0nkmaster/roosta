@@ -8,7 +8,7 @@ from pathlib import Path
 from roosta import paths, skills
 
 
-def pi_args(binary: str, connection: dict, model: str, directory: Path, session_id: str, workspace: str) -> list[str]:
+def pi_args(binary: str, connection: dict, model: str, directory: Path, session_id: str, workspace: str, *, probe=False) -> list[str]:
     args = [binary, "--mode", "rpc", "--provider", connection["provider"],
             "--model", model, "--session-id", session_id,
             "--session-dir", str(directory / "sessions"), "--no-approve", "--no-extensions",
@@ -18,6 +18,8 @@ def pi_args(binary: str, connection: dict, model: str, directory: Path, session_
             "--offline"]
     # Roosta supplies core and fork paths in the prompt, which also reports any fork problems.
     # Native discovery adds custom skills only.
+    if probe:
+        return args
     seen = set(skills.routed(paths.WORKSPACE, []))
     for root in (Path(workspace) / ".agents/skills", paths.WORKSPACE / ".agents/skills", Path.home() / ".agents/skills"):
         for name in skills.names(root):

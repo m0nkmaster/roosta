@@ -105,14 +105,25 @@ def parse_connectors(data) -> list[Connector]:
     return connectors
 
 
-def load_connectors(path: Path) -> list[Connector]:
+# Both the runner and per-run permission builder use the last readable registry.
+_last_registry: dict[Path, list[Connector]] = {}
+
+
+def load_connectors(path: Path, *, strict=False) -> list[Connector]:
     try:
-        return parse_connectors(yaml.safe_load(path.read_text(encoding="utf-8")))
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(config, dict) or not isinstance(config.get("connectors"), list):
+            raise ValueError("Expected a list of connectors")
+        loaded = parse_connectors(config)
     except FileNotFoundError:
-        return []
-    except (OSError, yaml.YAMLError) as exc:
+        loaded = []
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        if strict:
+            raise ValueError(f"Could not read {path.name}") from exc
         log.warning("Could not read %s: %s", path, exc)
-        return []
+        return _last_registry.get(path, [])
+    _last_registry[path] = loaded
+    return loaded
 
 
 def shell_denials(path: Path) -> list[str]:
@@ -157,11 +168,13 @@ def verdict(connector: Connector, returncode: int, stdout: str) -> tuple[str, st
     return "success", f"{connector.label} connected."
 
 
-async def run_command(argv: list[str], timeout: float) -> tuple[int | None, str, str | None]:
+async def run_command(argv: list[str], timeout: float, *, cwd=None) -> tuple[int | None, str, str | None]:
     """Run one trusted command without a shell. Returns (returncode, stdout, error)."""
+    from roosta.ai_backend import spawn_group, kill_group
+
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *argv,
+        proc = await spawn_group(
+            *argv, cwd=cwd, probe=True,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
@@ -172,14 +185,10 @@ async def run_command(argv: list[str], timeout: float) -> tuple[int | None, str,
         return None, "", f"could not launch {argv[0]}: {exc}"
     try:
         raw, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
-        # A CLI can exit while a helper it spawned still holds stdout open.
-        if proc.returncode is None:
-            try:
-                proc.kill()
-                await asyncio.wait_for(proc.wait(), timeout=1)
-            except (ProcessLookupError, asyncio.TimeoutError):
-                pass
+    except (asyncio.CancelledError, asyncio.TimeoutError) as exc:
+        await kill_group(proc)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         return None, "", f"{argv[0]} did not finish within {timeout:g}s"
     return proc.returncode, raw.decode(errors="replace"), None
 
@@ -211,11 +220,17 @@ class Connectors:
             return
         try:
             mtime = self._path.stat().st_mtime
-        except OSError:
+        except FileNotFoundError:
             mtime = None
+        except OSError:
+            return
         if mtime != self._mtime:
+            try:
+                loaded = load_connectors(self._path, strict=True)
+            except ValueError:
+                return
             self._mtime = mtime
-            self.by_id = {c.id: c for c in load_connectors(self._path)}
+            self.by_id = {c.id: c for c in loaded}
             self._cache.clear()
 
     async def verdict(self, cid: str) -> tuple[str, str]:

@@ -1,4 +1,6 @@
 import json
+
+import pytest
 import sys
 from pathlib import Path
 
@@ -325,3 +327,16 @@ def test_learner_cc_skips_transcripts_not_written_since_the_window(tmp_path):
 
     rows = json.loads("\n".join(_cc_cli(tmp_path, "list", "1794956337000", "--source", "cc", "--json")))
     assert [r["id"] for r in rows] == ["fresh"]
+
+
+def test_corrupt_assistant_history_refuses_checkpoint_listing(tmp_path, monkeypatch):
+    import runpy
+    history = tmp_path / "history.json"
+    monkeypatch.setenv("ASSISTANT_HISTORY", str(history))
+    history.write_text("null")
+    helper = runpy.run_path(str(Path(appmod.__file__).parent / "skills/workspace-learner/sessions.py"))
+    assert not helper["_source_status"]()["assistant"]["available"]
+    with pytest.raises(SystemExit, match="Could not read"):
+        helper["cmd_list"](["0", "--source", "assistant"])
+    history.write_text("{}")
+    assert helper["assistant_list"](0) == []

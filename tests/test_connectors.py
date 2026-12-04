@@ -1,6 +1,8 @@
 import asyncio
 import json
 
+import pytest
+
 from roosta import connectors as cmod
 
 TEAMS = {
@@ -197,3 +199,43 @@ def test_superseded_check_defers_ordinary_worker():
         assert await registry.signed_out(["teams"]) == ["Microsoft Teams (run `msteams login`)"]
 
     asyncio.run(scenario())
+
+
+def test_cancelling_command_reaps_the_child(tmp_path):
+    import os
+    import sys
+    ready = tmp_path / "pid"
+    async def scenario():
+        child = "import os,sys,time;os.write(1,b'x'*524288);open(sys.argv[1],'w').write(str(os.getpid()));time.sleep(5)"
+        job = asyncio.create_task(cmod.run_command([sys.executable, "-c", child, str(ready)], 10))
+        try:
+            async with asyncio.timeout(2):
+                while not ready.exists() or not ready.read_text():
+                    await asyncio.sleep(.005)
+        finally:
+            job.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await job
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(ready.read_text()), 0)
+    asyncio.run(scenario())
+
+
+def test_unreadable_connector_config_retains_checks_and_denials(tmp_path):
+    path = tmp_path / "connectors.yaml"
+    path.write_text("connectors:\n  - id: notes\n    check: notes status\n    deny: [notes post]\n")
+    registry = cmod.Connectors(path=path)
+    registry.refresh()
+    path.write_text("bad: [")
+    registry.refresh()
+    assert "notes" in registry.by_id
+    assert cmod.shell_denials(path) == ["notes post"]
+    path.write_text("connectors: []")
+    registry.refresh()
+    assert not registry.by_id and not cmod.shell_denials(path)
+
+
+def test_command_drains_large_output():
+    import sys
+    command = [sys.executable, "-c", "import os; os.write(1, b'x' * 262144)"]
+    assert asyncio.run(cmod.run_command(command, 2)) == (0, "x" * 262144, None)

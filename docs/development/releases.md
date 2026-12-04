@@ -106,3 +106,6 @@ supports the running interpreter. Supported Python installations show `roosta up
 with the serving environment identified and runner restart instructions. Source checkouts,
 unknown installations and bundled Macs keep their installation-specific guidance.
 Checks keep state in memory and updates are manual.
+
+The independent Intel publication job compares the digest of each existing asset before uploading
+a missing member of the pair. It verifies both published digests again after upload.

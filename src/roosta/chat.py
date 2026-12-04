@@ -267,16 +267,29 @@ class JsonFile:
         self.path = Path(path) if path else None
         self._kind = kind
 
-    def read(self):
-        try:
-            data = json.loads(self.path.read_text()) if self.path else None
-        except (OSError, ValueError):
-            data = None
-        return data if isinstance(data, self._kind) else self._kind()
+    def read(self, *, strict=False):
+        if self.path:
+            try:
+                data = json.loads(self.path.read_text())
+                if not isinstance(data, self._kind):
+                    raise ValueError(f"Invalid {self.path.name} format")
+                return data
+            except FileNotFoundError:
+                pass
+            except RecursionError as exc:
+                if strict:
+                    raise ValueError(f"{self.path.name} exceeds JSON nesting limits") from exc
+            except (OSError, ValueError):
+                if strict:
+                    raise
+        return self._kind()
 
     def write(self, data) -> None:
         if self.path:
-            paths.write_json(self.path, data)
+            try:
+                paths.write_json(self.path, data)
+            except (RecursionError, TypeError) as exc:
+                raise ValueError(f"Cannot encode {self.path.name}") from exc
 
 
 class SessionMap:
@@ -287,7 +300,7 @@ class SessionMap:
         self._map: dict[str, str] = {}
         self._connections: dict[str, str] = {}
         self._models: dict[str, str] = {}
-        data = JsonFile(self._path, dict).read()
+        data = JsonFile(self._path, dict).read(strict=True)
         for key, value in data.items():
             # A record without an account id starts over like a new chat; its history stays.
             if not isinstance(value, dict) or not _CONNECTION_ID.fullmatch(str(value.get("connection"))):
@@ -300,6 +313,9 @@ class SessionMap:
 
     def get(self, item_id: str) -> str | None:
         return self._map.get(item_id)
+
+    def session_ids(self) -> set[str]:
+        return set(self._map.values())
 
     def has_item(self, item_id: str) -> bool:
         return item_id in self._map or item_id in self._connections
@@ -375,10 +391,16 @@ class SessionMap:
         self._save()
 
     def delete(self, item_id: str) -> None:
-        if item_id not in self._map:
+        if not self.has_item(item_id):
             return
-        del self._map[item_id]
-        self._save()
+        stores = (self._map, self._models, self._connections)
+        old = [(store, store.pop(item_id)) for store in stores if item_id in store]
+        try:
+            self._save()
+        except OSError:
+            for store, value in old:
+                store[item_id] = value
+            raise
 
 
 
@@ -845,7 +867,7 @@ def terminal_event(marker: dict | None, now: datetime | None = None) -> dict:
         # `acted` distinguishes "I actually changed something" (resolve the item)
         # from "I just answered" (the model over-emits DONE on plain replies).
         payload = {"result": marker.get("result", "Done"),
-                   "acted": bool(marker.get("acted", False))}
+                   "acted": marker.get("acted") is True}
         if learned:
             payload["learned"] = learned
         return {"kind": "done", "payload": payload}
@@ -1405,7 +1427,9 @@ class ChatRouter:
                     # Resolve only when the actor actually DID something (acted:true), not
                     # on a plain answer. Persistent surfaces such as chats remain
                     # available after acting.
-                    self.board.mark_handled(item_id, term["payload"].get("result", "Done"), item)
+                    warning = self.board.mark_handled(item_id, term["payload"].get("result", "Done"), item)
+                    if warning:
+                        notes.append(warning)
             except (OSError, ValueError):
                 reason = "Could not snooze this item." if term["kind"] == "defer" else "Could not finish closing this item."
                 term = {"kind": "error", "payload": {"reason": reason}}
@@ -1457,7 +1481,7 @@ class ChatRouter:
             return False, f"No board card was created: {card['reason']}."
         try:
             saved = self.board.add_reminder(card["title"], card["body"], card["due"])
-        except OSError:
+        except (OSError, ValueError):
             saved = None
         if not saved:
             return False, f"Could not save board card: {card['title']}."
@@ -1523,6 +1547,12 @@ class ChatRouter:
             return {"ok": False, "delivery": "unknown"}
         sent = outcome["status"] == "success"
         summary = str(outcome.get("summary", ""))
+        receipt = {"ok": True, "sent": sent, "kind": sender_action["kind"], "summary": summary}
         if sent and not paused.get("persistent"):
-            self.board.mark_handled(item_id, summary or action.get("summary", "Sent"))
-        return {"ok": True, "sent": sent, "kind": sender_action["kind"], "summary": summary}
+            try:
+                warning = self.board.mark_handled(item_id, summary or action.get("summary", "Sent"))
+            except (OSError, ValueError):
+                warning = "Delivery succeeded. Refresh the board and close the card if it is still open."
+            if warning:
+                receipt["warning"] = warning
+        return receipt

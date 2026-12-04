@@ -162,18 +162,26 @@
   function unavailable(error) {
     $('ws-rows').innerHTML = `<div class="list-group-item text-secondary">${error.status === 404 ? 'Restart Roosta to use these settings.' : `Workspace settings are unavailable: ${esc(error.message)}`}</div>`;
   }
+  let browseGeneration = 0;
   async function browse(path) {
-    browser.loading = true; browser.error = '';
-    if (browser.listing) render();
+    const generation = ++browseGeneration;
+    browser.loading = true; browser.error = ''; browser.listing = null;
+    render();
     try {
-      browser.listing = await request('/api/settings/folders' + (path ? '?path=' + encodeURIComponent(path) : ''));
-    } catch (error) { browser.error = error.message; }
+      const listing = await request('/api/settings/folders' + (path ? '?path=' + encodeURIComponent(path) : ''));
+      if (generation !== browseGeneration) return;
+      browser.listing = listing;
+    } catch (error) {
+      if (generation !== browseGeneration) return;
+      browser.error = error.message;
+    }
     browser.loading = false;
     render();
     const list = document.querySelector('.ws-browser');
     if (list) list.scrollTop = 0;
   }
   function openPanel(name) {
+    ++browseGeneration;
     panel = name; browser = {listing: null, error: '', loading: false};
     delete notes.folder; delete notes.address;
     if (name === 'address') { draft.host = state.saved_host || state.host; draft.port = state.saved_port || state.port; draft.confirm = false; }
@@ -186,6 +194,7 @@
     busy.add(name); render();
     try {
       if (name === 'submit-open' || name === 'submit-adopt' || name === 'submit-create') {
+        if (!browser.listing) return;
         const action = {'submit-open': 'select', 'submit-adopt': 'adopt', 'submit-create': 'create'}[name];
         const path = name === 'submit-create' ? newPath() : browser.listing.path;
         const result = await request('/api/settings/workspace', {action, path, git: draft.git});

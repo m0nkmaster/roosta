@@ -1,34 +1,11 @@
 """Worker cache operations relative to a pinned, symlink-free directory."""
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import suppress
+from roosta.paths import pinned_directory as directory
 import json
 import os
 from pathlib import Path
 import stat
 import uuid
-
-
-@contextmanager
-def directory(path, parent=None):
-    if parent is not None:
-        yield parent
-        return
-    path = path.absolute()
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    with ExitStack() as stack:
-        parent = os.open(path.anchor, flags)
-        stack.callback(os.close, parent)
-        for part in path.parts[1:]:
-            if part == "..":
-                raise ValueError("Invalid worker cache directory")
-            try:
-                child = os.open(part, flags, dir_fd=parent)
-            except FileNotFoundError:
-                with suppress(FileExistsError):
-                    os.mkdir(part, dir_fd=parent)
-                child = os.open(part, flags, dir_fd=parent)
-            stack.callback(os.close, child)
-            parent = child
-        yield parent
 
 
 def filename(task_id, suffix):

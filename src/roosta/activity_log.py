@@ -67,7 +67,9 @@ class ActivityLog:
         for line in lines:
             try:
                 entry = json.loads(line)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
+                continue
+            if not isinstance(entry, dict):
                 continue
             eid = entry.get("id")
             if isinstance(eid, str) and eid:
@@ -145,7 +147,7 @@ class ActivityLog:
 
     def session_ids(self) -> set[str]:
         """AI sessions the feed still links to, so their stores are kept."""
-        return {e["session_id"] for e in self._entries.values() if e.get("session_id")}
+        return {e["session_id"] for e in self._entries.values() if isinstance(e.get("session_id"), str) and e["session_id"]}
 
     def get(self, eid: str) -> dict | None:
         entry = self._entries.get(eid)

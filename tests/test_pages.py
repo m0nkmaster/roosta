@@ -64,3 +64,71 @@ def test_page_data_serves_only_json_a_skill_wrote(tmp_path, monkeypatch):
     assert str(asyncio.run(appmod.api_page_data("people", "roster.json")).path).endswith("roster.json")
     assert asyncio.run(appmod.api_page_data("people", "notes.txt")).status_code == 404
     assert asyncio.run(appmod.api_page_data("people", "../people/roster.json")).status_code == 404
+
+
+def test_catalogue_and_routes_refuse_redirected_page_folders(tmp_path, monkeypatch):
+    root = tmp_path / "pages"
+    make_page(root, "good")
+    sibling = make_page(tmp_path, "sibling")
+    (sibling / "data.json").write_text("{}")
+    for name in ("linked", "pulse"):
+        (root / name).symlink_to(sibling)
+    monkeypatch.setattr(paths, "PAGES_DIR", root)
+    monkeypatch.setattr(pages, "PAGE_DATA_DIR", root)
+    assert [p["name"] for p in pages.custom_pages()] == ["good"]
+    assert asyncio.run(appmod.custom_page("linked", "")).status_code == 404
+    assert asyncio.run(appmod.api_page_data("linked", "data.json")).status_code == 404
+    assert pages.page_file("pulse") == paths.STATIC_DIR / "pulse.html"
+
+
+def test_workspace_file_dates_are_json_safe(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "WORKSPACE", tmp_path)
+    (tmp_path / "note.md").write_text("---\nverified: [{at: 2026-12-01}]\n---\n# Notes\n")
+    response = asyncio.run(appmod.api_workspace_files("*.md"))
+    assert json.loads(response.body)[0]["frontmatter"]["verified"] == [{"at": "2026-12-01"}]
+
+
+def test_discovery_skips_unreadable_entry_and_bounds_title_read(tmp_path, monkeypatch):
+    from pathlib import Path
+    make_page(tmp_path, "large", " " * 5000 + "<title>Too late</title>")
+    broken = make_page(tmp_path, "broken")
+    read_sizes = []
+    read = Path.open
+    def open_index(path, *args, **kwargs):
+        if path.parent == broken:
+            raise PermissionError
+        stream = read(path, *args, **kwargs)
+        original = stream.read
+        def bounded(size=-1):
+            read_sizes.append(size)
+            assert 0 < size <= 4000
+            return original(size)
+        stream.read = bounded
+        return stream
+    monkeypatch.setattr(Path, "open", open_index)
+    assert pages.custom_pages(tmp_path) == [{"name": "large", "title": "Large", "url": "/pages/large/"}]
+    assert sum(read_sizes) == 4000
+
+
+def test_template_assets_resolve_from_override_and_custom_urls(tmp_path, monkeypatch):
+    from urllib.parse import urljoin
+    from html.parser import HTMLParser
+    import re
+    skill = (paths.CORE_SKILLS_DIR / "page-builder/SKILL.md").read_text()
+    html = re.search(r"```html\n(.*?)\n```", skill, re.S)[1].replace("/pages/reading-list/", "/pages/pulse/")
+    class Assets(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            values = dict(attrs)
+            if tag == "script" and values.get("type") == "module":
+                self.module = values["src"]
+    parser = Assets()
+    parser.feed(html)
+    folder = make_page(tmp_path, "pulse", html)
+    (folder / "app.js").write_text("export {};")
+    monkeypatch.setattr(paths, "PAGES_DIR", tmp_path)
+    assert pages.page_file("pulse").read_text() == html
+    assert html.index("tabler.min.css") < html.index("shell.css") < html.index("theme.js") < html.index("</head>")
+    for location in ["/pages/pulse/", "/pulse"]:
+        resolved = urljoin(location, parser.module)
+        _, prefix, page, asset = resolved.split("/")
+        assert prefix == "pages" and asyncio.run(appmod.custom_page(page, asset)).path == folder / "app.js"

@@ -32,8 +32,11 @@
     a.appendChild(span);
     return a;
   }
+  function validPages(pages) {
+    return Array.isArray(pages) && pages.every(p => p && typeof p.title === 'string' && /^\/pages\/[a-z0-9-]+\/$/.test(p.url));
+  }
   function cachedPages() {
-    try { return JSON.parse(localStorage.getItem(PAGES_KEY)) || []; } catch (e) { return []; }
+    try { const pages = JSON.parse(localStorage.getItem(PAGES_KEY)); return validPages(pages) ? pages : []; } catch (e) { return []; }
   }
 
   // Brand, navigation and the top-right tools. Custom pages paint from the last known list, then refresh.
@@ -71,7 +74,10 @@
   }
   async function refreshPages() {
     try {
-      const pages = await (await fetch('/api/pages')).json();
+      const response = await fetch('/api/pages');
+      if (!response.ok) return;
+      const pages = await response.json();
+      if (!validPages(pages)) return;
       const fresh = JSON.stringify(pages);
       if (fresh === JSON.stringify(cachedPages())) return;
       try { localStorage.setItem(PAGES_KEY, fresh); } catch (e) {}

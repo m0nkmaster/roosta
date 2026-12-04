@@ -105,7 +105,8 @@ def _probe_command(args, *, timeout, input=None, **kwargs):
                     os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                proc.communicate()
+                # Popen closes our pipe ends and reaps the leader on context exit.
+                # Another process may still hold a writer, so never wait for EOF here.
 
 
 def version(binary: str) -> str:
@@ -273,21 +274,22 @@ def install(runtime: str, root: Path | None = None) -> str:
                 previous.rename(destination)
             raise
     _binary_version.cache_clear()
-    model_catalog.cache_clear()
-    default_model.cache_clear()
+    _model_catalog.cache_clear()
+    _default_model.cache_clear()
     model_efforts.cache_clear()
     CLAUDE_MODELS.clear()
     return str(destination / runtime)
 
 
-@lru_cache(maxsize=4)
 def model_catalog(provider: str) -> list[str]:
-    """Read Pi's bundled catalogue offline, without loading any account or project config."""
-    if provider not in {"openai", "openrouter"}:
-        return []
-    binary = find("pi")
+    binary = find("pi") if provider in {"openai", "openrouter"} else ""
     if not binary:
         return []
+    return _model_catalog(provider, binary, version(binary))
+
+
+@lru_cache(maxsize=4)
+def _model_catalog(provider: str, binary: str, runtime_version: str) -> list[str]:
     with tempfile.TemporaryDirectory(prefix="roosta-models-") as temporary:
         env = {"PATH": os.environ.get("PATH", ""), "HOME": str(Path.home()),
                "PI_CODING_AGENT_DIR": temporary, "PI_TELEMETRY": "0", "PI_SKIP_VERSION_CHECK": "1",
@@ -300,13 +302,16 @@ def model_catalog(provider: str) -> list[str]:
             if len(parts := line.split()) >= 2 and parts[0] == provider]
 
 
-@lru_cache(maxsize=4)
 def default_model(provider: str) -> str:
-    """The model Pi itself would pick when this provider is the only one configured; "" if unknown."""
-    key = {"openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}.get(provider)
-    binary = find("pi") if key else ""
+    binary = find("pi") if provider in {"openai", "openrouter"} else ""
     if not binary:
         return ""
+    return _default_model(provider, binary, version(binary))
+
+
+@lru_cache(maxsize=4)
+def _default_model(provider: str, binary: str, runtime_version: str) -> str:
+    key = {"openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}[provider]
     with tempfile.TemporaryDirectory(prefix="roosta-default-model-") as temporary:
         env = {"PATH": os.environ.get("PATH", ""), "HOME": str(Path.home()),
                "PI_CODING_AGENT_DIR": temporary, "PI_TELEMETRY": "0", "PI_SKIP_VERSION_CHECK": "1", key: "catalogue-only"}

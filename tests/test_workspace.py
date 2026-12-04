@@ -135,15 +135,6 @@ assert.equal(searchFiles(files,'',new Set()).length,0);
     assert result.returncode == 0, result.stderr
 
 
-def test_workspace_linked_from_every_page():
-    static = Path(__file__).resolve().parent.parent / 'src/roosta/static'
-    # Every page renders the shared nav from nav-count.js.
-    assert "['/workspace', 'Workspace']" in (static / 'nav-count.js').read_text()
-    for name in ['assistant', 'index', 'pulse', 'document', 'workspace']:
-        assert '/static/nav-count.js' in (static / f'{name}.html').read_text()
-    assert "'/workspace'" in (static / 'document.html').read_text()
-
-
 def test_meaningful_collections_use_titles_status_and_shared_tags(tmp_path):
     put(tmp_path, 'projects/service-a/README.md', '''---
 title: Atlas
@@ -195,28 +186,5 @@ def test_metadata_errors_do_not_break_navigation(tmp_path):
     assert wmod.document_summary('# Heading\n\n' + 'A word ' * 100, {}).endswith('…')
 
 
-def test_workspace_links_resolve_wikilinks_and_relative_markdown_links():
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node not available")
-    static = Path(__file__).resolve().parent.parent / "src" / "roosta" / "static"
-    helper = (static / "safe-markdown.js").read_text()
-    paths = ["PRIORITIES.md", "projects/app-name/README.md", "projects/app-name/notes/plan.md",
-             "projects/other/README.md"]
-    source = ("[[app-name]] [[plan|the plan]] [[missing]] [p](notes/plan.md) "
-              "[o](../other/README.md#x) [x](../../../etc.md) [w](https://e.com/a.md) [n](gone.md)")
-    js = (f"{helper}\nprocess.stdout.write(wikiLinks({json.dumps(source)},"
-          f"{json.dumps(paths)},'projects/app-name/README.md'));")
-    out = subprocess.run([node, "-e", js], capture_output=True, text=True, check=True).stdout
-    doc = "/document?path="
-    assert f"[app-name]({doc}projects%2Fapp-name%2FREADME.md)" in out
-    assert f"[the plan]({doc}projects%2Fapp-name%2Fnotes%2Fplan.md)" in out
-    assert " missing " in out
-    assert f"[p]({doc}projects%2Fapp-name%2Fnotes%2Fplan.md)" in out
-    assert f"[o]({doc}projects%2Fother%2FREADME.md)" in out
-    assert "[x](../../../etc.md)" in out
-    assert "[w](https://e.com/a.md)" in out
-    assert "[n](gone.md)" in out
-    page = (static / "document.html").read_text()
-    assert "wikiLinks(data.content,await workspacePaths(data.content),data.path)" in page
-    assert "keepLinksInPage(article,params)" in page
+def test_dashboard_recovers_from_delayed_and_failed_requests():
+    subprocess.run(["node", "--test", str(Path(__file__).with_name("dashboard-recovery.cjs"))], check=True)

@@ -273,3 +273,9 @@ The shared header checks the cached release status on page load and once a minut
 A newer release gets a dismissible notice once per release per tab session, with release
 notes and a link to Settings. Settings reads the running backend version and can request a
 fresh check through the existing loopback and same-origin guard.
+
+Workspace overrides use asset URLs rooted at `/pages/<name>/` so they also work at the shipped
+navigation URL. Discovery reads a bounded title prefix and skips unreadable entries. Page roots
+must belong to the configured pages directory. Document refreshes publish the visible revision
+and Copy text together after resolving workspace links. Pulse and the gardener use the document
+editor's revision-checked save when updating authored Markdown. Collection discovery reads ordinary pages without requiring write access.

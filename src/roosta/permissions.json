@@ -24,7 +24,10 @@
     "Mcp(*:*duplicate*)",
     "Mcp(*:*send*)",
     "Mcp(*:*post*)",
-    "Mcp(*:*comment*)",
+    "Mcp(*:comment*)",
+    "Mcp(*:*add*comment*)",
+    "Mcp(*:*add*Comment*)",
+    "Mcp(*:*comment_on*)",
     "Mcp(*:*trigger*)",
     "Mcp(*:*deploy*)"
   ]
