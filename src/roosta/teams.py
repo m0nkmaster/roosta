@@ -42,7 +42,7 @@ HELP = ("<b>Roosta in Teams</b>\n"
         "Approve actions in the Roosta app. Files and images are unsupported.\n\n"
         "/start home · /inbox · /updates · /workers · /chats · /projects\n"
         "/search <i>words</i> finds documents.\n"
-        "Shortcuts take a name: /item, /done, /worker, /project, /doc and /chat, for example /chat christmas.\n"
+        "Shortcuts take a name: /item, /done, /worker, /run, /project, /doc and /chat, for example /chat christmas.\n"
         "If Teams takes over a slash, start with ! instead, for example !inbox.")
 
 

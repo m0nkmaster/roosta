@@ -276,11 +276,11 @@ You can use a private Telegram bot conversation as another way into Roosta Chats
 Send `/start` for the home screen: inbox and worker counts, the chat your messages go to, and buttons for Inbox, Updates, Workers, Chats, Projects and Search. Tap through from there. Buttons update the same message, so the chat doesn't fill up as you move around. None of this needs an AI connection.
 
 - **Inbox:** tap an item to read it, then Chat about it, Done, or Snooze for an hour, until tomorrow or until Monday.
-- **Updates:** the latest result from each worker, failures first. Tap a worker for its schedule, latest result, run history and a 1:1 chat.
+- **Updates:** the latest result from each worker, failures first. Tap a worker for its schedule, latest result, run history and a 1:1 chat, or Run now to start it.
 - **Chats:** recent conversations. Tap one to read its last messages without switching, then Continue here to send your next message there.
 - **Projects** and `/search <words>`: open documents page by page, and Chat about this to discuss one.
 
-Typed shortcuts take a name: `/item`, `/done`, `/snooze <name> 2h`, `/worker`, `/project`, `/doc` and `/chat`, for example `/chat christmas`. If a name matches more than one thing, Roosta shows buttons to pick from instead of guessing. An unknown command gets a reply instead of going to chat. Replies from Roosta show formatting such as bold, lists and links.
+Typed shortcuts take a name: `/item`, `/done`, `/snooze <name> 2h`, `/worker`, `/run`, `/project`, `/doc` and `/chat`, for example `/chat christmas`. If a name matches more than one thing, Roosta shows buttons to pick from instead of guessing. An unknown command gets a reply instead of going to chat. Replies from Roosta show formatting such as bold, lists and links.
 
 Only new private messages from the configured account are accepted. Use a plain private chat with topic mode disabled. Roosta ignores topic messages, groups, other users, bots and edits. Media and attachments stay on Telegram. Replies are plain text with link previews disabled. If desktop is already answering in the same chat, wait for it to finish and resend your message.
 
