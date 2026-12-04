@@ -53,6 +53,7 @@ async function test() {
     const rail = document.getElementById(button.getAttribute('aria-controls'));
     const divider = document.querySelector('#inbox-divider');
     const rect = el => el.getBoundingClientRect();
+    const centerY = el => rect(el).top + rect(el).height / 2;
     const span = el => innerWidth > 650 ? rect(el).width : rect(el).height;
     function typeDraft(text) {
       inputNode.value = text;
@@ -77,8 +78,11 @@ async function test() {
   for (const {expanded, text, next, chunk} of stages) {
     const state = await evaluate(`({
       expanded:button.getAttribute('aria-expanded'), focused:document.activeElement === button,
-      label:button.textContent, fits:rect(button).left >= 0 && rect(button).right <= innerWidth &&
+      label:button.getAttribute('aria-label'), title:button.title,
+      reachable:button.contains(document.elementFromPoint(rect(button).x + rect(button).width / 2,
+        rect(button).y + rect(button).height / 2)), fits:rect(button).left >= 0 && rect(button).right <= innerWidth &&
         rect(button).top >= 0 && rect(button).bottom <= innerHeight,
+      tabOffset:centerY(button.querySelector('svg')) - centerY(document.querySelector('[role="tab"]')),
       rail:rail.getClientRects().length > 0, divider:divider.getClientRects().length > 0,
       railWidth:Math.round(rect(rail).width), reportedWidth:Number(divider.getAttribute('aria-valuenow')),
       pane:span(pane), original, available:span(document.querySelector('.main')),
@@ -88,7 +92,9 @@ async function test() {
     })`);
     assert.equal(state.expanded, String(expanded));
     assert.equal(state.label, (expanded ? 'Hide' : 'Show') + ' inbox and chats');
-    assert(state.focused && state.fits && state.mounted);
+    assert.equal(state.title, state.label);
+    assert(state.focused && state.fits && state.reachable && state.mounted);
+    if (expanded) assert(Math.abs(state.tabOffset) <= 1, 'toggle icon should align with the tabs');
     assert.equal(state.rail, expanded);
     assert.equal(state.divider, expanded && Number(width) > 650);
     if (expanded && state.divider) {
