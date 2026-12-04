@@ -227,10 +227,11 @@ def command(action, workspace: Path, user: int | None):
 
 
 class BotError(Exception):
-    def __init__(self, code, retry_after=0):
+    def __init__(self, code, retry_after=0, description=""):
         super().__init__("Telegram request failed")
         self.code = code
         self.retry_after = retry_after if type(retry_after) is int and retry_after > 0 else 0
+        self.description = description if isinstance(description, str) else ""
 
 
 class StaleOffset(Exception):
@@ -267,7 +268,7 @@ async def call(transport, token, method, payload, *, claimed_at=None):
                 raise BotError(code)
             body = json.loads(await response.aread())
             if body.get("ok") is False:
-                raise BotError(code, body.get("parameters", {}).get("retry_after", 0))
+                raise BotError(code, body.get("parameters", {}).get("retry_after", 0), body.get("description", ""))
             if code != 200 or body.get("ok") is not True:
                 raise RuntimeError("Telegram request failed")
             if method == "getMe":
@@ -368,32 +369,45 @@ def private_message(update, state):
     return text, command_text, message["date"]
 
 
+def private_tap(update, state):
+    """An inline-button tap by the authorised user in the private chat, or None."""
+    query = update.get("callback_query")
+    if set(update) != {"update_id", "callback_query"} or not isinstance(query, dict):
+        return None
+    sender, message, data = query.get("from"), query.get("message"), query.get("data")
+    chat = message.get("chat") if isinstance(message, dict) else None
+    if (not isinstance(sender, dict) or sender.get("is_bot") is not False
+            or not isinstance(chat, dict) or chat.get("type") != "private"
+            or any(type(n) is not int or n != state.user for n in (sender.get("id"), chat.get("id")))
+            or not isinstance(query.get("id"), str) or not query["id"]
+            or not isinstance(data, str) or not 0 < len(data.encode()) <= 64
+            or type(message.get("message_id")) is not int or message["message_id"] <= 0):
+        return None
+    # Telegram marks a message the bot can no longer reach with date 0; answer those with a new message.
+    return query["id"], data, message["message_id"], message.get("date") != 0
+
+
 async def process(message, state, workspace, router, history, api, office=None):
     if message is None:
         return
     text, command_text, sent_at = message
     new = command_text == "/new"
-    args = text.split()[1:] if isinstance(text, str) else []
     context = None
+    formatted = False
     if command_text == "reply":
         answer = "Send a standalone message. Roosta cannot route Telegram replies."
     elif not isinstance(text, str) or not text.strip():
         answer = "Send plain text. Roosta does not download Telegram media."
-    elif command_text in {"/start", "/help"}:
-        answer = HELP
-    elif command_text == "/chat":
-        answer, target = await telegram_commands.select(args, state, office, router, history)
-        if target:
-            paths.write_json(skills.local(workspace, STATE), asdict(replace(state, item=target, switch_failed=False)))
-            state.item, state.switch_failed = target, False
-    elif command_text in telegram_commands.COMMANDS:
+    elif command_text and not new:
         try:
-            answer = await telegram_commands.answer(command_text, args, state, office, router, history, sent_at)
+            screen = await telegram_commands.command(command_text, text.split()[1:], state, office, router,
+                                                     history, sent_at)
         except (OSError, ValueError):
             log.warning("Telegram %s could not read the workspace.", command_text, exc_info=True)
             answer = "Roosta could not read that just now. Try again, or check the Roosta app."
-    elif command_text and not new:
-        answer = f"Unknown command {command_text}. Send /help for the list."
+        else:
+            await present(api, workspace, state, screen)
+            return
     elif new:
         path = skills.local(workspace, STATE)
         if notice := await state.open_new(history, path):
@@ -413,7 +427,69 @@ async def process(message, state, workspace, router, history, api, office=None):
             paths.write_json(skills.local(workspace, STATE), {**asdict(state), "item": item})
             state.item = item
         answer = await reply(router, state, text, history, context)
-    await send(api, state.user, answer)
+        formatted = True
+    await send(api, state.user, answer, markdown=formatted)
+
+
+async def process_tap(tap, state, workspace, router, history, api, office=None):
+    query_id, data, message_id, editable = tap
+    try:
+        screen = await telegram_commands.tap(data, state, office, router, history)
+    except (OSError, ValueError):
+        log.warning("Telegram button could not read the workspace.", exc_info=True)
+        screen = telegram_commands.Screen("Roosta could not read that just now. Try again.", toast="Try again")
+    await answer_tap(api, query_id, screen.toast)
+    await present(api, workspace, state, screen, edit=None if screen.new or not editable else message_id)
+
+
+async def answer_tap(api, query_id, text=""):
+    """Stop the button's spinner. An expired query only loses its toast."""
+    try:
+        await api("answerCallbackQuery", {"callback_query_id": query_id, **({"text": text} if text else {})})
+    except BotError as exc:
+        if exc.code != 400:
+            raise
+
+
+async def present(api, workspace, state, screen, edit=None):
+    if screen.select:
+        paths.write_json(skills.local(workspace, STATE), asdict(replace(state, item=screen.select, switch_failed=False)))
+        state.item, state.switch_failed = screen.select, False
+    await show(api, state.user, screen.text, buttons=screen.buttons, edit=edit)
+
+
+async def show(api, user, text, *, buttons=None, edit=None, fallback=None):
+    """Send or edit one HTML message. If Telegram rejects it, post it new, then as plain text."""
+    base = {"chat_id": user, "link_preview_options": {"is_disabled": True}}
+    if buttons:
+        base["reply_markup"] = {"inline_keyboard": buttons}
+    attempts = ([(edit, True)] if edit else []) + [(None, True), (None, False)]
+    for target, formatted in attempts:
+        payload = {**base, "text": text if formatted else (fallback or telegram_commands.plain(text))}
+        if formatted:
+            payload["parse_mode"] = "HTML"
+        if target:
+            payload["message_id"] = target
+        try:
+            await deliver(api, "editMessageText" if target else "sendMessage", payload)
+            return
+        except BotError as exc:
+            if exc.code != 400:
+                raise
+            if "not modified" in exc.description:
+                return
+            error = exc
+    raise error
+
+
+async def deliver(api, method, payload):
+    while True:
+        try:
+            return await api(method, payload)
+        except BotError as exc:
+            if exc.code != 429 or not exc.retry_after:
+                raise
+            await asyncio.sleep(exc.retry_after)
 
 
 def chat_context(item_id, office):
@@ -428,18 +504,16 @@ async def send_part(api, user, text):
     await api("sendMessage", {"chat_id": user, "text": text, "link_preview_options": {"is_disabled": True}})
 
 
-async def send(api, user, answer):
+async def send(api, user, answer, *, markdown=False):
+    """Send text in Telegram-sized parts. Model replies go as HTML, falling back to the raw part."""
     for part in chunks(answer):
         if not part.strip():
             continue
-        while True:
-            try:
-                await send_part(api, user, part)
-                break
-            except BotError as exc:
-                if exc.code != 429 or not exc.retry_after:
-                    raise
-                await asyncio.sleep(exc.retry_after)
+        if markdown:
+            await show(api, user, telegram_commands.markdown_html(part), fallback=part)
+        else:
+            await deliver(api, "sendMessage", {"chat_id": user, "text": part,
+                                               "link_preview_options": {"is_disabled": True}})
 
 
 async def send_rejection(api, state, path, notice):
@@ -472,7 +546,8 @@ async def poll(workspace, state, router, history, api, office=None):
             if not fresh_offset(state.claimed_at, poll_started):
                 request_offset = 0
             offset = request_offset
-            updates = await api("getUpdates", {"timeout": 6, "offset": offset, "allowed_updates": ["message"]},
+            updates = await api("getUpdates", {"timeout": 6, "offset": offset,
+                                               "allowed_updates": ["message", "callback_query"]},
                                 claimed_at=state.claimed_at if offset else None)
             for update in updates:
                 uid = update["update_id"]
@@ -481,6 +556,13 @@ async def poll(workspace, state, router, history, api, office=None):
                 offset = uid + 1
                 claimed = replace(state, offset=offset, claimed_at=int(poll_started))
                 message = private_message(update, state)
+                tap = private_tap(update, state) if message is None else None
+                stale_tap = False
+                if tap is not None:
+                    # A tap has no new message ID, so its update ID alone guards against replay.
+                    stale_tap = uid <= state.last_private_update or not state.last_private_message
+                    if not stale_tap:
+                        claimed.last_private_update = uid
                 if message is not None:
                     message_id = update["message"]["message_id"]
                     # A reset update ID can still carry a newer message in this private chat.
@@ -510,6 +592,10 @@ async def poll(workspace, state, router, history, api, office=None):
                 request_offset = offset
                 if message is not None:
                     await process(message, state, workspace, router, history, api, office)
+                if tap is not None and stale_tap:
+                    await answer_tap(api, tap[0], "That button is out of date. Send /start for a fresh screen.")
+                elif tap is not None:
+                    await process_tap(tap, state, workspace, router, history, api, office)
                 if state.pending is not None:
                     state.finish(skills.local(workspace, STATE))
             delay = 1
