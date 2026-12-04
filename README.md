@@ -12,6 +12,8 @@ Your office runs on your computer, with its knowledge in readable Markdown files
 
 ## Get started
 
+<img src="assets/roosta-working.png" alt="Roosta typing on a laptop" width="160" align="right">
+
 Choose how to open your office. [Python in your browser](#run-in-the-browser-with-python) is the quickest way in. The [macOS app](#download-the-macos-app) gives you the same office with a Dock icon, menu bar controls and native notifications.
 
 <a id="altenatively-run-in-the-browser-with-python"></a>
