@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from roosta import attachments, commands, document_editor, telegram, updates
+from roosta import attachments, commands, document_editor, telegram, telegram_commands, updates
 from roosta import connectors as connectors_mod
 from roosta import cli, paths, profile, skills
 from roosta import __version__
@@ -206,7 +206,9 @@ async def running_app(app: FastAPI):
     app.state.release_checks = updates.ReleaseChecks()
     update_task = asyncio.create_task(app.state.release_checks.run())
     if not shutting_down:
-        telegram_task = telegram.start(paths.WORKSPACE, chat_router, history_store)
+        office = telegram_commands.Office(paths.WORKSPACE, runner, board, activity, live_lanes,
+                                          chat_context, ARCHIVED_CHATS_FILE)
+        telegram_task = telegram.start(paths.WORKSPACE, chat_router, history_store, office)
     try:
         yield
     finally:
@@ -1098,6 +1100,20 @@ def _current_board_item(item_id: str) -> dict | None:
     """Resolve one board item across all sources, closed and snoozed included, or None."""
     active, later = collect_board_items(board_doc()["items"], runner.get_states(), board)
     return next((i for i in active + later if i["id"] == item_id), None)
+
+
+def chat_context(item_id: str) -> dict | None:
+    """The item a turn needs for an existing conversation chosen outside the board page (Telegram)."""
+    if item_id in {SETUP_ITEM_ID, AI_SETUP_ITEM_ID} or item_id.startswith(HIRE_CHAT_PREFIX):
+        return None
+    if is_general_chat_id(item_id):
+        return {**GENERAL_CHAT_ITEM, "id": item_id}
+    if item_id.startswith(DOCUMENT_CHAT_PREFIX):
+        return document_chat_item(item_id)
+    if item_id.startswith(WORKER_CHAT_PREFIX):
+        return worker_chat_item(item_id, load_tasks_map(), runner.get_state(item_id[len(WORKER_CHAT_PREFIX):]),
+                                activity.recent(ActivityLog.MAX))
+    return _current_board_item(item_id) or (chat_router.known_item(item_id) if chat_router else None)
 
 
 @app.post("/api/board/close")

@@ -2,6 +2,12 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.31.0 - 2026-12-04
+
+- In Telegram, send /start for a home screen with buttons: triage the inbox with Done and Snooze, check workers and their latest results, pick up any chat or inbox conversation, and browse projects and documents.
+- Roosta's replies in Telegram show formatting such as bold, lists and links.
+- A Telegram command Roosta doesn't recognise now gets a reply instead of going to chat.
+
 ## 0.30.1 - 2026-12-04
 
 - The Assistant sidebar toggle now sits quietly at the bottom of the inbox. Collapsing leaves a slim strip with the same button in the same place, and the Inbox and Chats tabs get their full width back. A closed sidebar stays closed as you move between pages and reload.
