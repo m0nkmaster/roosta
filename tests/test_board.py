@@ -46,17 +46,16 @@ def test_cursor_result_text_prefers_completed_stream_over_stale_result():
     assert camod.cursor_result_text(stdout) == final
 
 
-def test_write_config_scrubs_leaked_login_state(tmp_path):
+def test_run_config_is_independent_of_cached_login_state(tmp_path):
     directory = tmp_path / "cursor-config"
     directory.mkdir()
     (directory / "cli-config.json").write_text(json.dumps({
         "authInfo": {"email": "sam@example.com", "userId": 1}, "refreshToken": "secret", "kept": 1}))
     permissions = {"allow": ["Read(**)"], "deny": ["Shell(git:push*)"]}
-    camod.write_config(directory, permissions, {"mcpServers": {"x": {}}})
-    written = json.loads((directory / "cli-config.json").read_text())
-    assert "authInfo" not in written and "refreshToken" not in written
-    assert written["permissions"] == permissions and written["kept"] == 1
-    assert json.loads((directory / "mcp.json").read_text()) == {"mcpServers": {"x": {}}}
+    with camod.run_config(directory, permissions, {"mcpServers": {"x": {}}}) as run:
+        written = json.loads((Path(run) / "cli-config.json").read_text())
+        assert written == {"version": 1, "editor": {"vimMode": False}, "permissions": permissions}
+        assert json.loads((Path(run) / "mcp.json").read_text()) == {"mcpServers": {"x": {}}}
 
 
 def test_safe_policy_allows_local_writes_but_denies_external_actions():

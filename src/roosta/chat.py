@@ -297,50 +297,45 @@ class SessionMap:
 
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
-        self._map: dict[str, str] = {}
-        self._connections: dict[str, str] = {}
-        self._models: dict[str, str] = {}
+        self._records: dict[str, dict] = {}
         data = JsonFile(self._path, dict).read(strict=True)
         for key, value in data.items():
             # A record without an account id starts over like a new chat; its history stays.
             if not isinstance(value, dict) or not _CONNECTION_ID.fullmatch(str(value.get("connection"))):
                 continue
-            self._connections[str(key)] = value["connection"]
+            record = self._records[key] = {"connection": value["connection"], "session_id": ""}
             if _CURSOR_CHAT_ID.fullmatch(str(value.get("session_id", ""))):
-                self._map[str(key)] = value["session_id"]
+                record["session_id"] = value["session_id"]
             if isinstance(value.get("model"), str) and value["model"]:
-                self._models[str(key)] = value["model"]
+                record["model"] = value["model"]
 
     def get(self, item_id: str) -> str | None:
-        return self._map.get(item_id)
+        return self._records.get(item_id, {}).get("session_id") or None
 
     def session_ids(self) -> set[str]:
-        return set(self._map.values())
+        return {row["session_id"] for row in self._records.values() if row["session_id"]}
 
     def has_item(self, item_id: str) -> bool:
-        return item_id in self._map or item_id in self._connections
+        return item_id in self._records
 
     def set(self, item_id: str, session_id: str) -> None:
-        self._map[item_id] = session_id
+        self._records.setdefault(item_id, {"connection": ""})["session_id"] = session_id
         self._save()
 
     def _save(self) -> None:
-        data = {key: {"session_id": self._map.get(key, ""), "connection": self._connections.get(key, ""),
-                      **({"model": self._models[key]} if self._models.get(key) else {})}
-                for key in self._map.keys() | self._connections.keys()}
-        paths.write_json(self._path, data)
+        paths.write_json(self._path, self._records)
 
     def selected(self, item_id: str) -> str:
         """Read the stored binding. Only a new chat inherits the default."""
-        return self._connections.get(item_id) or ai_backend.default_connection()
+        return self.binding(item_id) or ai_backend.default_connection()
 
     def binding(self, item_id: str) -> str | None:
         """The stored account id, without falling back to the default."""
-        return self._connections.get(item_id)
+        return self._records.get(item_id, {}).get("connection") or None
 
     def items_on(self, connection_id: str) -> list[str]:
         """Chats bound to this account."""
-        return [item for item, selected in self._connections.items() if selected == connection_id]
+        return [item for item, row in self._records.items() if row["connection"] == connection_id]
 
     def connection(self, item_id: str, *, allow_bind: bool = True) -> str:
         """Resolve a turn's account. Only a missing record permits a new binding."""
@@ -359,13 +354,13 @@ class SessionMap:
         return default
 
     def model(self, item_id: str) -> str:
-        return self._models.get(item_id, "")
+        return self._records.get(item_id, {}).get("model", "")
 
     def set_model(self, item_id: str, model: str) -> None:
         if model:
-            self._models[item_id] = model
+            self._records[item_id]["model"] = model
         else:
-            self._models.pop(item_id, None)
+            self._records.get(item_id, {}).pop("model", None)
         self._save()
 
     @staticmethod
@@ -377,9 +372,8 @@ class SessionMap:
 
     def bind(self, item_id: str, connection_id: str) -> None:
         previous = self.selected(item_id) if self.has_item(item_id) else None
-        self._connections[item_id] = connection_id
-        self._map.pop(item_id, None)
-        stored = self._models.get(item_id)
+        stored = self.model(item_id)
+        record = self._records[item_id] = {"connection": connection_id, "session_id": ""}
         if stored:
             try:
                 provider = ai_connections.get(connection_id, connected=False)["provider"]
@@ -387,19 +381,19 @@ class SessionMap:
                     raise ValueError("provider changed")
                 ai_connections.runtime(provider, stored)
             except ValueError:
-                self._models.pop(item_id, None)
+                pass
+            else:
+                record["model"] = stored
         self._save()
 
     def delete(self, item_id: str) -> None:
-        if not self.has_item(item_id):
+        old = self._records.pop(item_id, None)
+        if old is None:
             return
-        stores = (self._map, self._models, self._connections)
-        old = [(store, store.pop(item_id)) for store in stores if item_id in store]
         try:
             self._save()
         except OSError:
-            for store, value in old:
-                store[item_id] = value
+            self._records[item_id] = old
             raise
 
 

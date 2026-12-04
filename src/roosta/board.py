@@ -270,7 +270,6 @@ def merge_board_feed_items(assistant_items: list[dict], states: list[dict],
     """
     aliases = aliases or {}
     run_at = {state.get("id"): str(state.get("output_at") or state.get("last_run") or "") for state in states}
-    merged = []
     by_id = {}
     updated = {}
     for item in assistant_items:
@@ -288,7 +287,6 @@ def merge_board_feed_items(assistant_items: list[dict], states: list[dict],
         item = {**item, "id": item_id}
         by_id[item_id] = item
         updated[item_id] = run_at.get("assistant", "")
-        merged.append(item)
 
     feeds = [state for state in states if state.get("id") != "assistant"]
     for state in sorted(feeds, key=lambda state: run_at[state.get("id")]):
@@ -325,18 +323,17 @@ def merge_board_feed_items(assistant_items: list[dict], states: list[dict],
                 continue
             by_id[item_id] = item
             updated[item_id] = stamp
-            merged.append(item)
         # Older task outputs put edit descriptions in `items`, but still expose
         # the draft path at details.draft. Attach that draft to the matching
         # assistant episode so the current rolling-comms card remains useful.
         if feed_documents and not feed_items:
             candidates = [
-                item for item in merged
+                item for item in by_id.values()
                 if str(item.get("id", "")).startswith(f"{state_id}-")
             ]
             if len(candidates) == 1 and not candidates[0].get("documents"):
                 candidates[0]["documents"] = feed_documents[:4]
-    return merged
+    return list(by_id.values())
 
 
 def pending_package(state: dict) -> bool:

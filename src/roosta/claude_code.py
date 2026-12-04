@@ -12,7 +12,6 @@ import re
 import shutil
 import shlex
 import sys
-import uuid
 from pathlib import Path
 
 from roosta import paths
@@ -40,13 +39,6 @@ BASE_ALLOW = [
     "Read", "Edit", "Write", "Glob", "Grep", "Bash", "Skill", "Task", "Agent",
     "TodoWrite", "NotebookEdit", "WebFetch", "WebSearch", "ToolSearch",
 ]
-TRANSIENT_CLAUDE_FAILURES = (
-    "overloaded_error",
-    "api error: 529",
-    "connection error",
-    "getaddrinfo enotfound",
-    "etimedout",
-)
 
 
 def _dotenv_value(path: Path, key: str) -> str:
@@ -176,15 +168,6 @@ def claude_env(base: dict | None = None, env_file: Path | None = None) -> dict:
     return env
 
 
-def claude_available(binary: str = CLAUDE_BIN) -> bool:
-    """Check the CLI exists. Auth is the user's own Claude login and is not probed."""
-    return Path(binary).is_file() if Path(binary).is_absolute() else bool(shutil.which(binary))
-
-
-def new_session_id() -> str:
-    return str(uuid.uuid4())
-
-
 def session_exists(session_id: str, projects: Path | None = None) -> bool:
     if not _UUID.fullmatch(session_id or ""):
         return False
@@ -266,38 +249,7 @@ def claude_args(
     return args
 
 
-def is_transient_claude_failure(output: str) -> bool:
-    lowered = output.lower()
-    return any(marker in lowered for marker in TRANSIENT_CLAUDE_FAILURES)
-
-
-CLAUDE_AUTH_FAILURES = (
-    "failed to authenticate",
-    "oauth session expired",
-    "oauth token has expired",
-    "please run /login",
-)
 CLAUDE_SIGNIN_MESSAGE = "Claude sign-in expired - run `claude /login` in a terminal, then Run now"
-
-
-def is_claude_auth_failure(output: str) -> bool:
-    lowered = output.lower()
-    return any(marker in lowered for marker in CLAUDE_AUTH_FAILURES)
-
-
-def claude_stream_has_progress(stdout: str) -> bool:
-    """True once the stream holds anything beyond the init event."""
-    for line in stdout.splitlines():
-        if not line.strip():
-            continue
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            return True
-        if event.get("type") == "system" and event.get("subtype") == "init":
-            continue
-        return True
-    return False
 
 
 def _message_text(event: dict) -> str:

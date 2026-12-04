@@ -76,7 +76,7 @@ function milestoneGreet(passed, streak, ws, worker, desk, peekTaken, mentor) {
                 return { kind, badge, line, peer: o.id, mode: "atDesk", ...tag(o) };
         }
         if (!peekTaken) {
-            const r = (mine && mentorFree(mine) && mine) || coffeeRunner(worker, list);
+            const r = (mine && freeColleague(mine) && mine) || coffeeRunner(worker, list);
             if (r) return { kind, badge, line, peer: r.id, mode: "walk", ...tag(r) };
         }
     }

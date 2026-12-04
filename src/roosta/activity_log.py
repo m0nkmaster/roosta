@@ -40,7 +40,6 @@ class ActivityLog:
 
     def __init__(self) -> None:
         self._entries: dict[str, dict] = {}      # id -> entry (running + recent)
-        self._order: list[str] = []              # insertion order, newest last
         self._subs: set[asyncio.Queue] = set()
 
     def hydrate(self, path: Path | None = None) -> None:
@@ -79,7 +78,6 @@ class ActivityLog:
             if entry.get("status") == "running":
                 entry["status"] = "interrupted"
             self._entries[entry["id"]] = entry
-            self._order.append(entry["id"])
 
     def compact(self, path: Path | None = None) -> None:
         """Keep only the newest KEEP_BYTES of whole lines. Runs before any spawn appends."""
@@ -122,7 +120,6 @@ class ActivityLog:
             "summary": "", "_t0": time.monotonic(),
         }
         self._entries[eid] = entry
-        self._order.append(eid)
         self._record(entry)
         return eid
 
@@ -154,8 +151,7 @@ class ActivityLog:
         return self._public(entry) if entry else None
 
     def recent(self, limit: int = 50) -> list[dict]:
-        ids = self._order[-limit:]
-        return [self._public(self._entries[i]) for i in ids if i in self._entries]
+        return [self._public(entry) for entry in list(self._entries.values())[-limit:]]
 
     def running(self) -> list[dict]:
         """All in-flight spawns, regardless of recent-window eviction."""
@@ -178,9 +174,8 @@ class ActivityLog:
         return {k: v for k, v in entry.items() if not k.startswith("_")}
 
     def _evict(self) -> None:
-        completed = [eid for eid in self._order if self._entries[eid].get("status") != "running"]
+        completed = [eid for eid, entry in self._entries.items() if entry.get("status") != "running"]
         for eid in completed[:-self.MAX]:
-            self._order.remove(eid)
             del self._entries[eid]
 
     def _record(self, entry: dict) -> bool:

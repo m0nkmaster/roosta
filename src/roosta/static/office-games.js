@@ -201,6 +201,18 @@ const hitPong = (p) => p.x >= PONG.x && p.x <= PONG.x + PONG.w && p.y >= PONG.y 
 function pongClickOutcome(active, rally, players, recruits) {
     return active ? (rally >= 3 ? "jinx" : "cheer") : players < 2 ? "alone" : recruits ? "game" : "warmup";
 }
+function tableInvitations(spots, active, rally, ws) {
+    const fans = [];
+    let players = 0;
+    for (const spot of spots) {
+        if (spot.taken) players++;
+        else if (!active) {
+            const fan = coffeeRunner(spot, ws.filter((w) => !fans.some(([other]) => other === w)));
+            if (fan) fans.push([fan, spot]);
+        }
+    }
+    return { fans, out: pongClickOutcome(active, rally, players + fans.length, fans.length) };
+}
 function clickPong(now) {
     const ws = [...workers.values()],
         cx = PONG.x + (PONG.w >> 1),
@@ -213,17 +225,7 @@ function clickPong(now) {
             say(w, pick(lines, Math.random()), now);
         }
     };
-    const free = PONG_POIS.filter((p) => !p.taken),
-        fans = [];
-    if (!pong.active)
-        for (const spot of free) {
-            const f = coffeeRunner(
-                spot,
-                ws.filter((o) => !fans.some(([fan]) => fan === o)),
-            );
-            if (f) fans.push([f, spot]);
-        }
-    const out = pongClickOutcome(pong.active, pong.rally, PONG_POIS.length - free.length + fans.length, fans.length);
+    const { fans, out } = tableInvitations(PONG_POIS, pong.active, pong.rally, ws);
     if (out === "jinx") {
         const loser = pong.dir > 0 ? pr : pl,
             big = pongCall(pong.score).call; // the ball was heading their way
@@ -254,14 +256,7 @@ function clickPong(now) {
         return;
     }
     if (out === "game") {
-        for (const [f, spot] of fans) {
-            leaveSpot(f);
-            f.carry = null;
-            f.item = null;
-            sendTo(f, spot);
-            f.emote = "star";
-            f.emoteUntil = now + 2400;
-        }
+        for (const [f, spot] of fans) inviteWorker(f, spot, "star", now);
         if (fans[0])
             say(fans[0][0], pick(["fancy a game?", "first to eleven?", "loser makes the tea"], Math.random()), now);
         floatText(cx, cy, "*tok tok*", "#fffaf0");
@@ -285,17 +280,7 @@ function clickFoos(now) {
     const ws = [...workers.values()],
         cx = FOOS.x + (FOOS.w >> 1),
         cy = FOOS.y - 6;
-    const free = FOOS_POIS.filter((p) => !p.taken),
-        fans = [];
-    if (!foos.active)
-        for (const spot of free) {
-            const f = coffeeRunner(
-                spot,
-                ws.filter((o) => !fans.some(([fan]) => fan === o)),
-            );
-            if (f) fans.push([f, spot]);
-        }
-    const out = pongClickOutcome(foos.active, 0, FOOS_POIS.length - free.length + fans.length, fans.length);
+    const { fans, out } = tableInvitations(FOOS_POIS, foos.active, 0, ws);
     if (out === "cheer" && foos.pause <= 0 && foos.spin <= 0) {
         // spin the attacking player's rods: the ball flies at goal, and a spun goal never counts
         const [pl, pr] = FOOS_POIS.map((p) => workers.get(p.taken)),
@@ -318,14 +303,7 @@ function clickFoos(now) {
         return;
     }
     if (out === "game") {
-        for (const [f, spot] of fans) {
-            leaveSpot(f);
-            f.carry = null;
-            f.item = null;
-            sendTo(f, spot);
-            f.emote = "star";
-            f.emoteUntil = now + 2400;
-        }
+        for (const [f, spot] of fans) inviteWorker(f, spot, "star", now);
         if (fans[0]) say(fans[0][0], pick(["foosball?", "first to five?", "no spinning, mind"], Math.random()), now);
         floatText(cx, cy, "*clack clack*", "#fffaf0");
         return;
@@ -370,12 +348,7 @@ function insertCoin(a, now) {
     a.credit = true;
     floatText(cx, cy, "*clink* CREDIT 1", "#ffd166");
     if (out === "recruit") {
-        leaveSpot(f);
-        f.carry = null;
-        f.item = null;
-        sendTo(f, spot);
-        f.emote = "star";
-        f.emoteUntil = now + 2400;
+        inviteWorker(f, spot, "star", now);
         say(f, pick(["ooh, a free go!", "is that a credit? mine", "high score's mine"], Math.random()), now);
         return;
     }
@@ -790,28 +763,7 @@ function drawIslandTop() {
     ctx.fillRect(fx - 1, fy - 2, 4, 3);
     ctx.fillStyle = "#7ee0b5";
     ctx.fillRect(fx + 3, fy, 3, 2);
-    for (const p of POIS) {
-        if (!p.bar || !p.taken) continue;
-        const w = workers.get(p.taken);
-        if (!w || w.path.length || (w.act !== "eat" && w.act !== "sip")) continue;
-        const drk =
-            w.carry && DRINKS.has(w.carry)
-                ? w.carry
-                : w.act === "sip"
-                  ? "mug"
-                  : hash(w.id + "drk") > 0.4
-                    ? "mug"
-                    : "water";
-        if (w.act === "eat") {
-            const left = clamp(1 - (tnow() - w.arrivedAt) / (w.dwellLen || 30000), 0, 1);
-            pxEllipse(ctx, p.x, ISLAND.y + 12, 4, 1, "#f4f6f8");
-            if (left > 0.1) {
-                ctx.fillStyle = hash(w.id + "food") > 0.5 ? "#e8c27a" : "#c8463c";
-                ctx.fillRect(p.x - 2, ISLAND.y + 11, Math.max(1, Math.round(4 * left)), 2);
-            }
-            drawItem(drk, p.x + 6, ISLAND.y + 9, w, tnow());
-        } else drawItem(drk, p.x - 1, ISLAND.y + 10, w, tnow());
-    }
+    drawTableMeals("bar", ISLAND.y);
 }
 function drawDiningTop() {
     // plates at lunch or with food; a cuppa or water when taking a break outside lunch; Friday cake in the middle
@@ -826,11 +778,14 @@ function drawDiningTop() {
         ctx.fillStyle = "#9fd8ff";
         ctx.fillRect(DINING.x + 47, DINING.y + 5, 3, 4);
     }
+    drawTableMeals("dine", DINING.y);
+}
+function drawTableMeals(seat, tableY) {
     for (const p of POIS) {
-        if (!p.dine || !p.taken) continue;
+        if (!p[seat] || !p.taken) continue;
         const w = workers.get(p.taken);
         if (!w || w.path.length || (w.act !== "eat" && w.act !== "sip")) continue;
-        const py = p.face === "down" ? DINING.y + 5 : DINING.y + 12,
+        const py = tableY + (seat === "dine" && p.face === "down" ? 5 : 12),
             drk =
                 w.carry && DRINKS.has(w.carry)
                     ? w.carry
@@ -846,7 +801,7 @@ function drawDiningTop() {
                 ctx.fillStyle = hash(w.id + "food") > 0.5 ? "#e8c27a" : "#c8463c";
                 ctx.fillRect(p.x - 2, py - 1, Math.max(1, Math.round(4 * left)), 2);
             }
-            drawItem(drk, p.x + 7, py - 3, w, tnow());
+            drawItem(drk, p.x + (seat === "dine" ? 7 : 6), py - 3, w, tnow());
         } else drawItem(drk, p.x - 1, py - 2, w, tnow());
     }
 }
@@ -1149,12 +1104,7 @@ function swapConsole(now) {
                 );
         if (!fan) break;
         fans.push(fan);
-        leaveSpot(fan);
-        fan.carry = null;
-        fan.item = null;
-        sendTo(fan, spot);
-        fan.emote = "star";
-        fan.emoteUntil = now + 2400;
+        inviteWorker(fan, spot, "star", now);
         say(
             fan,
             pick(
@@ -1190,7 +1140,6 @@ function brewCoffee(now) {
                 vx: rnd(-14, 14),
                 vy: rnd(-18, 4),
                 life: 0.5,
-                max: 0.5,
                 c: "#ff6b6b",
             });
         floatText(1007, 70, "DESCALE ME", "#ff6b6b");
@@ -1210,7 +1159,6 @@ function brewCoffee(now) {
             vx: 0,
             vy: -10 - Math.random() * 8,
             life: 1.6,
-            max: 1.6,
         });
     floatText(1007, 70, "fresh pot", "#e8c39e");
     if (out === "serve") {
@@ -1218,12 +1166,7 @@ function brewCoffee(now) {
         here.emoteUntil = now + 2200;
         say(here, pick(["ooh, fresh pot!", "perfect timing", "smells amazing"], Math.random()), now);
     } else if (out === "tempt") {
-        leaveSpot(fan);
-        fan.carry = null;
-        fan.item = null;
-        sendTo(fan, spot);
-        fan.emote = "cup";
-        fan.emoteUntil = now + 2400;
+        inviteWorker(fan, spot, "cup", now);
         say(fan, pick(["do I smell coffee?", "fresh pot? don't mind if I do", "coffee!"], Math.random()), now);
     }
 }
@@ -1264,12 +1207,7 @@ function openFridge(now) {
         here.emoteUntil = now + 2200;
         say(here, pick(["shut the door, it's beeping", "just looking!", "any cheese left?"], Math.random()), now);
     } else if (out === "tempt") {
-        leaveSpot(fan);
-        fan.carry = null;
-        fan.item = null;
-        sendTo(fan, spot);
-        fan.emote = "q";
-        fan.emoteUntil = now + 2400;
+        inviteWorker(fan, spot, "q", now);
         say(fan, pick(["ooh, what's in there?", "snack time?", "is that cheese?"], Math.random()), now);
     } else floatText(1048, 104, "*hmmm*", "#e8eef4");
 }
@@ -1344,7 +1282,6 @@ function pokeFire(now) {
                 vx: 0,
                 vy: -6 - Math.random() * 8,
                 life: 2,
-                max: 2,
             });
         floatText(cx, FP.y + 64, "*cough*", "#c9c4bc");
         react(near, "bang", ["open a window!", "is the flue open?", "who poked it?"]);
@@ -1360,7 +1297,6 @@ function pokeFire(now) {
             vx: rnd(-10, 10),
             vy: rnd(-30, -12),
             life: 0.7,
-            max: 0.7,
             c: i % 3 ? "#ffa62b" : "#ffe27a",
         });
     floatText(cx, FP.y + 64, out === "revive" ? "*whoomph*" : "*crackle*", "#ffb46b");
@@ -2347,13 +2283,13 @@ function lighting(now, counts) {
 }
 function ambient(dt, now) {
     if (Math.random() < dt * 4)
-        spawn({ type: "steam", x: 1006 + Math.random() * 3, y: 34, vx: 0, vy: -10, life: 1.6, max: 1.6 });
+        spawn({ type: "steam", x: 1006 + Math.random() * 3, y: 34, vx: 0, vy: -10, life: 1.6 });
     for (const d of DESKS)
         if (deskBusy(d) && Math.random() < dt * 1.5)
-            spawn({ type: "steam", x: d.x + 47 + Math.random() * 2, y: d.y - 1, vx: 0, vy: -8, life: 1.2, max: 1.2 });
+            spawn({ type: "steam", x: d.x + 47 + Math.random() * 2, y: d.y - 1, vx: 0, vy: -8, life: 1.2 });
     for (const w of workers.values())
         if (w.state === "hurt" && w.hasTea && !w.path.length && Math.random() < dt * 1.5)
-            spawn({ type: "steam", x: w.x - 1 + Math.random() * 2, y: w.y - 16, vx: 0, vy: -8, life: 1.1, max: 1.1 });
+            spawn({ type: "steam", x: w.x - 1 + Math.random() * 2, y: w.y - 16, vx: 0, vy: -8, life: 1.1 });
     const T = clock();
     if (darkness(T) < 0.3 && T.wx === "clear" && Math.random() < dt * 10) {
         const wx = pick(WINDOWS, Math.random()),
@@ -2366,7 +2302,6 @@ function ambient(dt, now) {
             vx: 0,
             vy: 0,
             life,
-            max: life,
             seed: Math.random() * 9,
         });
     }

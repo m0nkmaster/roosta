@@ -11,31 +11,6 @@ from pathlib import Path
 from roosta import paths
 
 CURSOR_AGENT = shutil.which("agent") or str(Path.home() / ".local" / "bin" / "agent")
-# Fixed fields of the CLI config Roosta writes; `permissions` is added per run.
-CLI_CONFIG = {"version": 1, "editor": {"vimMode": False}}
-
-
-# Login/token state the CLI caches into its config after an interactive sign-in.
-# We strip these so a headless run can never fall back to a (possibly locked)
-# macOS keychain login: a connection authenticates purely via its CURSOR_API_KEY.
-CONFIG_LOGIN_KEYS = ("authInfo", "authToken", "authId", "accessToken", "refreshToken")
-
-
-def write_config(directory: Path, permissions: dict, mcp: dict) -> Path:
-    """Write a connection's private Cursor config, dropping any interactive login the CLI cached."""
-    path = directory / "cli-config.json"
-    try:
-        config = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
-        config = {}
-    if not isinstance(config, dict):
-        config = {}
-    for key in CONFIG_LOGIN_KEYS:
-        config.pop(key, None)
-    config.update(CLI_CONFIG, permissions=permissions)
-    paths.write_json(directory / "cli-config.json", config)
-    paths.write_json(directory / "mcp.json", mcp)
-    return directory
 
 
 def run_config(directory: Path, permissions: dict, mcp: dict) -> tempfile.TemporaryDirectory:
@@ -48,7 +23,8 @@ def run_config(directory: Path, permissions: dict, mcp: dict) -> tempfile.Tempor
     try:
         config = Path(temporary.name)
         (config / "chats").symlink_to(chats, target_is_directory=True)
-        write_config(config, permissions, mcp)
+        paths.write_json(config / "cli-config.json", {"version": 1, "editor": {"vimMode": False}, "permissions": permissions})
+        paths.write_json(config / "mcp.json", mcp)
         return temporary
     except BaseException:
         temporary.cleanup()
@@ -93,6 +69,17 @@ def parse_cursor_models(stdout: str) -> list[dict[str, str]]:
             if (match := re.fullmatch(r"([A-Za-z0-9._-]+)\s+-\s+(.+)", line.strip()))]
 
 
+def _assistant_delta(event: dict) -> str | None:
+    if event.get("type") != "assistant" or "timestamp_ms" not in event or "model_call_id" in event:
+        return None
+    message = event.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list):
+        return ""
+    return "".join(part["text"] for part in content if isinstance(part, dict)
+                   and part.get("type") == "text" and isinstance(part.get("text"), str))
+
+
 def cursor_result_text(stdout: str) -> str:
     """Extract the terminal result text from a Cursor stream-json transcript."""
     result = ""
@@ -104,21 +91,8 @@ def cursor_result_text(stdout: str) -> str:
             continue
         if event.get("type") == "result" and isinstance(event.get("result"), str):
             result = event["result"]
-        elif (
-            event.get("type") == "assistant"
-            and "timestamp_ms" in event
-            and "model_call_id" not in event
-        ):
-            message = event.get("message")
-            raw_content = message.get("content", []) if isinstance(message, dict) else []
-            content = raw_content if isinstance(raw_content, list) else []
-            for part in content:
-                if (
-                    isinstance(part, dict)
-                    and part.get("type") == "text"
-                    and isinstance(part.get("text"), str)
-                ):
-                    deltas.append(part["text"])
+        elif (delta := _assistant_delta(event)) is not None:
+            deltas.append(delta)
     streamed = "".join(deltas)
     # Cursor can emit a stale progress-only `result` while the assistant stream
     # contains the actual final task envelope. Prefer whichever source proves it
@@ -151,18 +125,5 @@ def parse_chat_line(line: str) -> dict | None:
         if isinstance(call, dict):
             name = next((key.removesuffix("ToolCall") for key in call if key.endswith("ToolCall")), None)
         return {"kind": "tool" if evt["subtype"] == "started" else "tool_end", "name": name, "text": ""}
-    if (
-        evt.get("type") == "assistant"
-        and "timestamp_ms" in evt
-        and "model_call_id" not in evt
-    ):
-        message = evt.get("message")
-        raw_content = message.get("content", []) if isinstance(message, dict) else []
-        content = raw_content if isinstance(raw_content, list) else []
-        text = "".join(
-            part.get("text", "")
-            for part in content if isinstance(part, dict)
-            if part.get("type") == "text" and isinstance(part.get("text"), str)
-        )
-        return {"kind": "text", "text": text}
-    return None
+    delta = _assistant_delta(evt)
+    return {"kind": "text", "text": delta} if delta is not None else None

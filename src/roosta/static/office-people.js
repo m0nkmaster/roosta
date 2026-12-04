@@ -405,6 +405,13 @@ function leaveSpot(w) {
     w.act = null;
     w.item = null;
 }
+function inviteWorker(w, spot, emote, now) {
+    leaveSpot(w);
+    w.carry = null;
+    sendTo(w, spot);
+    w.emote = emote;
+    w.emoteUntil = now + 2400;
+}
 function dwellFor(w) {
     if (w.errand && w.act === "fetch") return rnd(1600, 2400);
     const d = DWELL[w.act] || [12000, 28000];
@@ -1259,6 +1266,7 @@ function emoteBubble(c, name, x, y) {
 }
 const parts = [];
 function spawn(p) {
+    p.max = p.life;
     if (!REDUCED || p.type === "float") parts.push(p);
 }
 function confetti(x, y) {
@@ -1271,7 +1279,6 @@ function confetti(x, y) {
             vx: (Math.random() - 0.5) * 90,
             vy: -60 - Math.random() * 70,
             life: 1.4,
-            max: 1.4,
             c: cols[i % 5],
         });
 }
@@ -1285,13 +1292,12 @@ function starBurst(x, y) {
             vx: Math.cos(a) * 46,
             vy: Math.sin(a) * 46,
             life: 0.8,
-            max: 0.8,
             c: i % 2 ? "#ffd166" : "#7ee0b5",
         });
     }
 }
 function floatText(x, y, text, color) {
-    spawn({ type: "float", x, y, vx: 0, vy: -16, life: 1.6, max: 1.6, text, c: color });
+    spawn({ type: "float", x, y, vx: 0, vy: -16, life: 1.6, text, c: color });
 }
 function stepParts(dt) {
     for (let i = parts.length - 1; i >= 0; i--) {
@@ -1570,7 +1576,7 @@ function idle(w, dt, now, night) {
         }
         if (w.knocks < 3 && now - w.knockAt > w.knocks * 260) {
             w.knocks++;
-            spawn({ type: "knock", x: CALL.x + 15, y: CALL.y + 11, vx: 0, vy: 0, life: 0.25, max: 0.25 });
+            spawn({ type: "knock", x: CALL.x + 15, y: CALL.y + 11, vx: 0, vy: 0, life: 0.25 });
         }
     }
     // sick: sweat
@@ -1582,7 +1588,6 @@ function idle(w, dt, now, night) {
             vx: 0,
             vy: 4,
             life: 0.5,
-            max: 0.5,
         });
     // ambient emotes and quips
     if (now > w.nextEmote) {
@@ -1665,11 +1670,10 @@ function idle(w, dt, now, night) {
             vx: (Math.random() - 0.5) * 20,
             vy: -14 - Math.random() * 10,
             life: 0.6,
-            max: 0.6,
             c: Math.random() < 0.5 ? "#ffd166" : "#6ad1ff",
         });
     if (w.state === "resting" && w.act === "nap" && Math.random() < dt * 0.4)
-        spawn({ type: "zz", x: w.x + 6, y: w.y - 44, vx: 4, vy: -8, life: 2.2, max: 2.2 });
+        spawn({ type: "zz", x: w.x + 6, y: w.y - 44, vx: 4, vy: -8, life: 2.2 });
 }
 function actTick(w, dt, now) {
     if (w.path.length || !w.act) return;
@@ -1678,14 +1682,14 @@ function actTick(w, dt, now) {
         w.nextBit = now + (w.act === "eat" ? rnd(2600, 4200) : w.act === "read" ? rnd(4000, 7000) : rnd(4500, 8000));
         if (w.act === "eat" && Math.random() < 0.6)
             for (let i = 0; i < 2; i++)
-                spawn({ type: "crumb", x: w.x + rnd(-3, 3), y: w.y - 22, vx: rnd(-6, 6), vy: 4, life: 0.6, max: 0.6 });
+                spawn({ type: "crumb", x: w.x + rnd(-3, 3), y: w.y - 22, vx: rnd(-6, 6), vy: 4, life: 0.6 });
     }
     if (w.act === "water" && Math.random() < dt * 14) {
         const s = w.dir === "left" ? -1 : 1;
-        spawn({ type: "drop", x: w.x + s * 13 + rnd(-1, 1), y: w.y - 20, vx: s * 3, vy: 10, life: 0.45, max: 0.45 });
+        spawn({ type: "drop", x: w.x + s * 13 + rnd(-1, 1), y: w.y - 20, vx: s * 3, vy: 10, life: 0.45 });
     }
     if (w.act === "fetch" && w.poi && w.poi.tag === "coffee" && Math.random() < dt * 6)
-        spawn({ type: "steam", x: 1006 + Math.random() * 3, y: 34, vx: 0, vy: -12, life: 1.4, max: 1.4 });
+        spawn({ type: "steam", x: 1006 + Math.random() * 3, y: 34, vx: 0, vy: -12, life: 1.4 });
 }
 // chat partners take turns; the listener nods
 // one scripted conversation at a time, so the room never fills with bubbles
@@ -1822,15 +1826,7 @@ function coffeeRunner(target, ws) {
     let best = null,
         bd = Infinity;
     for (const o of ws) {
-        if (
-            o === target ||
-            o.state !== "resting" ||
-            o.path.length ||
-            o.errand ||
-            o.act === "nap" ||
-            (o.poi && o.poi.pair)
-        )
-            continue;
+        if (o === target || !freeColleague(o)) continue;
         const d = Math.hypot(o.x - target.x, o.y - target.y);
         if (d < bd) {
             bd = d;
@@ -1846,15 +1842,7 @@ function mentorFor(target, ws, newRuns = 10) {
         br = -1,
         bd = Infinity;
     for (const o of ws) {
-        if (
-            o === target ||
-            o.state !== "resting" ||
-            o.path.length ||
-            o.errand ||
-            o.act === "nap" ||
-            (o.poi && o.poi.pair)
-        )
-            continue;
+        if (o === target || !freeColleague(o)) continue;
         const n = (o.task && o.task.run_count) || 0;
         if (n < newRuns) continue;
         const d = Math.hypot(o.x - target.x, o.y - target.y);
@@ -1888,7 +1876,7 @@ function mentorOfRecord(tally, menteeId, ws) {
     }
     return best;
 }
-function mentorFree(o) {
+function freeColleague(o) {
     return (
         !!o &&
         o.state === "resting" &&

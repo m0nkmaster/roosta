@@ -95,7 +95,7 @@ def test_coffee_runner_is_nearest_free_off_shift_colleague():
         {"id": "busy", "state": "errored", "x": 8, "y": 0, "path": []},
         {"id": "near", "state": "resting", "x": 50, "y": 0, "path": []},
     ]
-    js = (f"{_lift('coffeeRunner')}const ws={json.dumps(ws)};"
+    js = (f"{_lift('freeColleague')}{_lift('coffeeRunner')}const ws={json.dumps(ws)};"
           "const a=coffeeRunner(ws[0],ws).id;ws[6].errand='x';const b=coffeeRunner(ws[0],ws).id;"
           "process.stdout.write(JSON.stringify([a,b,coffeeRunner(ws[0],[ws[0]])]))")
     assert _node(js) == ["near", "far", None]
@@ -112,7 +112,7 @@ def test_mentor_is_most_senior_free_colleague_never_a_new_starter():
         {"id": "boss-nap", "state": "resting", "x": 1, "y": 0, "path": [], "act": "nap", "task": {"run_count": 4000}},
         {"id": "boss-walk", "state": "resting", "x": 1, "y": 0, "path": [1], "task": {"run_count": 3000}},
     ]
-    js = (f"{_lift('mentorFor')}const ws={json.dumps(ws)};"
+    js = (f"{_lift('freeColleague')}{_lift('mentorFor')}const ws={json.dumps(ws)};"
           "const a=mentorFor(ws[0],ws).id;ws[4].errand='x';const b=mentorFor(ws[0],ws).id;"
           "const c=mentorFor(ws[0],[ws[0],ws[1]]);"
           "process.stdout.write(JSON.stringify([a,b,c]))")
@@ -120,7 +120,7 @@ def test_mentor_is_most_senior_free_colleague_never_a_new_starter():
 
 
 def test_mentor_of_record_leads_the_probation_high_five():
-    js = (f"{_lift('coffeeRunner')}{_lift('mentorFree')}{_lift('tallyMentor')}{_lift('mentorOfRecord')}{_lift('milestoneGreet')}"
+    js = (f"{_lift('freeColleague')}{_lift('coffeeRunner')}{_lift('tallyMentor')}{_lift('mentorOfRecord')}{_lift('milestoneGreet')}"
           "const d1 = { id: 1 };"
           "const judy = { id: 'judy', state: 'resting', x: 100, y: 150, path: [] };"
           "const near = { id: 'monty', state: 'resting', x: 120, y: 150, path: [] };"
@@ -142,7 +142,7 @@ def test_mentor_of_record_leads_the_probation_high_five():
           "  napping: milestoneGreet(true, 0, ws, judy, d1, false, { ...phil, act: 'nap' }),"
           "  taken: milestoneGreet(true, 0, ws, judy, d1, true, rec),"
           "  atDesk: milestoneGreet(true, 0, [judy, peeker], judy, d1, true, peeker),"
-          "  free: [mentorFree(phil), mentorFree({ ...phil, path: [1] }), mentorFree({ ...phil, errand: 'x' }), mentorFree({ ...phil, poi: { pair: 1 } }), mentorFree(null)],"
+          "  free: [freeColleague(phil), freeColleague({ ...phil, path: [1] }), freeColleague({ ...phil, errand: 'x' }), freeColleague({ ...phil, poi: { pair: 1 } }), freeColleague(null)],"
           "};"
           "process.stdout.write(JSON.stringify(out))")
     out = _node(js)
@@ -681,7 +681,7 @@ def test_call_screen_click_arms_the_front_locked_out_worker_and_falls_back_to_an
 
 
 def test_sick_bay_send_off_and_milestone_walk_over_celebration():
-    js = (f"{_lift('coffeeRunner')}{_lift('sickSendOff')}{_lift('milestoneGreet')}"
+    js = (f"{_lift('freeColleague')}{_lift('coffeeRunner')}{_lift('sickSendOff')}{_lift('milestoneGreet')}"
           "const d1 = { id: 1 }, d2 = { id: 2 };"
           "const bedside = { id: 'dawn', state: 'resting', path: [], poi: { tag: 'bedside' } };"
           "const teaWalk = { id: 'kat', state: 'resting', path: [1], errand: 'bookworm', errandKind: 'tea' };"
@@ -983,7 +983,7 @@ def test_pong_call_names_game_point_deuce_and_advantage():
 @pytest.mark.parametrize("game,click", [("pong", "clickPong"), ("foos", "clickFoos")])
 @pytest.mark.parametrize("available", [1, 2])
 def test_click_game_recruits_two_distinct_idle_workers_or_leaves_them_alone(game, click, available):
-    js = (f"{_lift('coffeeRunner')}{_lift('pongClickOutcome')}{_lift(click)}" + """
+    js = (f"{_lift('freeColleague')}{_lift('coffeeRunner')}{_lift('tableInvitations')}{_lift('inviteWorker')}{_lift('pongClickOutcome')}{_lift(click)}" + """
 const PONG = {x:100,y:100,w:80}, FOOS = PONG, pong = {active:false}, foos = pong;
 const PONG_POIS = [{x:90,y:120,pair:9}, {x:190,y:120,pair:9}], FOOS_POIS = PONG_POIS;
 const workers = new Map(Array.from({length:AVAILABLE}, (_,i) => [String(i),
@@ -1008,7 +1008,7 @@ def test_arcade_coin_extends_a_game_or_tempts_a_colleague_over():
 
 @pytest.mark.parametrize("case", ["playing", "free", "nobody"])
 def test_insert_coin_is_world_only_and_never_moves_a_busy_worker(case):
-    js = (f"{_lift('coffeeRunner')}{_lift('arcadeCoin')}{_lift('insertCoin')}" + """
+    js = (f"{_lift('freeColleague')}{_lift('coffeeRunner')}{_lift('inviteWorker')}{_lift('arcadeCoin')}{_lift('insertCoin')}" + """
 const a = {x:100,y:100}, spot = {x:112,y:158,arcade:a}, POIS = [spot];
 const CASE = 'X', ws = [];
 if (CASE === 'playing') { ws.push({id:'p',state:'resting',x:112,y:158,path:[],dwellUntil:5000,quipUntil:0}); spot.taken = 'p'; }

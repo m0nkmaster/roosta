@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.29.13 - 2026-12-04
+
+- Worker settings now use the same schedule reader immediately after saving and on the next poll.
+- Simplified chat session storage and Office interactions, including table invitations and shared meal drawing.
+
 ## 0.29.12 - 2026-12-04
 
 - Firing a worker preserves account state and other skills’ files. Saved chat sessions survive cleanup, and a damaged board store can be repaired without losing earlier records.
