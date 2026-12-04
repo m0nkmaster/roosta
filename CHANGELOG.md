@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.29.14 - 2026-12-04
+
+- A small chevron button at the edge of the Assistant inbox hides and reopens the sidebar.
+
 ## 0.29.13 - 2026-12-04
 
 - Worker settings now use the same schedule reader immediately after saving and on the next poll.

@@ -26,12 +26,15 @@
   .dashboard-page-header .board-status{max-width:48%;font-size:.75rem;text-align:right;line-height:1.5}
   .dot-down,.err-line{color:var(--danger)}
   .health-warn{color:var(--warning)}
-  .main{flex:1;display:flex;flex-direction:row;min-height:0;overflow:hidden;border-top:1px solid var(--tblr-border-color-translucent)}
+  .main{position:relative;flex:1;display:flex;flex-direction:row;min-height:0;overflow:hidden;border-top:1px solid var(--tblr-border-color-translucent)}
   .attention-queue{width:var(--inbox-width,304px);flex:none;display:flex;flex-direction:column;min-height:0;
     background:var(--console-rail);border-right:1px solid var(--tblr-border-color-translucent)}
   .attention-queue[hidden],.attention-queue[hidden]+#inbox-divider{display:none}
   .queue-header{padding:1.4rem 1.15rem 1rem;border-bottom:1px solid var(--tblr-border-color-translucent)}
-  .rail-tabs{display:flex;gap:.25rem;margin:0 0 .9rem;padding:.2rem;background:var(--console-tint);border-radius:7px}
+  .main>#toggle-rail{position:absolute;z-index:1;top:1rem;left:.75rem}
+  #toggle-rail[aria-expanded="false"] svg{transform:rotate(180deg)}
+  .attention-queue[hidden]~.pane .conversation-header{padding-left:3.5rem}
+  .rail-tabs{display:flex;flex:1;gap:.25rem;padding:.2rem;background:var(--console-tint);border-radius:7px}
   .rail-tabs button{flex:1;border:0;background:none;color:var(--secondary);font-size:.8125rem;font-weight:550;
     padding:.4rem .5rem;border-radius:5px}
   .rail-tabs button[aria-selected="true"]{background:var(--console-selected);color:var(--text)}
@@ -243,18 +246,21 @@
 <body class="assistant-page">
 <header class="workspace-header navbar" aria-label="Workspace"></header>
 <div class="page-header dashboard-page-header">
-  <div class="d-flex flex-wrap align-items-end gap-2">
-    <div><div class="page-pretitle">Your workspace</div><h1 class="page-title">Assistant</h1></div>
-    <button class="btn btn-sm" type="button" id="toggle-rail" aria-expanded="true" aria-controls="attention-queue">Hide inbox and chats</button>
-  </div>
+  <div><div class="page-pretitle">Your workspace</div><h1 class="page-title">Assistant</h1></div>
   <div class="board-status text-secondary" id="status" role="status"></div>
 </div>
 <div class="main">
   <aside class="attention-queue" aria-label="Attention inbox" id="attention-queue">
     <div class="queue-header">
-      <div class="rail-tabs" role="tablist" aria-label="Rail">
-        <button type="button" role="tab" id="tab-inbox" data-tab="inbox" aria-selected="true">Inbox<b id="inbox-count"></b></button>
-        <button type="button" role="tab" id="tab-chats" data-tab="chats" aria-selected="false">Chats</button></div>
+      <div class="d-flex align-items-center gap-2 mb-2">
+        <button class="btn btn-sm btn-icon btn-ghost-secondary" type="button" id="toggle-rail" aria-expanded="true"
+                aria-controls="attention-queue" aria-label="Hide inbox and chats" title="Hide inbox and chats">
+          <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 7l-5 5l5 5"/><path d="M17 7l-5 5l5 5"/></svg>
+        </button>
+        <div class="rail-tabs" role="tablist" aria-label="Rail">
+          <button type="button" role="tab" id="tab-inbox" data-tab="inbox" aria-selected="true">Inbox<b id="inbox-count"></b></button>
+          <button type="button" role="tab" id="tab-chats" data-tab="chats" aria-selected="false">Chats</button></div>
+      </div>
       <textarea id="ask-box" class="form-control ask-box" hidden placeholder="Ask anything…" aria-label="Start a new chat"></textarea>
       <button id="send-new-chat" type="button" class="btn btn-primary btn-sm mb-2" hidden>Send</button>
       <input id="search" class="form-control rail-search" type="search" autocomplete="off" placeholder="Search inbox…" aria-label="Search the rail">
@@ -2361,6 +2367,7 @@ startAssistant();
 (()=>{
   const main=document.querySelector('.main'),inbox=document.querySelector('.attention-queue'),docpane=document.getElementById('docpane');
   const toggle=document.getElementById('toggle-rail');
+  const tabRow=toggle.parentElement;
   const conversation=360;
   const inboxColumn=roostaColumns.attach(document.getElementById('inbox-divider'),{id:'assistant.inbox',label:'Resize inbox',target:inbox,container:main,
     variable:'--inbox-width',min:220,max:width=>Math.min(640,width-conversation-(docpane.hidden?0:docpane.getBoundingClientRect().width))});
@@ -2368,8 +2375,11 @@ startAssistant();
     variable:'--docpane-width',grow:'left',min:280,max:width=>width-conversation-inbox.getBoundingClientRect().width});
   toggle.onclick=()=>{
     inbox.hidden=!inbox.hidden;
+    (inbox.hidden?main:tabRow).prepend(toggle);
+    toggle.focus({preventScroll:true});
     toggle.setAttribute('aria-expanded',String(!inbox.hidden));
-    toggle.textContent=inbox.hidden?'Show inbox and chats':'Hide inbox and chats';
+    toggle.title=inbox.hidden?'Show inbox and chats':'Hide inbox and chats';
+    toggle.setAttribute('aria-label',toggle.title);
     inboxColumn.describe();
     documentColumn.describe();
   };
