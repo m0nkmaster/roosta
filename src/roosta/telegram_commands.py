@@ -3,8 +3,8 @@
 Each command or button tap returns a `Screen`: Telegram HTML plus buttons, which Teams shows
 as numbered choices. Lists are buttons, so the user picks instead of typing references. Button data carries
 a short typed reference derived from the target's stable ID, so a stale button can only
-reach the same target or nothing. Only Done, Snooze and choosing a conversation change
-anything, and none of them starts an AI turn or a worker.
+reach the same target or nothing. Only Done, Snooze, Run and choosing a conversation change
+anything. Run queues a worker as the Workers page does; nothing here starts an AI chat turn.
 """
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ MENU = [
     ("inbox", "Open inbox items"),
     ("updates", "Latest result from each worker"),
     ("workers", "Workers and their status"),
+    ("run", "Run a worker now"),
     ("chats", "Recent chats"),
     ("projects", "Projects and their documents"),
     ("search", "Find workspace documents"),
@@ -48,10 +49,11 @@ HELP = ("<b>Roosta on Telegram</b>\n"
         "Tap the buttons to move around. Approve actions in the Roosta app. Attachments are unsupported.\n\n"
         "/start home · /inbox · /updates · /workers · /chats · /projects\n"
         "/search <i>words</i> finds documents.\n"
-        "Shortcuts take a name: /item, /done, /worker, /project, /doc and /chat, for example /chat christmas.")
+        "Shortcuts take a name: /item, /done, /worker, /run, /project, /doc and /chat, for example /chat christmas.")
 
 USAGE = {
     "/worker": "Send /worker and a name, for example /worker Ada.",
+    "/run": "Send /run and a worker's name, for example /run Ada.",
     "/item": "Send /item and words from the item's title.",
     "/done": "Send /done and words from the item's title.",
     "/snooze": "Send /snooze, words from the item's title and a time such as 2h, 1d or 1w (up to 4 weeks).",
@@ -442,8 +444,24 @@ def worker(s, office) -> Screen:
         lines += ["", "<b>Last error</b>", esc(clip(s["last_error"], 400))]
     if s.get("config_error"):
         lines += ["", "<b>Configuration problem</b>", esc(clip(s["config_error"], 400))]
-    return Screen("\n".join(lines), [[button("Run history", f"wr:{key}:1"), button("💬 1:1 chat", f"go:{key}")],
-                                      [button("‹ Workers", "w:1")]])
+    return Screen("\n".join(lines), [[button("▶ Run now", f"wn:{key}"), button("Run history", f"wr:{key}:1")],
+                                      [button("💬 1:1 chat", f"go:{key}"), button("‹ Workers", "w:1")]])
+
+
+def run_now(s, office) -> Screen:
+    """Queue a manual run, as the Workers page's Run button does. A queued or running worker is not run twice."""
+    name = esc(short_name(s))
+    if s.get("status") == "running" or s.get("run_id"):
+        note, toast = f"{name} is already running.", "Already running"
+    elif s.get("queued"):
+        note, toast = f"{name} is already queued to run.", "Already queued"
+    elif office.runner.trigger(s["id"]):
+        note, toast = f"▶ Run requested for {name}. It starts as soon as the worker is free.", "Run requested"
+        s = next((fresh for fresh in office.runner.get_states() if fresh["id"] == s["id"]), s)
+    else:
+        note, toast = f"Could not start {name}. Check Workers in the Roosta app.", "Could not start"
+    screen = worker(s, office)
+    return replace(screen, text=f"{note}\n\n{screen.text}", toast=toast)
 
 
 def runs(s, office, page) -> Screen:
@@ -625,12 +643,14 @@ async def command(name: str, args: list[str], state, office, router, history, se
         return workers(states, page)
     if name == "/updates" and not args:
         return updates(states, office, 1)
-    if name in {"/worker", "/updates"}:
+    if name in {"/worker", "/updates", "/run"}:
         found = pick(words, "w", [(s["id"], short_name(s)) for s in states])
         if len(found) != 1:
             return choose(f"No worker matches {words}." if not found else "Which worker?",
                           [[button(n, f"wd:{ref('w', i)}")] for i, n in found[:PAGE]])
         s = next(s for s in states if s["id"] == found[0][0])
+        if name == "/run":
+            return run_now(s, office)
         return worker(s, office) if name == "/worker" else runs(s, office, 1)
     if name in {"/item", "/done", "/snooze"}:
         return item_command(name, args, state, office, router, history, states, sent_at)
@@ -740,11 +760,13 @@ async def tap(data: str, state, office, router, history) -> Screen:
         return workers(states, page)
     if verb == "u":
         return updates(states, office, page)
-    if verb in {"wd", "wr"}:
+    if verb in {"wd", "wr", "wn"}:
         task = find(args[0], "w", [s["id"] for s in states]) if args else None
         s = next((s for s in states if s["id"] == task), None)
         if s is None:
             return with_note(workers(states, 1), "Worker not found")
+        if verb == "wn":
+            return run_now(s, office)
         return worker(s, office) if verb == "wd" else runs(s, office, page)
     if verb == "c":
         return chats(state, office, router, history, page)

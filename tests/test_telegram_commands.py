@@ -101,7 +101,7 @@ def test_menu_registers_the_main_commands():
     method, payload = api.await_args.args
     assert method == "setMyCommands" and payload["scope"] == {"type": "all_private_chats"}
     assert {c["command"] for c in payload["commands"]} == {
-        "start", "inbox", "updates", "workers", "chats", "projects", "search", "new", "help"}
+        "start", "inbox", "updates", "workers", "run", "chats", "projects", "search", "new", "help"}
     asyncio.run(tg.register_menu(AsyncMock(side_effect=tg.BotError(400))))  # never stops polling
 
 
@@ -134,10 +134,30 @@ def test_home_and_workers(office):
     assert labels(workers)[:2] == ["⚠ Hannah", "✓ Ada"]  # attention first
     ada = tap(office_, history, data_for(workers, "✓ Ada"))
     assert "Schedule: every 1h" in ada.text and "Board refreshed" in ada.text
-    assert labels(ada) == ["Run history", "💬 1:1 chat", "‹ Workers"]
+    assert labels(ada) == ["▶ Run now", "Run history", "💬 1:1 chat", "‹ Workers"]
     runs = tap(office_, history, data_for(ada, "Run history"))
     assert runs.text.index("Board refreshed") < runs.text.index("Couldn't reach")
     assert typed(office_, history, "/worker hannah").text.startswith("<b>Hannah</b>")
+
+
+def test_run_queues_a_worker_once(office, monkeypatch):
+    office_, history = office
+    states = [dict(s) for s in WORKERS]
+    office_.runner = Mock(get_states=lambda: states, trigger=Mock(return_value=True))
+    hannah = typed(office_, history, "/worker hannah")
+    run = tap(office_, history, data_for(hannah, "▶ Run now"))
+    office_.runner.trigger.assert_called_once_with("inbox-watch")
+    assert run.toast == "Run requested" and "<b>Hannah</b>" in run.text
+
+    states[1]["queued"] = True
+    assert typed(office_, history, "/run Hannah").toast == "Already queued"
+    states[0]["status"] = "running"
+    assert typed(office_, history, "/run ada").toast == "Already running"
+    assert typed(office_, history, "/run").text == tc.USAGE["/run"]
+    office_.runner.trigger.assert_called_once()  # nothing else asked for a run
+    office_.runner.trigger.return_value = False
+    states[1]["queued"] = False
+    assert typed(office_, history, "/run hannah").toast == "Could not start"
 
 
 def test_updates_show_latest_per_worker_with_failures_first(office):
