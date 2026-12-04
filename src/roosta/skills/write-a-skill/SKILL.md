@@ -11,7 +11,7 @@ A custom skill is a folder under `.agents/skills/<name>/` that teaches an agent 
 
 ## 1. Decide it deserves to exist
 
-Make a skill when agents repeatedly need the same domain routing or procedure, the knowledge spans several files, or a recurring task keeps being explained from scratch. Don't make one for a one-off task, or one that only points at workspace notes: that is an index, not a skill. Check `.agents/skills/` first and extend an existing skill rather than overlap it.
+Make a skill when agents repeatedly need the same domain routing or procedure, the knowledge spans several files, or a recurring task keeps being explained from scratch. Don't make one for a one-off task, or one that only points at workspace notes: that is an index, not a skill. Compare the job, not just the proposed name, with installed core skills and active forks at the paths in the supplied skill routes (`roosta skills instructions` outside a dashboard turn), as well as custom workspace skills. Read likely matches before drafting. Reuse a matching skill by name; it does not need a workspace copy to run. If the user wants different results from an existing worker, refine its skill through its 1:1 rather than creating another worker.
 
 Ask the user only what you cannot infer: what the task is, when it should fire, what good output looks like, and whether a script would make it deterministic.
 

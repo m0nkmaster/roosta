@@ -3165,6 +3165,8 @@ def test_hire_chat_item_sets_up_a_new_worker_through_write_a_skill():
     assert item["persistent"] is True
     voice = item["voice"]
     assert "write-a-skill" in voice and "scheduled-worker.md" in voice
+    # Hiring must consult the Workers catalogue, not just the workspace skill directory.
+    assert "/api/skills/unscheduled" in voice
     assert ".roosta/tasks.yaml" in voice and "only after" in voice
     assert "never put a schedule in the skill" in voice
     for bad in ("hire:xyz", "hire:0123456789AB", "hire:0123456789abc", "chat:0123456789ab", ""):

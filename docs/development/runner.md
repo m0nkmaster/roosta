@@ -224,8 +224,10 @@ return `<task-output>` JSON with `summary`, `status` and `details`.
   API keep saying task. Each row has a 1:1 chat button (the same `worker:<task id>` thread the Office
   dossier opens, question prefilled, never sent); **New worker** opens `/assistant?item=hire`, which
   mints a `hire:<12 hex>` chat where `hire_chat_item`'s `voice` has the actor follow `write-a-skill`
-  and its scheduled-worker reference, writing the SKILL.md and then the `tasks.yaml` entry only after
-  the user agrees to each
+  and its scheduled-worker reference. It checks the schedule and the same unscheduled-skill catalogue
+  as Workers before drafting. An existing worker can be coached in its 1:1; an unscheduled match can
+  be hired by skill name without copying or rewriting it. Only a distinct job needs a new skill.
+  Skill edits and new schedule entries still need the user's agreement.
 
 - **Tasks are configured from the Workers page.** Each task's drawer holds one settings form - name,
   Office nickname, description, schedule (every N minutes/hours/days or daily at HH:MM; every

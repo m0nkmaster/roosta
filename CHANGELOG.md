@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.31.1 - 2026-12-04
+
+- New worker checks built-in and workspace skills before proposing a new one. If a worker already does the job, the hiring chat points you to its 1:1.
+
 ## 0.31.0 - 2026-12-04
 
 - In Telegram, send /start for a home screen with buttons: triage the inbox with Done and Snooze, check workers and their latest results, pick up any chat or inbox conversation, and browse projects and documents.
