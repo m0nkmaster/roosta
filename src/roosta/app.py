@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from roosta import attachments, commands, document_editor, telegram, telegram_commands, updates
+from roosta import attachments, commands, document_editor, teams, telegram, telegram_commands, updates
 from roosta import connectors as connectors_mod
 from roosta import cli, paths, profile, skills
 from roosta import __version__
@@ -104,6 +104,7 @@ CHAT_IDEAS_FILE = ASSISTANT_DIR / "chat-ideas.json"
 
 chat_router: ChatRouter | None = None  # set in lifespan once the AI backend is available
 telegram_task: asyncio.Task | None = None
+teams_task: asyncio.Task | None = None
 shutting_down = False
 
 
@@ -157,8 +158,7 @@ def begin_shutdown() -> list[asyncio.Task]:
     global shutting_down
     shutting_down = True
     jobs = chat_router.begin_shutdown() if chat_router is not None else []
-    if telegram_task is not None:
-        jobs.append(telegram_task)
+    jobs += [task for task in (telegram_task, teams_task) if task is not None]
     for task in jobs:
         if not task.cancelling():
             task.cancel()
@@ -192,7 +192,7 @@ async def lifespan(app: FastAPI):
 
 @asynccontextmanager
 async def running_app(app: FastAPI):
-    global chat_router, telegram_task, shutting_down
+    global chat_router, telegram_task, teams_task, shutting_down
     for move in await asyncio.to_thread(skills.migrate, paths.CORE_SKILLS_DIR, paths.WORKSPACE):
         log.info("Skill migration: %s", move)
     activity.compact()  # before runner.start(), so no spawn is appending
@@ -209,6 +209,7 @@ async def running_app(app: FastAPI):
         office = telegram_commands.Office(paths.WORKSPACE, runner, board, activity, live_lanes,
                                           chat_context, ARCHIVED_CHATS_FILE)
         telegram_task = telegram.start(paths.WORKSPACE, chat_router, history_store, office)
+        teams_task = teams.start(paths.WORKSPACE, chat_router, history_store, office)
     try:
         yield
     finally:
@@ -223,7 +224,7 @@ async def running_app(app: FastAPI):
         finally:
             await asyncio.gather(*jobs, return_exceptions=True)
             await ai_backend.stop_all()
-            chat_router = telegram_task = None
+            chat_router = telegram_task = teams_task = None
             shutting_down = False
 
 

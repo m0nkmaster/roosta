@@ -41,8 +41,56 @@ def selectable(item_id) -> bool:
             and item_id not in {SETUP_ITEM_ID, AI_SETUP_ITEM_ID} and not item_id.startswith(HIRE_CHAT_PREFIX))
 
 
+class Binding:
+    """The selected chat and its crash-safe claim, shared by the Telegram and Teams transports.
+
+    A subclass is a dataclass with `item`, `pending`, `switch_failed`, `message_key` and `new_item`.
+    """
+    channel = "Telegram"
+    opening = NEW_CHAT
+
+    def finish(self, path, *, item=None, switch_failed=False):
+        finished = replace(self, item=self.item if item is None else item, pending=None,
+                           switch_failed=switch_failed)
+        paths.write_json(path, asdict(finished))
+        self.item = finished.item
+        self.switch_failed = finished.switch_failed
+        self.pending = None
+
+    async def open_new(self, history, path):
+        item = self.pending["new_item"]
+        entries = history.read(item, strict=True)
+        setup = None
+        if not entries:
+            setup = await ai_runtime.cancellable_readiness(ai_setup_item)
+            entries = history.read(item, strict=True)
+        if entries:
+            if entries[0]["role"] != "assistant" or entries[0]["text"] != self.opening:
+                raise ValueError(f"Proposed {self.channel} chat is missing its opening")
+            # The opening survived an interruption before the binding write.
+            self.finish(path, item=item)
+            return
+        if setup:
+            notice = f"{setup['title']} in Settings → AI connections, then send /new to start the chat."
+            rejected = replace(self, pending={"new_rejected": notice})
+            paths.write_json(path, asdict(rejected))
+            self.pending = rejected.pending
+            return notice
+        history.append(item, "assistant", self.opening, require_empty=True)
+        self.finish(path, item=item)
+
+    async def recover(self, history, path):
+        if self.pending is not None and "new_item" in self.pending:
+            return await self.open_new(history, path)
+        if self.pending is not None:
+            if "new_rejected" in self.pending:
+                return self.pending["new_rejected"]
+            history.append(self.pending["item"], "user", self.pending["text"], telegram_message_key=self.message_key)
+            self.finish(path, item=self.item or self.pending["item"])
+
+
 @dataclass
-class State:
+class State(Binding):
     user: int
     since: int
     offset: int = 0
@@ -92,14 +140,6 @@ class State:
                 raise ValueError("Invalid pending Telegram message")
         return state
 
-    def finish(self, path, *, item=None, switch_failed=False):
-        finished = replace(self, item=self.item if item is None else item, pending=None,
-                           switch_failed=switch_failed)
-        paths.write_json(path, asdict(finished))
-        self.item = finished.item
-        self.switch_failed = finished.switch_failed
-        self.pending = None
-
     @property
     def message_key(self):
         identity = f"{self.user}:{self.pending['message_id']}".encode()
@@ -109,37 +149,6 @@ class State:
     def new_item(self):
         identity = f"/new:{self.user}:{self.last_private_message}".encode()
         return "chat:" + hmac.digest(bytes.fromhex(self.replay_secret), identity, "sha256").hex()[:12]
-
-    async def open_new(self, history, path):
-        item = self.pending["new_item"]
-        entries = history.read(item, strict=True)
-        setup = None
-        if not entries:
-            setup = await ai_runtime.cancellable_readiness(ai_setup_item)
-            entries = history.read(item, strict=True)
-        if entries:
-            if entries[0]["role"] != "assistant" or entries[0]["text"] != NEW_CHAT:
-                raise ValueError("Proposed Telegram chat is missing its opening")
-            # The opening survived an interruption before the binding write.
-            self.finish(path, item=item)
-            return
-        if setup:
-            notice = f"{setup['title']} in Settings → AI connections, then send /new to start the chat."
-            rejected = replace(self, pending={"new_rejected": notice})
-            paths.write_json(path, asdict(rejected))
-            self.pending = rejected.pending
-            return notice
-        history.append(item, "assistant", NEW_CHAT, require_empty=True)
-        self.finish(path, item=item)
-
-    async def recover(self, history, path):
-        if self.pending is not None and "new_item" in self.pending:
-            return await self.open_new(history, path)
-        if self.pending is not None:
-            if "new_rejected" in self.pending:
-                return self.pending["new_rejected"]
-            history.append(self.pending["item"], "user", self.pending["text"], telegram_message_key=self.message_key)
-            self.finish(path, item=self.item or self.pending["item"])
 
 
 def account(workspace, user):
@@ -392,7 +401,6 @@ async def process(message, state, workspace, router, history, api, office=None):
         return
     text, command_text, sent_at = message
     new = command_text == "/new"
-    context = None
     formatted = False
     if command_text == "reply":
         answer = "Send a standalone message. Roosta cannot route Telegram replies."
@@ -414,21 +422,26 @@ async def process(message, state, workspace, router, history, api, office=None):
             await send_rejection(api, state, path, notice)
             return
         answer = NEW_CHAT
-    elif state.switch_failed:
-        answer = "The chat switch failed. Send /new to start a chat before resending your message."
-    elif state.item and not (context := chat_context(state.item, office)):
-        answer = "That conversation is no longer available. Send /chats or /inbox to pick another, or /new."
-    elif ((not state.item or not router.sessions.has_item(state.item))
-          and (setup := await ai_runtime.cancellable_readiness(ai_setup_item))):
-        answer = f"{setup['title']} in Settings → AI connections and resend your message."
     else:
-        if not state.item:
-            item = state.pending["item"] if state.pending else "chat:" + uuid.uuid4().hex[:12]
-            paths.write_json(skills.local(workspace, STATE), {**asdict(state), "item": item})
-            state.item = item
-        answer = await reply(router, state, text, history, context)
-        formatted = True
+        answer, formatted = await chat_reply(state, skills.local(workspace, STATE), text, router, history, office)
     await send(api, state.user, answer, markdown=formatted)
+
+
+async def chat_reply(state, path, text, router, history, office):
+    """The answer to plain text in the selected conversation, and whether it is model Markdown."""
+    if state.switch_failed:
+        return "The chat switch failed. Send /new to start a chat before resending your message.", False
+    context = None
+    if state.item and not (context := chat_context(state.item, office)):
+        return "That conversation is no longer available. Send /chats or /inbox to pick another, or /new.", False
+    if ((not state.item or not router.sessions.has_item(state.item))
+            and (setup := await ai_runtime.cancellable_readiness(ai_setup_item))):
+        return f"{setup['title']} in Settings → AI connections and resend your message.", False
+    if not state.item:
+        item = state.pending["item"] if state.pending else "chat:" + uuid.uuid4().hex[:12]
+        paths.write_json(path, {**asdict(state), "item": item})
+        state.item = item
+    return await reply(router, state, text, history, context), True
 
 
 async def process_tap(tap, state, workspace, router, history, api, office=None):

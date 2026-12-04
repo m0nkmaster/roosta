@@ -1,7 +1,7 @@
-"""Telegram screens: a home view, inbox triage, workers, chats and workspace documents.
+"""Chat screens for Telegram and Teams: a home view, inbox triage, workers, chats and documents.
 
-Each command or button tap returns a `Screen`: Telegram HTML plus inline buttons. Lists
-are buttons, so the user taps through instead of typing references. Button data carries
+Each command or button tap returns a `Screen`: Telegram HTML plus buttons, which Teams shows
+as numbered choices. Lists are buttons, so the user picks instead of typing references. Button data carries
 a short typed reference derived from the target's stable ID, so a stale button can only
 reach the same target or nothing. Only Done, Snooze and choosing a conversation change
 anything, and none of them starts an AI turn or a worker.
@@ -300,7 +300,7 @@ def resolve(raw: str, office, router, history, states) -> tuple[str | None, list
 
 
 def chosen(target, office, router, history, items) -> Screen:
-    """Make `target` the Telegram chat, after checking it still resolves to the same conversation."""
+    """Make `target` the selected chat, after checking it still resolves to the same conversation."""
     context = office.chat_item(target) if target else None
     if context is None or context["id"] != target:
         return Screen("That conversation isn't available any more.",
@@ -346,7 +346,7 @@ def home(state, office, router, history) -> Screen:
 
 def chat_line(state, router, history, items) -> str:
     if not state.item:
-        return "No Telegram chat yet. Send a message to start one."
+        return f"No {state.channel} chat yet. Send a message to start one."
     return f"Chatting in <i>{esc(title(state.item, router, history, items))}</i>"
 
 
@@ -393,10 +393,10 @@ def item(target, router, history, active) -> Screen:
     return Screen("\n".join(lines), rows + [[button("‹ Inbox", "i:1")]])
 
 
-def close(target, office, states) -> Screen:
+def close(target, office, states, channel) -> Screen:
     name = clip(target.get("title") or "Item", 90)
     try:
-        office.board.mark_handled(target["id"], f"Closed by {profile.load().user} from Telegram", target)
+        office.board.mark_handled(target["id"], f"Closed by {profile.load().user} from {channel}", target)
     except (OSError, ValueError):
         return Screen(f"Could not close {esc(name)}. Try again in the Roosta app.", [[button("‹ Inbox", "i:1")]])
     note = f"✓ Closed <b>{esc(name)}</b>. Its conversation stays in Chats."
@@ -496,7 +496,7 @@ def chats(state, office, router, history, page, query="") -> Screen:
         text = f"No chats match {esc(query)}." if query else "No chats yet. Send a message to start one."
         return Screen(text, [[button("‹ Home", "h")]])
     header = f"<b>Chats</b> · {len(entries)}" + (f" matching {esc(query)}" if query else "")
-    header += "\n▶ marks your Telegram chat." if state.item else ""
+    header += f"\n▶ marks your {state.channel} chat." if state.item else ""
     if query:  # button data cannot carry the query, so a search shows one page
         rows = [[entry] for entry in entries[:PAGE]]
         header += "\nAdd words to narrow it." if len(entries) > PAGE else ""
@@ -506,7 +506,7 @@ def chats(state, office, router, history, page, query="") -> Screen:
 
 
 def conversation(target, state, router, history, items, page) -> Screen:
-    """Recent messages, newest page first. Reading never changes the Telegram chat."""
+    """Recent messages, newest page first. Reading never changes the selected chat."""
     key = conversation_ref(target)
     entries = excerpt(history.read(target), 10_000)[::-1]
     page, pages = window(len(entries), page, 6)
@@ -515,7 +515,7 @@ def conversation(target, state, router, history, items, page) -> Screen:
     lines += ["", *shown] if shown else ["No messages yet."]
     rows = moves(f"hs:{key}", page, pages, "‹ Newer", "Older ›")
     if target == state.item:
-        lines.append("\nThis is your Telegram chat.")
+        lines.append(f"\nThis is your {state.channel} chat.")
     else:
         rows.append([button("💬 Continue here", f"go:{key}")])
     return Screen("\n".join(lines), rows + [[button("‹ Chats", "c:1")]])
@@ -639,7 +639,7 @@ async def command(name: str, args: list[str], state, office, router, history, se
     if name in {"/chat", "/history"}:
         if name == "/history" and not args:
             if not state.item:
-                return Screen("No Telegram chat yet. Send a message to start one.")
+                return Screen(f"No {state.channel} chat yet. Send a message to start one.")
             return conversation(state.item, state, router, history, [], 1)
         return await typed_conversation(name, words, state, office, router, history, states)
     cat = await catalogue(office)
@@ -682,7 +682,7 @@ def item_command(name, args, state, office, router, history, states, sent_at) ->
     if name == "/item":
         return item(target, router, history, active)
     if name == "/done":
-        return close(target, office, states)
+        return close(target, office, states, state.channel)
     # Count from the message's own time so a replayed update parks the item until the same moment.
     return park(target, datetime.fromtimestamp(sent_at, timezone.utc) + duration, office, states)
 
@@ -732,7 +732,7 @@ async def tap(data: str, state, office, router, history) -> Screen:
         if verb == "it":
             return item(target, router, history, active)
         if verb == "dn":
-            return close(target, office, states)
+            return close(target, office, states, state.channel)
         if len(args) != 2 or args[1] not in PRESETS:
             return Screen(EXPIRED)
         return park(target, datetime.fromisoformat(snooze_deadline(PRESETS[args[1]])), office, states)

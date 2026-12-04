@@ -290,6 +290,20 @@ Disconnect **before moving or renaming the workspace**, then configure again at 
 
 Roosta records each incoming update before running it. If delivery fails or the server stops mid-turn, check the conversation in Chats before deciding whether to resend. Messages sent before configuration are ignored.
 
+## Private chat from Teams
+
+If you use Microsoft Teams, your **Notes to self** chat (your own name at the top of Chat) can be another way into Roosta Chats, with no bot to register. Roosta reads and posts there as you through the `msteams` CLI, so set up the Teams connector first and check that `msteams status` works in a terminal. The local Roosta server needs to be running.
+
+1. Stop this workspace's server (quit Roosta desktop if it runs the server).
+2. Run `roosta teams configure --workspace /path/to/workspace`. Messages already in Notes to self are ignored.
+3. Start Roosta, open Notes to self in Teams on any device and send `/start`.
+
+Menus number their choices: reply `1`, `2` and so on to pick one. Numbers only pick from the most recent menu. After a chat reply, a bare number goes to the conversation. Commands are the same as Telegram's. If the Teams compose box takes over a slash, start the command with `!` instead, for example `!inbox`. Item links such as Teams, Jira and pull request URLs appear under the menu. Approve actions in the Roosta app.
+
+Roosta's messages appear as yours, because Teams posts them from your account. Roosta records the ID of each post so it never answers itself. If the server stops during a post, a message you send in the following minute may be ignored, so resend it. Edits, files and images are ignored. If Teams asks you to sign in again, run `msteams login`; the server picks it up within a minute.
+
+`roosta teams status` shows whether Teams is connected. To stop, stop the server and run `roosta teams disconnect`. Your conversations stay in Chats.
+
 ## Develop
 
 **From a local checkout**, to work on Roosta:
