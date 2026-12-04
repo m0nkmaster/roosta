@@ -360,6 +360,11 @@ def main(argv: list[str] | None = None) -> int:
         if action == "configure":
             command.add_argument("--user-id", type=int, required=True)
 
+    teams_parser = sub.add_parser("teams", help="manage private chat from your Teams Notes to self")
+    actions = teams_parser.add_subparsers(dest="action", required=True)
+    for action in ("configure", "status", "disconnect"):
+        actions.add_parser(action).add_argument("--workspace", type=Path)
+
     p_service = sub.add_parser("service", help="run the assistant as a background service")
     service_sub = p_service.add_subparsers(dest="action", required=True)
     p_install = service_sub.add_parser("install")
@@ -428,6 +433,11 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["ROOSTA_WORKSPACE"] = str(workspace)
         from roosta.telegram import command
         return command(args.action, workspace, getattr(args, "user_id", None))
+    if args.command == "teams":
+        workspace = Path(args.workspace or default_workspace()).expanduser().resolve()
+        os.environ["ROOSTA_WORKSPACE"] = str(workspace)
+        from roosta.teams import command
+        return command(args.action, workspace)
     if args.command == "service":
         return service_install(Path(args.workspace), args.port)
     if args.command == "snapshot":
