@@ -89,6 +89,34 @@ The Assistant board brings together what needs you now. Workers handle recurring
 | Pulse (`/pulse`) | Explore workspace activity and review pages that need attention |
 | Custom pages (`/pages/<name>/`) | Use views Roosta builds for you with the `page-builder` skill |
 
+### Work with the board and your chats
+
+**Inbox** holds findings that need your attention; **Chats** holds conversations you start,
+including worker 1:1s and document chats. Close or snooze inbox items without losing their
+conversation. Archiving a chat hides it rather than deleting it: use Undo or restore it
+from **Settings → Recently closed chats**. A new message brings it back too.
+
+- **Commands:** open Commands in the header, or press `/` outside a text field, to
+  start a chat, run a worker, refresh the board or a project, or open a page or document.
+  A project refresh writes a derived overview without rewriting your authored notes.
+- **Use a skill once:** type `/` at the start of a chat message, choose a skill and
+  describe the task. Choosing it only binds that turn; Send starts the work. It does
+  not create a scheduled worker. Unsent drafts survive moving between pages.
+- **Bring context:** attach local files with the paperclip, paste or drag-and-drop,
+  or choose documents from Workspace. A document's **Chat about this** opens its own
+  thread. Linked Markdown can open alongside the chat, where you can edit and save it;
+  Roosta checks for intervening changes before overwriting.
+- **Manage long turns:** **More → Cancel reply** stops the displayed reply and keeps
+  its visible partial text. Navigating away does not stop it. Workers have their own
+  cancel control on Workers.
+- **Reset model context without losing the transcript:** **More → Start fresh** starts
+  a new context segment on the next message; **Continue with a summary** lets you review
+  and edit a handoff first. Both keep the same chat and visible history.
+
+External actions still require the chat's **Send/Cancel** approval controls. Approvals
+survive page reloads but not a server restart. If delivery is reported as unknown, check
+the destination before retrying; Roosta does not automatically send again.
+
 ### Skills give your workers their jobs
 
 A skill teaches a worker or chat how to do one job. **Built-in skills** (called core skills in the CLI) come with Roosta and receive updates with it. **Custom skills** are new jobs you add to your workspace; Roosta updates leave them alone. For a separate job, ask `write-a-skill` to create a skill with a distinct name, such as `client-briefing`, or write its instructions in `.agents/skills/client-briefing/SKILL.md`.
@@ -282,7 +310,7 @@ Send `/start` for the home screen: inbox and worker counts, the chat your messag
 
 Typed shortcuts take a name: `/item`, `/done`, `/snooze <name> 2h`, `/worker`, `/run`, `/project`, `/doc` and `/chat`, for example `/chat christmas`. If a name matches more than one thing, Roosta shows buttons to pick from instead of guessing. An unknown command gets a reply instead of going to chat. Replies from Roosta show formatting such as bold, lists and links.
 
-Only new private messages from the configured account are accepted. Use a plain private chat with topic mode disabled. Roosta ignores topic messages, groups, other users, bots and edits. Media and attachments stay on Telegram. Replies are plain text with link previews disabled. If desktop is already answering in the same chat, wait for it to finish and resend your message.
+Only new private messages from the configured account are accepted. Use a plain private chat with topic mode disabled. Roosta ignores topic messages, groups, other users, bots and edits. Media and attachments stay on Telegram. Replies support basic formatting, with a plain-text fallback if Telegram rejects the markup; link previews are disabled. If desktop is already answering in the same chat, wait for it to finish and resend your message.
 
 `roosta telegram status --workspace /path/to/workspace` shows the local binding. Check the server log for polling or authentication errors. To disconnect, stop the server and run `roosta telegram disconnect --workspace /path/to/workspace`. This removes the local binding and the credential stored for the current workspace path. Desktop conversations remain available. To rotate a token, revoke it with BotFather, disconnect and configure again. Disconnect can recover a damaged checkpoint if its user ID is readable. If the ID is lost, the command prints the checkpoint path and instructions for removing the credential.
 
@@ -302,7 +330,7 @@ Menus number their choices: reply `1`, `2` and so on to pick one. Numbers only p
 
 Roosta's messages appear as yours, because Teams posts them from your account. Roosta records the ID of each post so it never answers itself. If the server stops during a post, a message you send in the following minute may be ignored, so resend it. Edits, files and images are ignored. If Teams asks you to sign in again, run `msteams login`; the server picks it up within a minute.
 
-`roosta teams status` shows whether Teams is connected. To stop, stop the server and run `roosta teams disconnect`. Your conversations stay in Chats.
+`roosta teams status --workspace /path/to/workspace` shows the local binding, not a live sign-in test; use `msteams status` to check sign-in. To stop, stop the server and run `roosta teams disconnect --workspace /path/to/workspace`. Your conversations stay in Chats. As with Telegram, omitting `--workspace` uses the saved workspace, falling back to the current directory.
 
 ## Develop
 
@@ -325,7 +353,8 @@ uv venv && uv pip install -e '.[dev]'
 cd desktop && node --test
 ```
 
-Architecture, decisions and gotchas: [AGENTS.md](AGENTS.md). Release notes: [CHANGELOG.md](CHANGELOG.md).
+Architecture, code map, validation and review: [Development guide](docs/development/README.md).
+Essential coding constraints: [AGENTS.md](AGENTS.md). Release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ## Licence
 

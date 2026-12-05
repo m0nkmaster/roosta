@@ -132,8 +132,10 @@ async def msteams(tool, timeout, **flags):
         payload = json.loads(out)
     except ValueError:
         raise TeamsError(f"msteams {tool} returned unreadable output") from None
-    if not isinstance(payload, dict) or payload.get("success") is not True:
-        code = payload.get("errorCode") if isinstance(payload, dict) else ""
+    if not isinstance(payload, dict):
+        raise TeamsError(f"msteams {tool} failed (no reason)")
+    if payload.get("success") is not True:
+        code = payload.get("errorCode")
         raise TeamsError(f"msteams {tool} failed ({code or 'no reason'})", code if isinstance(code, str) else "")
     return payload
 
