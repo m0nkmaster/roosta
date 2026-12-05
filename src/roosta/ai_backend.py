@@ -402,8 +402,7 @@ async def spawn_group(*args, probe=False, cursor_run=None, **kwargs):
     owner = worker_processes.current.get()
     if owner:
         await asyncio.to_thread(owner.before_spawn)
-        if sys.platform == "linux":
-            kwargs["env"] = {**kwargs.get("env", os.environ), "ROOSTA_WORKER_RUN": owner.marker}
+        kwargs["env"] = {**kwargs.get("env", os.environ), "ROOSTA_WORKER_RUN": owner.marker}
 
     async def spawn():
         proc = await asyncio.create_subprocess_exec(*args, start_new_session=True, **kwargs)

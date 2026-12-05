@@ -26,7 +26,7 @@ if sys.platform == "darwin":
 
 
 def _darwin_process(pid):
-    # PROC_PIDUNIQIDENTIFIERINFO includes fork-time parent identity even after adoption by launchd.
+    # Parent identity survives adoption, but a subsequent exec can replace it with launchd.
     buf = ctypes.create_string_buffer(56)
     try:
         while True:
@@ -42,6 +42,35 @@ def _darwin_process(pid):
             # setsid raced this read. Sample both session and kernel identity again.
     except ProcessLookupError:
         return None
+
+
+def _darwin_environment(p):
+    """Read a verified process's initial environment, not its command-line arguments."""
+    buf = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))
+    size = ctypes.c_size_t(len(buf))
+    mib = (ctypes.c_int * 3)(1, 49, p.pid)  # CTL_KERN, KERN_PROCARGS2, PID
+    if libproc.sysctl(mib, len(mib), buf, ctypes.byref(size), None, 0) != 0:
+        return b""
+    if _darwin_process(p.pid) != p:
+        return b""  # Exit, exec or PID reuse during the read.
+    data = buf.raw[:size.value]
+    if len(data) < 4:
+        return b""
+    argc = struct.unpack_from("=i", data)[0]
+    if argc < 0:
+        return b""
+    end = data.find(b"\0", 4)  # Executable path, followed by padding.
+    if end < 0:
+        return b""
+    start = end + 1
+    while start < len(data) and data[start] == 0:
+        start += 1
+    for _ in range(argc):
+        end = data.find(b"\0", start)
+        if end < 0:
+            return b""
+        start = end + 1
+    return data[start:]
 
 
 def _runner_adopts_orphans():
@@ -260,9 +289,19 @@ class WorkerProcesses:
                 p = parent
             return None  # Orphan in a new session whose ancestry cannot be proved.
 
+        launchd = _darwin_process(1) if darwin else None
         pending = False
         for p in processes:
             verdict = ownership(p)
+            if (darwin and verdict is not True and launchd
+                    and p.parent == launchd.birth and (p.pid, p.birth) not in self.before):
+                # An orphan that execs after adoption loses its fork-time parent identity.
+                # Only an exact inherited run marker can attribute it to this run.
+                fields = set(_darwin_environment(p).split(b"\0"))
+                if f"ROOSTA_WORKER_RUN={self.marker}".encode() in fields:
+                    verdict = True
+                elif any(f"ROOSTA_WORKER_RUN={marker}".encode() in fields for marker in self.other_markers):
+                    verdict = False
             if verdict is None and not darwin:
                 # Linux loses the original PPID on reparenting. Check only ambiguous orphans.
                 try:

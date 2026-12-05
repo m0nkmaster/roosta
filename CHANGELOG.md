@@ -16,6 +16,7 @@ Record each release newest first. Bump minor for features and visible behaviour,
 - Hide the Assistant sidebar to give the conversation more room. The toggle sits at the bottom of the inbox and Roosta remembers your choice.
 - When a worker is blocked on a sign-in or package install, review the command on Workers, approve it in Terminal, and the worker retries.
 - Roosta now only listens on this computer (127.0.0.1). `roosta start --host` is gone.
+- Cancelling or timing out a run on macOS also stops helpers that start after their parent exits.
 - Bug fixes.
 
 ## 0.24.0 - 2026-11-28
