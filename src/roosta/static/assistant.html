@@ -41,8 +41,17 @@
   .rail-tabs button[aria-selected="true"]{background:var(--console-selected);color:var(--text)}
   .rail-tabs b{margin-left:.3rem;font-weight:500;color:var(--tertiary)}
   .skill-composer-host{flex:1;min-width:0}
-  .skill-options{max-height:14rem;overflow:auto}
-  .skill-composer{min-width:0;overflow-wrap:anywhere}
+  .skill-composer{min-width:0;container-type:inline-size;overflow-wrap:anywhere}
+  .skill-options{position:static;min-width:0;max-height:14rem;overflow:auto;column-gap:.75rem;
+    --tblr-dropdown-item-padding-y:.25rem;--tblr-dropdown-link-active-bg:var(--console-selected);--tblr-dropdown-link-active-color:var(--text)}
+  .skill-options:not([hidden]):not(:empty){display:grid;grid-template-columns:fit-content(55%) minmax(0,1fr) auto}
+  .skill-options .dropdown-item{display:grid;grid-column:1/-1;grid-template-columns:subgrid;column-gap:inherit;min-width:0;min-height:2rem;cursor:pointer}
+  .skill-options .dropdown-item>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .skill-composer [role="status"]:not(:empty){margin:.25rem 0}
+  @container (max-width:24rem){
+    .skill-options:not([hidden]):not(:empty){grid-template-columns:minmax(0,1fr) auto}
+    .skill-options .skill-hint{display:none}
+  }
   .ask-box{font-size:.8125rem;width:100%;margin:0 0 .6rem;resize:none;field-sizing:content;min-height:2.4rem;max-height:8rem}
   .chat-when{font-size:.65rem;color:var(--tertiary)}
   .rail-search{font-size:.8125rem;width:100%}
@@ -158,7 +167,11 @@
   .snooze-wrap{position:relative;flex-shrink:0}
   .composer-files{display:flex;flex-wrap:wrap;gap:.5rem;flex-basis:100%;min-width:0}
   .composer-files:empty{display:none}
-  .composer-files .tag{max-width:100%;min-width:0;--tblr-tag-close-size:1.5rem}
+  .composer-files .tag,.skill-composer .tag{max-width:100%;min-width:0;--tblr-tag-close-size:1.5rem}
+  .skill-pin-icon{width:.875rem;height:.875rem;flex:none;color:var(--accent)}
+  .skill-pin-detail{display:none}
+  .skill-composer .tag:has(:focus-visible){outline:2px solid var(--accent)}
+  .skill-composer .tag:has(:focus-visible)+.skill-pin-detail{display:block}
   .snooze-menu{top:calc(100% + .5rem);bottom:auto;right:0;left:auto;min-width:180px}
   #context-dialog{width:min(34rem,94vw);background:var(--tblr-bg-surface);color:var(--tblr-body-color);border:1px solid var(--tblr-border-color);border-radius:var(--tblr-border-radius);padding:1.25rem}
   .previous-conversation{margin:.75rem 0}
@@ -509,6 +522,30 @@ function draftKeys(){
   }
   // Inline skill picking is separate from the global command dialog. Bindings are per draft,
   // not inferred from message text; a dismissed slash is always ordinary text.
+  // Picker copy for installed skills only; independent skills and forks describe themselves.
+  const installedHints = new Map(Object.entries({
+    assistant: 'Keep the board focused on what needs your attention',
+    'chat-ideas': 'Suggest conversations based on your current work',
+    connectors: 'Connect a tool or fix its sign-in',
+    'page-builder': 'Build or change a workspace dashboard page',
+    'project-refresh': 'Update a project overview from its linked sources',
+    'roosta-engineer': 'Improve your pages, workers and skills using feedback',
+    setup: 'Set up your profile, tools and starter workers',
+    'skill-auditor': 'Review your skills and fill gaps in what they can do',
+    'workspace-gardener': 'Tidy notes, merge duplicates and connect related work',
+    'workspace-learner': 'Turn lessons from recent chats into workspace updates',
+    'workspace-new-project': 'Start a project with a folder and README',
+    'write-a-skill': 'Create a skill or refine an existing one',
+  }));
+  function skillOrigin(source) {
+    if (typeof source !== 'string') return '';
+    if (source === 'installed') return 'Roosta';
+    if (source === 'workspace fork') return 'Workspace fork';
+    if (source.startsWith('workspace ')) return 'Workspace';
+    if (source.startsWith('user ')) return 'Global';
+    return source;
+  }
+  const hintFor = skill => (skill.source === 'installed' && installedHints.get(skill.name)) || skill.description || '';
   const bindings = new Map(), controllers = new WeakMap();
   let pickerId = 0;
   function attachSkillComposer(input, draft) {
@@ -536,7 +573,7 @@ function draftKeys(){
     const visibility = new MutationObserver(() => { if (input.hidden) close(); syncPanel(); });
     visibility.observe(input, {attributes: true, attributeFilter: ['hidden']});
     const bound = el('div', '', 'mb-2');
-    const options = el('div', '', 'list-group skill-options');
+    const options = el('div', '', 'dropdown-menu skill-options');
     options.id = 'skill-options-' + ++pickerId; options.setAttribute('role', 'listbox');
     options.setAttribute('aria-label', 'Skill suggestions');
     const notice = el('div', '', 'text-secondary small'); notice.setAttribute('role', 'status');
@@ -572,8 +609,19 @@ function draftKeys(){
         bound.append(remove); return;
       }
       if (!selected) return;
-      bound.append(el('span', selected.project ? `Project refresh: ${selected.project} ` : `Skill: ${selected.name} — ${selected.source} · ${selected.path} `));
-      const remove = el('button', selected.project ? 'Remove refresh' : 'Remove skill', 'btn btn-sm btn-ghost-secondary'); remove.type = 'button';
+      const name = selected.project ? `Refresh: ${selected.project.split('/').at(-2) || selected.project}` : '/' + selected.name;
+      const pin = el('span', '', 'tag');
+      if (!selected.project) {
+        pin.setAttribute('role', 'group'); pin.setAttribute('aria-label', 'Pinned skill');
+        pin.innerHTML = '<svg class="skill-pin-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h5V5a2.5 2.5 0 0 1 5 0v2h4v4h1a2.5 2.5 0 0 1 0 5h-1v4h-6v-2a2 2 0 0 0-4 0v2H4z"/></svg>';
+      }
+      const label = el('span', name, 'text-truncate');
+      const detail = el('small', selected.project || `${selected.source} · ${selected.path}`, 'skill-pin-detail text-secondary');
+      detail.id = options.id + '-detail';
+      label.title = `${name} — ${detail.textContent}`;
+      const remove = el('button', '', 'btn-close flex-shrink-0'); remove.type = 'button';
+      remove.title = selected.project ? `Remove project refresh: ${selected.project}` : `Remove skill ${name}`;
+      remove.setAttribute('aria-label', remove.title); remove.setAttribute('aria-describedby', detail.id);
       remove.onclick = () => {
         try {
           if (draft === 'new-chat-box' && refreshRailDraft()) return;
@@ -582,7 +630,9 @@ function draftKeys(){
         } catch { storageNotice(); return; }
         clearBinding(); showBound(); input.focus();
       };
-      bound.append(remove);
+      pin.append(label);
+      if (!selected.project) pin.append(el('small', skillOrigin(selected.source), 'text-secondary text-nowrap'));
+      pin.append(remove); bound.append(pin, detail);
     }
     function highlight() {
       [...options.children].forEach((node, i) => {
@@ -618,16 +668,21 @@ function draftKeys(){
         const result = await json('/api/commands/targets');
         if (request !== token || !active || !input.isConnected || !query()) return;
         const filter = (match[1] || '').toLowerCase();
-        choices = result.skills.filter(s => `${s.name} ${s.description} ${s.source} ${s.path}`.toLowerCase().includes(filter));
+        const names = new Set(), duplicates = new Set();
+        for (const {name} of result.skills) { if (names.has(name)) duplicates.add(name); names.add(name); }
+        choices = result.skills.filter(s => `${s.name} ${hintFor(s)} ${s.description} ${s.source} ${s.path}`.toLowerCase().includes(filter));
         cursor = 0; options.replaceChildren(); options.hidden = false; input.setAttribute('aria-expanded', 'true');
         choices.forEach((choice, i) => {
-          const option = el('div', '', 'list-group-item list-group-item-action');
+          const option = el('div', '', 'dropdown-item');
           option.id = options.id + '-' + i; option.setAttribute('role', 'option');
-          option.append(el('strong', choice.name), el('small', choice.description, 'd-block'),
-            el('small', `${choice.source} · ${choice.path}`, 'd-block text-secondary'));
+          const name = '/' + choice.name, hint = hintFor(choice), source = duplicates.has(choice.name) ? choice.source : '';
+          option.title = [name, source, hint].filter(Boolean).join(' — ');
+          option.setAttribute('aria-label', option.title);
+          option.append(el('strong', name), el('small', hint, 'skill-hint text-secondary'));
+          if (source) option.append(el('small', source, 'text-secondary'));
           option.onmousedown = e => e.preventDefault(); option.onclick = () => select(choice); options.append(option);
         });
-        notice.textContent = choices.length ? '↑/↓ navigate · Enter/Tab choose · Escape dismiss · Send runs the selected skill' : 'No matching skills. Escape keeps literal text.';
+        notice.textContent = choices.length ? '↑↓ move · Tab or Enter choose · Esc close' : 'No matching skills. Escape keeps literal text.';
         highlight();
       } catch (error) { if (request === token && active) notice.textContent = error.message; }
     }

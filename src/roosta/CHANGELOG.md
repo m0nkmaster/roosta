@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.31.2 - 2026-12-05
+
+- The in-chat `/` picker shows one skill per line, with a short hint when there’s room and source labels for duplicate names.
+- Choosing a skill pins a removable tag with a puzzle-piece icon and its origin: Roosta, Workspace, Workspace fork or Global. Hover over its name or tab to the remove button for the exact file path.
+
 ## 0.31.1 - 2026-12-04
 
 - New worker checks built-in and workspace skills before proposing a new one. If a worker already does the job, the hiring chat points you to its 1:1.

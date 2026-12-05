@@ -115,9 +115,12 @@ focus inside. Escape/Cancel restores focus and preserves drafts. Confirmation vi
 or action button. Editable content, pasted paths, URLs, code and IME composition retain their slashes.
 
 A typed initial `/` in either Assistant composer instead opens an inline skill list from the same
-canonical catalogue. The slash/query stays in the textarea with focus; name, description, source and
-exact path distinguish independent copies. Arrows navigate; Enter/Tab bind a choice without sending
-and remove only the query prefix, preserving task text, uploads and context. A visible removable binding
+canonical catalogue. Each skill gets one row: `/name` and a muted hint (chooser copy for installed skills,
+otherwise the skill's description). Hints truncate, then hide in narrow composers. Only duplicate names show
+an inline source label. The slash/query stays in the textarea with focus. Arrows navigate; Enter/Tab bind a choice without sending
+and remove only the query prefix, preserving task text, uploads and context. The selected `/name` appears as
+an attachment-style tag with a puzzle-piece icon and its catalogue origin (Roosta, Workspace, Workspace fork or Global).
+Hover the name or keyboard-focus its remove button for the exact source and path. The binding
 persists with the conversation draft across tabs and Workspace visits. Assistant owns the inline picker and confirmed handoff receiver so both work even if the global Commands script fails to load. Removing the binding or an accepted send clears it. Only normal Send (or the normal Enter send shortcut after selection)
 invokes it once for that turn. A rejected invocation keeps its task, skill and pending uploads for retry.
 Before opening the destination, rail Send reconciles pending bound writes and checks the saved task and skill. A conflict shows the peer draft in the rail, keeps the local edit in a persistent notice and waits for another Send. The destination keeps a recorded failure with the draft when board history is unavailable. Retry there

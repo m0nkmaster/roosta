@@ -15,8 +15,9 @@ def fixture_page(tmp_path, handoff=False, pending=False, project=False, without_
         'workers': [{'id': 'gardener', 'name': 'Garden keeper', 'skill': 'workspace-gardener', 'status': 'idle'},
                     {'id': 'assistant', 'name': 'Assistant', 'skill': 'assistant', 'status': 'running'}],
         'skills': [{'id': 'local', 'name': 'research', 'source': 'workspace .agents', 'path': '/workspace/.agents/skills/research/SKILL.md', 'description': 'Research locally', 'preferred': True},
-                   {'id': 'user', 'name': 'research', 'source': 'user .agents', 'path': '/home/.agents/skills/research/SKILL.md', 'description': 'Research from user installation', 'preferred': False},
-                   {'id': 'atlas', 'name': 'atlas.v2', 'source': 'workspace .agents', 'path': 'atlas.v2/SKILL.md', 'description': 'Atlas'}],
+                   {'id': 'user', 'name': 'research', 'source': 'user .agents', 'path': '/home/.agents/skills/research/SKILL.md', 'description': 'Find sources and synthesise results. ' * 16, 'preferred': False},
+                   {'id': 'atlas', 'name': 'atlas.v2', 'source': 'workspace .agents', 'path': 'atlas.v2/SKILL.md', 'description': 'Atlas'},
+                   {'id': 'board', 'name': 'assistant', 'source': 'installed', 'path': '/package/assistant/SKILL.md', 'description': 'Emits task output'}],
         'projects': [{'name': 'Pilot', 'path': 'projects/pilot/README.md', 'kind': 'Project', 'owner': 'project-refresh', 'output': 'projects/pilot/refresh.md'}],
         'documents': [{'name': 'Pilot', 'path': 'projects/pilot/README.md', 'kind': 'Document'}, {'name': 'Plan', 'path': 'notes/plan.md', 'kind': 'Document'}],
     }
@@ -101,6 +102,8 @@ document.addEventListener('load',async event=>{
   composer.value='/tmp/file';composer.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertFromPaste'}));check(!q('dialog').open,'Pasted path preserved');
   composer.value='/';composer.focus();composer.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));await settle();
   check(!q('dialog').open && composer.getAttribute('aria-expanded')==='true','Leading composer slash opens inline skills, not modal');
+  const boardOption=[...document.getElementById(composer.getAttribute('aria-controls')).children].find(row=>row.textContent.startsWith('/assistant'));
+  check(boardOption?.textContent.includes('what needs your attention')&&!boardOption.textContent.includes('installed'),'Installed skill shows a chooser hint, not routing metadata');
   key(composer,'Escape');check(composer.value==='/' && document.activeElement===composer,'Cancel restores composer and literal slash');
   type(composer,'/literal message');q('#send-message').click();await settle();
   check(requests.some(r=>r.url==='/api/board/chat'&&r.body.message==='/literal message'&&!r.body.invocation),'Literal slash is sent unchanged');
@@ -117,13 +120,18 @@ document.addEventListener('load',async event=>{
     check(options().children.length===2,'Latest async filter wins');
     type(node,'/not-found');await settle();
     const beforeLoading=requests.length;key(node,'Enter');
-    check(requests.length===beforeLoading&&!panel().textContent.includes('Skill: research'),'Enter while loading cannot choose stale results or send');
+    check(requests.length===beforeLoading&&!roostaSkillComposers.for(node).selected(),'Enter while loading cannot choose stale results or send');
     targetWaiters.pop()();await settle();delayTargets=false;
     while(targetWaiters.length){targetWaiters.pop()();await settle();}
     check(options().children.length===0,'Stale async response cannot replace latest query');
     type(node,'/rese');await settle();
     check(options().textContent.includes('workspace .agents')&&options().textContent.includes('user .agents'),'Duplicate names display both sources');
-    check(options().textContent.includes('Research locally')&&options().textContent.includes('/home/.agents/skills/research/SKILL.md'),'Descriptions and exact paths visible');
+    const rows=[...options().children];
+    check(options().textContent.includes('Research locally')&&!options().textContent.includes('SKILL.md'),'Custom hints stay available without exposing paths in rows');
+    check(rows.every(row=>row.getBoundingClientRect().height<=34 && row.scrollWidth<=row.clientWidth),'Even long descriptions fit a single compact row');
+    const hint=rows[1].querySelector('.skill-hint');
+    if(options().clientWidth<=384)check(!hint.getClientRects().length&&rows[1].innerText.includes('user .agents'),'Narrow picker drops hints but keeps source distinctions');
+    else check(hint.clientWidth>0 && hint.scrollWidth>hint.clientWidth,'Wide picker truncates long hints inline');
     check(document.activeElement===node,'Filtering keeps composer focus');
     check(options().getBoundingClientRect().right<=innerWidth&&node.getBoundingClientRect().width>100,'Inline suggestions and textarea fit the viewport');
     const beforeInline=requests.filter(r=>r.url==='/api/board/chat').length;
@@ -138,8 +146,15 @@ document.addEventListener('load',async event=>{
     key(node,mode==='existing'?'Tab':'Enter');await settle();
     check(requests.filter(r=>r.url==='/api/board/chat').length===beforeInline,'Choosing never sends');
     check(node.value==='Preserve my task\nwith details','Selection preserves task text');
-    check(panel().textContent.includes('Skill: research — user .agents'),'Bound exact source displayed');
     check(document.activeElement===node&&node.getAttribute('aria-expanded')==='false','Selection retains composer focus');
+    const pin=panel().querySelector('[aria-label="Pinned skill"]');
+    check(pin?.firstElementChild.matches('svg[aria-hidden="true"]') && /\/research\s*Global$/.test(pin.innerText),'Pinned user skill shows an icon, name and Global origin');
+    check(!panel().innerText.includes(sample.skills[1].path),'File path stays out of the composer at rest');
+    const remove=panel().querySelector('button[aria-label="Remove skill /research"]');
+    check(remove && panel().querySelector('[title]').title.includes(sample.skills[1].path),'Pin exposes its exact path on hover and names its remove action');
+    remove.focus();
+    check(panel().innerText.includes('user .agents')&&panel().innerText.includes(sample.skills[1].path),'Keyboard focus reveals which copy is pinned');
+    node.focus();
     if(mode==='existing'){
       check(contextFor(activeId)[0]==='notes/plan.md'&&pendingUploads(activeId)[0].id==='abcdef012345','Binding preserves attachments and context');
       const trip=new URL(q('#attach-files').href);
@@ -155,7 +170,7 @@ document.addEventListener('load',async event=>{
       // Re-rendering a conversation preserves its task and explicit source choice.
       openItem(activeId);await settle();
       const restored=q('#input');
-      check(restored.value==='Preserve my task\nwith details'&&restored.previousElementSibling.textContent.includes('user .agents'),'Draft and binding survive rerender');
+      check(restored.value==='Preserve my task\nwith details'&&/\/research\s*Global$/.test(restored.previousElementSibling.innerText.trim()),'Draft and binding survive rerender');
       // Exercise dismissal on the current controller as well as restoration on the previous one.
       restored.previousElementSibling.querySelector('button').click();
       restored.value='/';restored.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText'}));
@@ -187,6 +202,7 @@ document.addEventListener('load',async event=>{
     const beforeDotted=requests.length;
     key(fresh,'Enter');
     check(requests.length===beforeDotted&&roostaSkillComposers.for(fresh).selected()?.id==='atlas','Enter binds dotted skill on next send without an empty input event');
+    check(fresh.previousElementSibling.innerText.includes('Workspace'),'Workspace skill is labelled on its pin');
     const sentUpload={id:'abcdef012346',name:'sent.txt'}, laterUpload={id:'abcdef012347',name:'later.txt'};
     if(mode==='existing')setPendingUploads(activeId,[sentUpload]);
     holdChat=true;sendButton.click();
@@ -219,6 +235,12 @@ document.addEventListener('load',async event=>{
     }
     type(editable,'');editable.value='/';editable.dispatchEvent(new InputEvent('input',{bubbles:true,data:'/',inputType:'insertText',isComposing:true}));await settle();
     check(editable.getAttribute('aria-expanded')==='false','IME does not activate suggestions');
+  }
+  const currentField=q('#input'), currentPicker=roostaSkillComposers.for(currentField);
+  for (const [source,origin] of [['installed','Roosta'],['workspace fork','Workspace fork']]) {
+    currentPicker.bind({...sample.skills.find(skill=>skill.name==='assistant'),source});
+    check(currentField.previousElementSibling.innerText.trim().endsWith(origin),'Bundled and forked pins identify their respective owners');
+    currentField.previousElementSibling.querySelector('button').click();
   }
   // The pane was rerendered during inline interaction; use its current composer below.
   type(q('#input'),'Keep this cancellation draft');

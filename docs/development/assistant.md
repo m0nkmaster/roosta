@@ -242,7 +242,7 @@ not be saved, replay reports that uncertainty and leaves the draft in place.
 A changed submission using a recorded token returns 409. Editing a known failed task uses its pre-dispatch retry token when available or a fresh binding token when the text changes.
 Any explicit invocation during an active turn returns 409 instead of queuing,
 including concurrent double activation after catalogue IO. The inline composer binds an exact catalogue
-ID without sending, displays a removable source/file label, and dispatches only through normal Send.
+ID without sending, pins a removable `/name` tag with the source and file available on inspection, and dispatches only through normal Send.
 Ordinary chat messages, including leading slashes after dismissal, are never parsed as commands.
 Source/skill changes or unavailable targets return actionable errors without scheduling anything.
 The selected skill is subordinate to installed actor/output protocols and safe permissions; even
