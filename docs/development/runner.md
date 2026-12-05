@@ -24,6 +24,11 @@ files without replacing existing configuration.
   and can run whenever their own schedule fires, including alongside a writer. `is_queued()`
   reports true for a task whose trigger fired but is still waiting on the writer lock.
 
+The Telegram and Teams worker screens also offer **Run now** and `/run <name>`.
+They call the same `runner.trigger` as the Workers page, not a chat invocation, and
+leave scheduled timing, connector checks, writer locks and permissions to the runner.
+Already running or queued workers are not triggered again; ambiguous names only show choices.
+
 Workers can cancel the current execution using its activity ID. A stale ID cannot cancel a later run. A confirmed stop records `interrupted` in the cache and activity feed, releases the writer lock and leaves the poll loop on its normal schedule. Shutdown joins an already requested cancellation through its cache and Activity writes. Carried output keeps its board ordering time in `output_at` while `last_run` records the interruption. A cancelled retry preserves the prior maintenance failure and the original engineer failure card ID. Sensor health retains the last completed failure reason across retries, interruptions and cache reloads. A successful run or unchanged-input check clears that reason and advances `verified_at`. If saving the interruption fails, the endpoint returns HTTP 500, Activity reports an error, and the runner attempts to cache that error. The fallback keeps the carried feed’s original `output_at` and records the failure time in `last_failure_at` for the engineer card ID. If the cache save succeeds but the terminal activity append fails, the endpoint returns HTTP 500 and keeps the saved interruption. Interrupted activity retains the allocated provider session ID for transcript lookup. Queued manual triggers still have their own cancellation endpoint.
 
 - **Every worker runs on an AI connection.** A task's `connection:` names one; unset follows the

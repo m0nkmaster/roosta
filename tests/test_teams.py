@@ -147,6 +147,22 @@ def test_msteams_flags_and_failures(monkeypatch):
         asyncio.run(teams.msteams("thread", 5))
 
 
+@pytest.mark.parametrize("output, reason, code", [
+    ("not json", "returned unreadable output", ""),
+    ("[]", "failed (no reason)", ""),
+    ('{"success": "true"}', "failed (no reason)", ""),
+    ('{"success": false, "errorCode": 42}', "failed (42)", ""),
+])
+def test_msteams_rejects_invalid_payloads(monkeypatch, output, reason, code):
+    monkeypatch.setattr(teams, "run_command", AsyncMock(return_value=(0, output, None)))
+
+    with pytest.raises(teams.TeamsError) as failed:
+        asyncio.run(teams.msteams("thread", 5))
+
+    assert str(failed.value) == f"msteams thread {reason}"
+    assert failed.value.code == code
+
+
 def test_screens_render_as_teams_html():
     screen = Screen("<b>Plan</b>\nline one\n\n<pre>a\nb</pre>\nafter",
                     [[button("‹ Home", "h"), button("<Next>", "d:x:2")],

@@ -352,6 +352,12 @@ outdated in subsequent prompts. Legacy summaries have the same uncertain freshne
 
 ## Telegram private chat
 
+For configuration and the user-facing command tour, see [Telegram](../../README.md#private-chat-from-telegram)
+and [Teams](../../README.md#private-chat-from-teams) in the README. Both transports share
+`telegram_commands.py` screens; menu browsing needs no AI, while new conversations and
+model turns use the desktop's AI-readiness and approval boundary. They do not provide
+remote approval, attachment upload, context-reset or cancellation controls.
+
 `roosta telegram` uses the same workspace as `roosta start` when `--workspace` is omitted. Both use the saved workspace, falling back to the current directory.
 
 The optional `telegram.py` poller starts inside the server lifespan under the existing workspace runner lock. Configure and disconnect take that same lock while the server is stopped. The binding and checkpoint share one atomic JSON file in the harness-protected `.roosta/state/ai-connections/telegram.json`. The OS credential store holds the token under the resolved workspace path and authorised user ID. Configure refuses an existing keyring entry for that account. It validates the token with getMe and saves the binding before installing the token. Rollback removes the token before the binding so disconnect can finish interrupted cleanup. Disconnect before moving a workspace so the CLI can remove the credential at its original path. With no binding, startup skips the credential lookup and poll task. With a binding, the Telegram task reads the credential on a daemon thread so a pending native prompt can outlive server teardown without delaying startup or shutdown. The task owns its cancellable HTTP transport.
@@ -377,7 +383,9 @@ Only the JSON boolean true in a DONE marker confirms that the actor changed some
 
 ## Teams Notes to self
 
-`roosta teams configure|status|disconnect` manages an optional second transport, `teams.py`, which uses the signed-in `msteams` CLI to read and post in the user's own Notes to self chat (`48:notes`). It needs no bot, token, keyring entry or public address. Configure, disconnect and the lifespan start follow Telegram's runner-lock rules. The checkpoint lives in `.roosta/state/ai-connections/teams.json`. `since` is the newest Notes to self message ID (epoch milliseconds) at configure time, or the current time if that is later. Older messages are ignored.
+`roosta teams configure|status|disconnect` uses the same workspace selection as Telegram.
+Status reports the saved binding; `msteams status` checks the connector's live sign-in.
+These commands manage an optional second transport, `teams.py`, which uses the signed-in `msteams` CLI to read and post in the user's own Notes to self chat (`48:notes`). It needs no bot, token, keyring entry or public address. Configure, disconnect and the lifespan start follow Telegram's runner-lock rules. The checkpoint lives in `.roosta/state/ai-connections/teams.json`. `since` is the newest Notes to self message ID (epoch milliseconds) at configure time, or the current time if that is later. Older messages are ignored.
 
 The poller runs `msteams wait_for_reply --includeSelf` as a long poll of up to 100 seconds after `max(cursor, since)`, passing every value as `--flag=value` so message text can never read as a flag. Teams message IDs are millisecond timestamps, so the cursor orders claims the way Telegram's offset does, and an edit keeps its ID and is ignored. msteams failures back off from one to 60 seconds. Authentication failures log a reminder to run `msteams login` and keep polling, so signing in again resumes without a restart.
 
