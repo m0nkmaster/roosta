@@ -52,7 +52,9 @@
     .skill-options:not([hidden]):not(:empty){grid-template-columns:minmax(0,1fr) auto}
     .skill-options .skill-hint{display:none}
   }
-  .ask-box{font-size:.8125rem;width:100%;margin:0 0 .6rem;resize:none;field-sizing:content;min-height:2.4rem;max-height:8rem}
+  .ask-field{position:relative;margin:0 0 .6rem}
+  .ask-send{--tblr-btn-padding-y:.25rem;position:absolute;inset-inline-end:.4rem;bottom:.4rem}
+  .ask-box{font-size:.8125rem;width:100%;padding-inline-end:2.75rem;resize:none;field-sizing:content;min-height:2.4rem;max-height:8rem}
   .chat-when{font-size:.65rem;color:var(--tertiary)}
   .rail-search{font-size:.8125rem;width:100%}
   .rail{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:.35rem 0 1rem}
@@ -270,8 +272,9 @@
       <div class="rail-tabs" role="tablist" aria-label="Rail">
         <button type="button" role="tab" id="tab-inbox" data-tab="inbox" aria-selected="true">Inbox<b id="inbox-count"></b></button>
         <button type="button" role="tab" id="tab-chats" data-tab="chats" aria-selected="false">Chats</button></div>
-      <textarea id="ask-box" class="form-control ask-box" hidden placeholder="Ask anything…" aria-label="Start a new chat"></textarea>
-      <button id="send-new-chat" type="button" class="btn btn-primary btn-sm mb-2" hidden>Send</button>
+      <div class="ask-field" id="ask-field" hidden>
+        <textarea id="ask-box" class="form-control ask-box" placeholder="Ask anything…" aria-label="Start a new chat"></textarea>
+        <button id="send-new-chat" type="button" class="btn btn-primary btn-sm btn-icon ask-send" aria-label="Send" title="Send"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></div>
       <input id="search" class="form-control rail-search" type="search" autocomplete="off" placeholder="Search inbox…" aria-label="Search the rail">
 
     </div>
@@ -1528,8 +1531,7 @@ function renderRail(){
   const rail=document.getElementById('rail');
   document.getElementById('inbox-count').textContent=items.length?String(items.length):'';
   document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===railTab)));
-  document.getElementById('ask-box').hidden=railTab!=='chats';
-  document.getElementById('send-new-chat').hidden=railTab!=='chats';
+  document.getElementById('ask-field').hidden=railTab!=='chats';
   searchInput.placeholder=railTab==='chats'?'Search chats…':'Search inbox…';
   if(railTab==='chats'){ rail.innerHTML=renderChats(); return; }
   let html=`<div class="rail-toolbar"><span>Needs you <b>${items.length}</b></span>
