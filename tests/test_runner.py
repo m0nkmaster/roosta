@@ -1897,6 +1897,8 @@ def test_worker_cleanup_preserves_reused_pid_and_holds_for_unidentified_orphan(m
     recycled = processes.Process(20, 201, before.birth, 20, 3)
     orphan = processes.Process(30, 300, 299, 30, 4)
     table = [before, recycled, orphan]
+    monkeypatch.setattr(processes, "_darwin_process", lambda pid: next((p for p in table if p.pid == pid), None))
+    monkeypatch.setattr(processes, "_darwin_environment", lambda _: b"")
     monkeypatch.setattr(processes, "_snapshot", lambda owned: table)
     monkeypatch.setattr(processes, "_signal", lambda p, sig: pytest.fail(f"Signalled unrelated process {p}"))
     owner = processes.WorkerProcesses()

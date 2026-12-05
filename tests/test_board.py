@@ -4173,6 +4173,7 @@ def test_actor_cancel_does_not_signal_recycled_group_and_bounds_pipe_drain(tmp_p
     monkeypatch.setattr(processes, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(processes, "_snapshot", lambda *args: list(table))
     monkeypatch.setattr(processes, "_darwin_process", lambda pid: next(p for p in [launchd, *table] if p.pid == pid))
+    monkeypatch.setattr(processes, "_darwin_environment", lambda _: b"")
     monkeypatch.setattr(processes, "_signal", lambda p, sig: pytest.fail(f"Signalled unrelated {p}"))
     monkeypatch.setattr(os, "killpg", lambda *args: pytest.fail(f"Signalled recycled group {args}"))
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
