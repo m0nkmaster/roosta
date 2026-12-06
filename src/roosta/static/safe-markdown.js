@@ -24,7 +24,7 @@ function safeMarkdown(source,paths,base="",from=""){
         const url=new URL(destination||href,location.origin);
         if(!['http:','https:'].includes(url.protocol)) throw new Error('unsafe link');
         element.href=url.toString();
-        element.target='_blank';
+        if(url.origin!==location.origin || url.pathname!=='/document') element.target='_blank';
         element.rel='noopener';
       }catch(error){ element.removeAttribute('href'); }
     }
@@ -77,8 +77,6 @@ function linkWikiText(node,paths,from){
       const link=document.createElement('a');
       const slug=(heading||'').trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu,'').replace(/\s+/g,'-');
       link.href=documentLink(path,from,slug?'#'+encodeURIComponent(slug):'');
-      link.target='_blank';
-      link.rel='noopener';
       link.textContent=text;
       parts.push(link);
     }else parts.push(text);

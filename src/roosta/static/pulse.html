@@ -481,7 +481,7 @@
             list.innerHTML = files.map(f => {
                 const from = encodeURIComponent('/pulse');
                 const href = `/document?path=${encodeURIComponent(f.path)}&from=${from}`;
-                return `<li><a class="list-group-item list-group-item-action hot-item" href="${href}" target="_blank" rel="noopener"><div class="hot-title">${esc(f.title || f.path)}</div><span class="hot-meta">${esc(f.path)} · ${timeAgo(f.mtime)}</span></a></li>`;
+                return `<li><a class="list-group-item list-group-item-action hot-item" href="${href}"><div class="hot-title">${esc(f.title || f.path)}</div><span class="hot-meta">${esc(f.path)} · ${timeAgo(f.mtime)}</span></a></li>`;
             }).join('');
         }
 
@@ -1174,7 +1174,7 @@
                 }
                 if (brief.recent_files.length) {
                     rows.push(`<div class="brief-section"><strong>Recently changed</strong><ul class="brief-list">${brief.recent_files.map(file =>
-                        `<li>${file.path.endsWith('.md') ? `<a href="${docHref(file.path)}" target="_blank" rel="noopener">${esc(file.name)}</a>` : esc(file.name)}<span class="meta">${esc(timeAgo(file.mtime))}</span></li>`).join('')}</ul></div>`);
+                        `<li>${file.path.endsWith('.md') ? `<a href="${docHref(file.path)}">${esc(file.name)}</a>` : esc(file.name)}<span class="meta">${esc(timeAgo(file.mtime))}</span></li>`).join('')}</ul></div>`);
                 }
             }
             const related = node.related || [];
@@ -1183,7 +1183,7 @@
                 : '<div class="detail-hint">No documented relationships yet.</div>');
             rows.push(`<div class="detail-actions">
                 <a class="btn btn-primary" href="/assistant?item=${encodeURIComponent('doc:' + path)}">Chat about this</a>
-                <a class="btn" href="${docHref(path)}" target="_blank" rel="noopener">Open source</a>
+                <a class="btn" href="${docHref(path)}">Open source</a>
             </div>`);
             return rows.join('');
         }
@@ -1417,7 +1417,7 @@
         canvas.addEventListener('click', () => {
             if (drag?.moved) return;
             if (hoveredMoon) {
-                window.open(docHref(hoveredMoon.page.path), '_blank', 'noopener');
+                location.assign(docHref(hoveredMoon.page.path));
                 return;
             }
             selectProject(hoveredNode ? hoveredNode.name : null);
