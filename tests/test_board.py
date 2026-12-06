@@ -1649,7 +1649,9 @@ def test_resolve_workspace_text_opens_roosta_config_but_not_state_or_dotfiles(tm
     assert workspace.resolve_workspace_text(".roosta/operating-model.md", tmp_path).name == "operating-model.md"
     for bad in (".roosta/state/cache/secret.json", ".roosta/STATE/cache/secret.json",
                 ".roosta/tasks.json", ".env.json", ".git/config.yaml",
-                ".roosta/../.env.json", ".roosta/.hidden.yaml"):
+                ".roosta/../.env.json", ".roosta/.hidden.yaml",
+                ".agents/skills/test/config.json", ".agents/skills/test/.hidden.md",
+                ".agents/skills/test/private/reference.md", ".agents/settings.md"):
         with pytest.raises(ValueError):
             workspace.resolve_workspace_text(bad, tmp_path)
 
@@ -1696,7 +1698,12 @@ def test_workspace_document_endpoint_shows_linked_text_files_as_source(monkeypat
     assert asyncio.run(appmod.api_workspace_document("projects/missing.csv")).status_code == 404
 
 
-def test_assistant_skill_section_link_opens_validated_document():
+@pytest.mark.parametrize("path", [
+    ".roosta/skill-forks/roosta-engineer/SKILL.md",
+    ".agents/skills/context-trim/SKILL.md",
+    ".agents/skills/context-trim/references/measure.md",
+])
+def test_assistant_skill_section_link_opens_validated_document(path, tmp_path, monkeypatch):
     node = shutil.which("node")
     if not node:
         pytest.skip("node not available")
@@ -1706,7 +1713,6 @@ def test_assistant_skill_section_link_opens_validated_document():
     helpers = (assistant[assistant.index("function assistantLinkHref"):assistant.index("function md(source")]
                + assistant[assistant.index("const currentFrom="):assistant.index("const visibleReply=")]
                + re.search(r"function linkedHeading\(.*?\n\}", viewer, re.S).group())
-    path = ".roosta/skill-forks/roosta-engineer/SKILL.md"
     js = helpers + """
 const location = new URL('https://roosta.test/assistant?item=worker');
 const link = new URL(assistantLinkHref(process.argv[1]), location);
@@ -1719,7 +1725,8 @@ console.log(JSON.stringify([link.pathname, link.searchParams.get('path'), link.s
   assistantLinkHref('https://example.com/other.md#section'), requestedPath('drafts/notes.txt'),
   requestedPath('drafts/my%20notes.md#overview'),
   ['../outside.md', 'drafts/%2e%2e/outside.md', '.roosta/state/private.md',
-   '.roosta/skill-forks/.secret.md', '.git/config.md', 'javascript:alert(1)'].every(refused)]));
+   '.roosta/skill-forks/.secret.md', '.git/config.md', '.agents/skills/test/config.json',
+   '.agents/skills/test/.hidden.md', 'javascript:alert(1)'].every(refused)]));
 """
     result = subprocess.run([node, "-e", js, path + "#workspace-scope"],
                             capture_output=True, text=True, check=True)
@@ -1727,6 +1734,18 @@ console.log(JSON.stringify([link.pathname, link.searchParams.get('path'), link.s
     assert refused
     assert (text_path, spaced) == ("drafts/notes.txt", "drafts/my notes.md")
     assert (route, requested_path, back) == ("/document", path, "/assistant?item=worker")
+    monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
+    target = tmp_path / path
+    target.parent.mkdir(parents=True)
+    assert asyncio.run(appmod.api_workspace_document(requested_path)).status_code == 404
+    target.write_text("# Workspace scope")
+    assert json.loads(asyncio.run(appmod.api_workspace_document(requested_path)).body)["content"] == "# Workspace scope"
+    target.unlink()
+    private = tmp_path / "private/notes.md"
+    private.parent.mkdir()
+    private.write_text("private")
+    target.symlink_to(private)
+    assert asyncio.run(appmod.api_workspace_document(requested_path)).status_code == 400
     assert (heading, missing, external) == ("Workspace scope", None, "https://example.com/other.md#section")
 
 

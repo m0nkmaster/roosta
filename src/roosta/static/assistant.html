@@ -340,7 +340,8 @@ function assistantLinkHref(href){
     const relative=decodeURIComponent(path.replace(/^\//,''));
     const parts=relative.toLowerCase().split('/').filter(part=>part && part!=='.');
     const config=parts[0]==='.roosta' && parts[1]!=='state';
-    if(relative.startsWith('/') || relative.includes('\\') || parts.slice(config?1:0).some(part=>part.startsWith('.'))) throw new Error('unsafe path');
+    const skillDoc=parts[0]==='.agents' && parts[1]==='skills' && parts.length>=4 && /\.md$/i.test(relative);
+    if(relative.startsWith('/') || relative.includes('\\') || parts.slice(config||skillDoc?1:0).some(part=>part.startsWith('.'))) throw new Error('unsafe path');
     return documentHref(relative)+href.slice(path.length);
   }
   const url=new URL(href,location.origin);
