@@ -372,7 +372,11 @@ function md(source,copyBlocks=true,userMessage=false){
       [...element.attributes].forEach(attribute=>element.removeAttribute(attribute.name));
       if(element.tagName==='A'&&href){
         try{
-          element.href=assistantLinkHref(href); element.target='_blank'; element.rel='noopener';
+          const url=new URL(assistantLinkHref(href),location.origin);
+          element.href=url.href;
+          if(url.origin!==location.origin || url.pathname!=='/document'){
+            element.target='_blank'; element.rel='noopener';
+          }
         }catch(error){ element.removeAttribute('href'); }
       }
     });
@@ -381,7 +385,7 @@ function md(source,copyBlocks=true,userMessage=false){
       const path=workspaceMarkdownPath(element.textContent);
       if(!path) return;
       const link=document.createElement('a');
-      link.href=documentHref(path); link.target='_blank'; link.rel='noopener';
+      link.href=documentHref(path);
       link.textContent=element.textContent;
       element.replaceWith(link);
     });
@@ -412,7 +416,7 @@ const ctas=(links,documents,itemId)=>{
   const external=(links||[]).map(l=>
     `<a class="cta" href="${escAttr(l.url)}" target="_blank" rel="noopener">${esc(l.label)}&nbsp;↗</a>`);
   const docLinks=(documents||[]).map(d=>
-    `<a class="cta workspace-document" href="${documentHref(d.path,itemId)}" target="_blank" rel="noopener">${esc(d.label)}&nbsp;▤</a>`);
+    `<a class="cta workspace-document" href="${documentHref(d.path,itemId)}">${esc(d.label)}&nbsp;▤</a>`);
   return external.length||docLinks.length?`<div class="ctas">${external.concat(docLinks).join('')}</div>`:'';
 };
 const ACTIONS={
@@ -2139,8 +2143,8 @@ function showLearned(ai,learned,itemId){
   const lines=learned.map(x=>{
     const path=esc(x.path||''), fact=esc(x.fact||'');
     let href=documentHref(x.path||'',itemId);
-    return fact?`<div class="capture-line">Saved to <a href="${href}" target="_blank" rel="noopener">${path}</a> - ${fact}</div>`
-      : `<div class="capture-line">Saved to <a href="${href}" target="_blank" rel="noopener">${path}</a></div>`;
+    return fact?`<div class="capture-line">Saved to <a href="${href}">${path}</a> - ${fact}</div>`
+      : `<div class="capture-line">Saved to <a href="${href}">${path}</a></div>`;
   }).join('');
   const bubble=ai.querySelector('.bubble');
   if(bubble) bubble.insertAdjacentHTML('beforeend',lines);

@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.2 - 2026-12-06
+
+- Workspace document links open in the current browser tab.
+
 ## 0.26.1 - 2026-12-06
 
 - Chat links to workspace skill Markdown files open in the document viewer.

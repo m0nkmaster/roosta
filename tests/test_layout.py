@@ -240,6 +240,7 @@ fragment.innerHTML = safeMarkdown('fixture', ['docs/plan.md','other.md'], 'docs/
 const links = [...fragment.content.querySelectorAll('a')];
 Object.assign(result, {plan: links[0].getAttribute('href'), text: fragment.content.querySelector('p').textContent,
   parent: links[1].getAttribute('href'), unknown: links[2].getAttribute('href'),
+  targets: links.slice(0,4).map(link => link.target),
   external: links[3].getAttribute('href'), unsafe: links[4].hasAttribute('href'),
   forbidden: !!fragment.content.querySelector('img,[onclick]')});
 const out = document.createElement('pre'); out.id = 'markdown-result';
@@ -250,5 +251,6 @@ out.textContent = JSON.stringify(result); document.body.append(out);
         'literal': '<img src=x onerror=alert(1)>&', 'tag': 'PRE', 'children': 0,
         'plan': '/document?path=docs%2Fplan.md#budget-items', 'text': 'Plan missing [[plan]]',
         'parent': 'https://workspace.test/document?path=other.md#x', 'unknown': 'https://workspace.test/unknown.md',
+        'targets': ['', '', '_blank', '_blank'],
         'external': 'https://example.test/x.md', 'unsafe': False, 'forbidden': False,
     }

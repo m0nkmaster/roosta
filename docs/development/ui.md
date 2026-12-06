@@ -170,7 +170,7 @@ another checkout's editable virtualenv, or Python will import that other checkou
 ## Workspace and documents
 
 - **`static/document.html`** - Markdown viewer and source editor for validated workspace documents linked
-  from Assistant items
+  from Assistant items. Workspace document links open in the current browser tab across Assistant, Workspace and Pulse.
 
 - **`static/workspace.html` / `workspace.js`** - Fluid Tabler document navigator; in-memory literal
   search over `/api/workspace`, ordered Markdown collections, topics and decision/plan sections, highlighted previews and
