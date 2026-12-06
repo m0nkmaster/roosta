@@ -49,7 +49,7 @@ def default_model(provider: str, *, general: bool = False) -> str:
         return chosen
     if provider == "anthropic":
         from roosta import claude_code
-        return claude_code.claude_general_chat_model() if general else claude_code.claude_model()
+        return (claude_code.claude_general_chat_model() if general else "") or claude_code.claude_model()
     return ai_runtime.default_model(provider)
 
 

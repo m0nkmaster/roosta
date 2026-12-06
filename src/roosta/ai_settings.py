@@ -81,9 +81,10 @@ async def provider_models(provider: str, general: bool = False, key: str = "", r
         listing = await ai_backend.claude_models(key, refresh=refresh)
         models = [ai_backend.claude_model_choice(entry) for entry in listing["models"]]
         member = ai_backend.claude_member(listing, default) if default else None
-        label = ((member or {}).get("displayName") or default) if default else ai_backend.default_label(listing["default"])
+        native_label = ai_backend.default_label(listing["default"]) or (listing["default"] or {}).get("resolvedModel", "")
+        label = ((member or {}).get("displayName") or default) if default else native_label
         shown = member or listing["default"] or {}
-        result = {"default": default, "default_label": label, "models": models,
+        result = {"default": default, "default_label": label, "runtime_default_label": native_label, "models": models,
                   "default_efforts": shown.get("supportedEffortLevels") or []}
         if listing.get("fallback"):
             result["error"] = listing["error"]
@@ -134,7 +135,7 @@ async def validate_model(provider: str, model: str, key: str = "", current: str 
 async def model_efforts(connection: dict, model: str) -> list[str]:
     if connection["provider"] == "anthropic":
         listing = await ai_backend.claude_models(connection["id"])
-        member = ai_backend.claude_member(listing, model)
+        member = ai_backend.claude_member(listing, model) if model else listing.get("default")
         return (member or {}).get("supportedEffortLevels") or []
     return await asyncio.to_thread(ai_runtime.model_efforts, connection["provider"], model)
 

@@ -1161,6 +1161,20 @@ def test_chat_model_endpoint_checks_the_list_and_effort(accounts, tmp_path, monk
     assert call('opus@max') == 400
 
 
+def test_chat_can_pin_effort_on_claude_native_default(accounts, tmp_path, monkeypatch):
+    claude = accounts[0]('anthropic', auth='system')
+    fake_claude(monkeypatch)
+    sessions = chat.SessionMap(tmp_path / 'sessions.json')
+    monkeypatch.setattr(app, 'chat_router', chat.ChatRouter(sessions, str(tmp_path)))
+    item = 'chat:123456789abc'
+    for level, status in [('max', 400), ('high', 200)]:
+        response = asyncio.run(app.api_ai_set_chat_choice(dict(item_id=item, connection=claude['id'],
+                               previous=sessions.choice(item), model='@' + level, effort='')))
+        assert response.status_code == status
+    args = ai_backend.prepare(claude['id'], str(tmp_path), **sessions.run_options(item, 'anthropic')).args
+    assert '--model' not in args and args[args.index('--effort') + 1] == 'high'
+
+
 def test_account_lists_only_its_latest_ten_chats(accounts, tmp_path, monkeypatch):
     create, _ = accounts
     claude, pi = create('anthropic', auth='system'), create('openai')
@@ -1388,6 +1402,10 @@ def test_settings_effort_validates_and_reaches_both_runtimes(accounts, tmp_path,
         run = ai_backend.prepare(c['id'], str(tmp_path))
         assert run.args[run.args.index(flag) + 1] == effort
         assert run.args[run.args.index('--model') + 1] == model
+        # A chat pin can override Settings on the very same model, or use runtime-default effort.
+        override = ai_backend.prepare(c['id'], str(tmp_path), model=model, effort='low')
+        assert override.args[override.args.index(flag) + 1] == 'low'
+        assert flag not in ai_backend.prepare(c['id'], str(tmp_path), model=model, effort='').args
         before = connections.load()
         for invalid in ('unsupported', ['high']):
             result = asyncio.run(app.api_ai_default({'connection': c['id'], 'model': model, 'effort': invalid}))

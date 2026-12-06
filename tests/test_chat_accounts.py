@@ -35,6 +35,68 @@ def chat_accounts(tmp_path, monkeypatch):
     return data, new, prepare, prompts
 
 
+def test_inline_chat_choice_is_atomic_and_scoped(tmp_path, monkeypatch, chat_accounts):
+    data, new, prepare, prompts = chat_accounts
+    work = data['default']
+    other = 'b' * 32
+    data['connections'].append(dict(data['connections'][0], id=other, provider='openrouter'))
+    data['model_choice'] = {'provider': 'openai', 'model': 'work-model', 'effort': 'high'}
+    path = tmp_path / 'sessions.json'
+    sessions = chat.SessionMap(path)
+    history = chat.ConversationHistoryStore(tmp_path / 'history.json')
+    router = chat.ChatRouter(sessions, str(tmp_path), persistent_history=history)
+    monkeypatch.setattr(app, 'chat_router', router)
+    monkeypatch.setattr(app, 'validate_model', AsyncMock())
+    monkeypatch.setattr(app, 'model_efforts', AsyncMock(return_value=['low', 'high']))
+    item = 'chat:123456789abc'
+
+    def save(connection, model, effort, **kwargs):
+        body = dict(item_id=item, previous=sessions.choice(item), connection=connection, model=model, effort=effort)
+        return asyncio.run(app.api_ai_set_chat_choice({**body, **kwargs})).status_code
+
+    assert save(work, 'fast-model', 'low') == 200
+    assert not history.read(item) and not sessions.get(item)
+    sessions.set(item, OLD_SESSION)
+    assert save(work, 'fast-model', '') == 200
+    restored = chat.SessionMap(path)
+    assert restored.get(item) == OLD_SESSION
+    assert restored.run_options(item, 'openai') == {'model': 'fast-model', 'effort': ''}
+    assert save(work, '', '') == 200
+    assert sessions.run_options(item, 'openai') == {'model': 'work-model'}
+    before = path.read_bytes()
+    assert save(other, 'other-model', 'unknown') == 400
+    assert save(other, '', '', previous={}) == 409
+    router._paused['approval'] = {'item_id': item}
+    assert save(other, '', '') == 409
+    router._paused.clear()
+    assert before == path.read_bytes()
+    history.append(item, 'user', 'Retain this context')
+    assert save(other, 'other-model', 'low') == 200
+    assert not sessions.get(item) and data['default'] == work
+
+    async def turn():
+        return [event async for event in router.run_turn(item, {'id': item}, 'Continue')]
+    assert asyncio.run(turn())[-1]['kind'] == 'reply_end'
+    new.assert_awaited_once_with(other, str(tmp_path))
+    prepare.assert_called_once_with(other, str(tmp_path), session_id=NEW_SESSION, model='other-model', effort='low')
+    assert 'Retain this context' in prompts[0]
+    data['connections'].pop()
+    error, = asyncio.run(turn())
+    assert 'removed' in error['payload']['reason'] and prepare.call_count == 1
+
+
+def test_chat_choice_rechecks_busy_after_catalogue_lookup(tmp_path, monkeypatch, chat_accounts):
+    sessions = chat.SessionMap(tmp_path / 'sessions.json')
+    router = chat.ChatRouter(sessions, str(tmp_path))
+    monkeypatch.setattr(app, 'chat_router', router)
+    async def validate(*args):
+        router._message_queues['item'] = [object()]
+    monkeypatch.setattr(app, 'validate_model', validate)
+    response = asyncio.run(app.api_ai_set_chat_choice(dict(item_id='item', previous=sessions.choice('item'),
+                           connection=chat_accounts[0]['default'], model='model', effort='')))
+    assert response.status_code == 409 and not sessions.has_item('item')
+
+
 def test_old_chat_model_change_binds_the_default_account(tmp_path, monkeypatch, chat_accounts):
     """A chat saved before named accounts takes a model without an error and moves to the default."""
     data = chat_accounts[0]

@@ -197,6 +197,10 @@ window.fetch = async (url, options) => {
     agent_up:true, document:{items:[]}, chats:[{id:thread, preview:'Release checklist'}],
     chat_histories:{[thread]:[]}
   });
+  if (url.startsWith('/api/ai/chat-choice?')) return Response.json({choice:{connection:'work',model:'fast',effort:''},
+    accounts:[{id:'work',label:'Work',provider:'openai',connected:true}],default:'work'});
+  if (url.startsWith('/api/ai/models?')) return Response.json({models:[{id:'fast',label:'Fast'}]});
+  if (url.startsWith('/api/ai/efforts?')) return Response.json({levels:[]});
   if (url === '/api/board/chat') {
     submissions.push(JSON.parse(options.body));
     return new Response(new ReadableStream({start(stream) {

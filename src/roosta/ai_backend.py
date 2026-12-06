@@ -292,13 +292,15 @@ def mcp_config(workspace: str) -> dict:
     return {"mcpServers": servers}
 
 
-def prepare(connection_id: str, workspace: str, *, model: str = "", session_id: str = "", profile: str = "safe", probe: bool = False, subject: str = "chat") -> ConnectionRun:
+def prepare(connection_id: str, workspace: str, *, model: str = "", effort: str | None = None,
+            session_id: str = "", profile: str = "safe", probe: bool = False, subject: str = "chat") -> ConnectionRun:
     connection = connections.get(connection_id)
     model = model or connections.default_model(connection["provider"])
     if not model and connection["provider"] not in ("anthropic", "cursor"):  # these pick their own default
         raise ValueError("Choose a model in Settings" if subject == "chat"
                          else "Choose a model for this worker in its settings")
-    effort = connections.selected_effort(connection["provider"], model)
+    if effort is None:
+        effort = connections.selected_effort(connection["provider"], model)
     if effort and connection["provider"] == "anthropic":
         model = model.partition("@")[0] + "@" + effort
     backend = connections.runtime(connection["provider"], model) if model else connections.engine(connection["provider"])
