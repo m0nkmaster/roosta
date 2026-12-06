@@ -2,9 +2,9 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
-## 0.27.0 - 2026-12-06
+## 0.26.0 - 2026-12-06
 
-- Choose the account, model and reasoning effort for each chat by clicking the model name or sliders icon below the message box. The popover lets you search longer lists. Changes save immediately and leave other chats and workers alone.
+- Choose the AI account, model and reasoning effort for each chat from the message box.
 
 ## 0.25.0 - 2026-12-05
 
