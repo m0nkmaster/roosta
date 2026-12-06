@@ -83,8 +83,7 @@ the list is `claude_code.CLAUDE_FALLBACK_ALIASES` (`fable`, `opus`, `sonnet`, `h
 hardcode, with an error shown beside the picker; an already-stored valid model stays accepted.
 Pi providers validate by membership in Pi's catalogue (`model_catalog`) and Ollama by `ollama list`. `ConnectionRun.model` feeds Claude's `--model`, Pi's `--model`, the Ollama `models.json`
 entry and the exact-model check on Pi's `get_state`. `SessionMap` records are
-`{session_id, connection, model?, effort?, chat_choice?}`. Local-only `GET /api/ai/chat-choice?item_id=…` lists account labels and the chat selection without launching a runtime. The matching POST validates the model and effort, checks the previous selection and busy state after async discovery, then replaces one record atomically. Account changes clear the provider session; an explicitly selected, subsequently removed account requires manual replacement. Under the legacy API, `POST /api/ai/chat-model` changes it without rotating
-the session and is refused during a live turn; changing a chat's connection keeps the model only if it
+`{session_id, connection, model?, effort?, chat_choice?}`. Local-only `GET /api/ai/chat-choice?item_id=…` lists account labels and the chat selection without launching a runtime. The matching POST validates the model and effort, checks the previous selection and busy state after async discovery, then replaces one record atomically. Account changes clear the provider session; an explicitly selected, subsequently removed account requires manual replacement. Changing a chat's connection keeps the model only if it
 is still valid for the new provider. Workers use their `model` when valid for the provider,
 otherwise the default; the worker form saves it through `connection_model`. Cursor model ids get a
 format check only, because listing them needs the account's key.

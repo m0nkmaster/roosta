@@ -97,25 +97,6 @@ def test_chat_choice_rechecks_busy_after_catalogue_lookup(tmp_path, monkeypatch,
     assert response.status_code == 409 and not sessions.has_item('item')
 
 
-def test_old_chat_model_change_binds_the_default_account(tmp_path, monkeypatch, chat_accounts):
-    """A chat saved before named accounts takes a model without an error and moves to the default."""
-    data = chat_accounts[0]
-    item = "chat:123456789abc"
-    path = tmp_path / "sessions.json"
-    path.write_text(json.dumps({item: OLD_SESSION}))
-    history = chat.ConversationHistoryStore(tmp_path / "history.json")
-    history.append(item, "user", "Focus on the November launch")
-    monkeypatch.setattr(app, "chat_router", chat.ChatRouter(chat.SessionMap(path), str(tmp_path),
-                                                           persistent_history=history))
-    validate = AsyncMock()
-    monkeypatch.setattr(app, "validate_model", validate)
-    response = asyncio.run(app.api_ai_chat_model({"item_id": item, "model": "fast-model"}))
-    assert response.status_code == 200
-    validate.assert_awaited_once_with("openai", "fast-model", data["default"], "")
-    restored = chat.SessionMap(path)
-    assert restored.selected(item) == data["default"] and restored.model(item) == "fast-model"
-
-
 @pytest.mark.parametrize("binding", [None, OLD_SESSION, "legacy:cursor", "", "default", MISSING_ACCOUNT])
 def test_turn_recovers_missing_account_and_retains_context(tmp_path, monkeypatch, chat_accounts, binding):
     data, new, prepare, prompts = chat_accounts
@@ -134,12 +115,8 @@ def test_turn_recovers_missing_account_and_retains_context(tmp_path, monkeypatch
     router = chat.ChatRouter(chat.SessionMap(path), str(tmp_path), topic_store=topics, persistent_history=history)
     monkeypatch.setattr(app, "chat_router", router)
     monkeypatch.setattr(app, "setup_item", lambda _: None)
-    before = path.read_bytes()
     router.reset_context(item, "preview", None, "")
     router._sessions.selected(item)
-    response = asyncio.run(app.api_ai_chat_model({"item_id": item, "model": "unused"}))
-    assert response.status_code == 400
-    assert path.read_bytes() == before
     account = data["default"]
 
     async def send():

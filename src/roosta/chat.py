@@ -385,14 +385,6 @@ class SessionMap:
         paths.write_json(self._path, records)
         self._records = records
 
-    def set_model(self, item_id: str, model: str) -> None:
-        self._records.get(item_id, {}).pop("effort", None)
-        if model:
-            self._records[item_id]["model"] = model
-        else:
-            self._records.get(item_id, {}).pop("model", None)
-        self._save()
-
     @staticmethod
     def _provider(connection_id: str | None) -> str:
         try:

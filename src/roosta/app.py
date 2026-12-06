@@ -557,32 +557,6 @@ async def api_ai_set_chat_choice(body: dict):
         return ai_settings_result({"error": str(exc)}, 400)
 
 
-@app.post("/api/ai/chat-model", dependencies=[Depends(local_ai_settings)])
-async def api_ai_chat_model(body: dict):
-    if not await ensure_chat_router():
-        return chat_unavailable()
-    item_id, model = body.get("item_id"), body.get("model", "")
-    if not isinstance(item_id, str) or not 1 <= len(item_id) <= 200 or not isinstance(model, str):
-        return ai_settings_result({"error": "Choose a chat and a model"}, 400)
-    if chat_router.choice_locked(item_id):
-        return ai_settings_result({"error": "Finish this turn before changing the model"}, 409)
-    model = model.strip()
-    try:
-        if model:
-            sessions = chat_router.sessions
-            selected = sessions.selected(item_id)  # the default account for a chat with none yet
-            await validate_model(ai_connections.get(selected, connected=False)["provider"], model, selected,
-                                 sessions.model(item_id))
-            if chat_router.choice_locked(item_id) or sessions.selected(item_id) != selected:
-                return ai_settings_result({"error": "The chat changed. Try again after its reply."}, 409)
-            if not sessions.has_item(item_id):
-                sessions.connection(item_id)  # bind it, or the save below drops a model with no account
-        chat_router.sessions.set_model(item_id, model)
-        return ai_settings_result({"ok": True, "model": model})
-    except ValueError as exc:
-        return ai_settings_result({"error": str(exc)}, 400)
-
-
 @app.post("/api/ai/operations", dependencies=[Depends(local_ai_settings)])
 async def api_ai_operation(body: dict):
     key, operation = body.get("id"), body.get("operation")

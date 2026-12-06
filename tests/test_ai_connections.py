@@ -1021,35 +1021,12 @@ def test_session_map_models_read_old_formats_and_follow_provider(accounts, tmp_p
                                 'three': {'session_id': sid, 'connection': pi['id'], 'model': 'gpt-5-mini'}}))
     sessions = chat.SessionMap(path)
     assert [sessions.model(k) for k in ('old', 'two', 'three')] == ['', '', 'gpt-5-mini']
-    sessions.set_model('two', 'gpt-5.4')
-    assert chat.SessionMap(path).model('two') == 'gpt-5.4'
-    sessions.set_model('two', '')
-    assert chat.SessionMap(path).model('two') == ''
     sessions.bind('three', claude['id'])
     assert sessions.model('three') == ''
-    sessions.set_model('three', 'opus')
+    sessions.configure('three', claude['id'], 'opus', '')
     sessions.bind('three', claude['id'])
     assert sessions.model('three') == 'opus'
     assert chat.SessionMap(path).model('three') == 'opus'
-
-
-def test_chat_model_endpoint(accounts, tmp_path, monkeypatch):
-    create, _ = accounts
-    create('anthropic', auth='system')
-    pi = create('openai')
-    sessions = chat.SessionMap(tmp_path / 'sessions.json')
-    router = chat.ChatRouter(sessions, str(tmp_path))
-    monkeypatch.setattr(app, 'chat_router', router)
-    sessions.bind('chat:111111111111', pi['id'])
-    call = lambda model, item='chat:111111111111': asyncio.run(app.api_ai_chat_model({'item_id': item, 'model': model}))
-    assert call('gpt-5-mini').status_code == 200 and sessions.model('chat:111111111111') == 'gpt-5-mini'
-    assert call('sonnet').status_code == 400 and sessions.model('chat:111111111111') == 'gpt-5-mini'
-    assert call('').status_code == 200 and sessions.model('chat:111111111111') == ''
-    class Live:
-        def done(self): return False
-    router._active_runs['chat:111111111111'] = Live()
-    assert call('gpt-5-mini').status_code == 409
-    router._active_runs.clear()
 
 
 HANDSHAKE = {'type': 'control_response', 'response': {'response': {'models': [
@@ -1146,19 +1123,6 @@ def test_model_choices_validate_against_the_harness_list(accounts, tmp_path, mon
     check('anthropic', 'haiku', claude['id'])
     with pytest.raises(ValueError):
         check('anthropic', 'claude-opus-5-5', claude['id'])
-
-
-def test_chat_model_endpoint_checks_the_list_and_effort(accounts, tmp_path, monkeypatch):
-    create, _ = accounts
-    claude = create('anthropic', auth='system')
-    fake_claude(monkeypatch)
-    sessions = chat.SessionMap(tmp_path / 'sessions.json')
-    monkeypatch.setattr(app, 'chat_router', chat.ChatRouter(sessions, str(tmp_path)))
-    sessions.bind('chat:111111111111', claude['id'])
-    call = lambda model: asyncio.run(app.api_ai_chat_model({'item_id': 'chat:111111111111', 'model': model})).status_code
-    assert call('opus@high') == 200 and sessions.model('chat:111111111111') == 'opus@high'
-    assert call('sonnet') == 400
-    assert call('opus@max') == 400
 
 
 def test_chat_can_pin_effort_on_claude_native_default(accounts, tmp_path, monkeypatch):
