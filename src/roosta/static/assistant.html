@@ -342,7 +342,7 @@ function assistantLinkHref(href){
     const config=parts[0]==='.roosta' && parts[1]!=='state';
     const skillDoc=parts[0]==='.agents' && parts[1]==='skills' && parts.length>=4 && /\.md$/i.test(relative);
     if(relative.startsWith('/') || relative.includes('\\') || parts.slice(config||skillDoc?1:0).some(part=>part.startsWith('.'))) throw new Error('unsafe path');
-    return documentHref(relative)+href.slice(path.length);
+    href=documentHref(relative)+href.slice(path.length);
   }
   const url=new URL(href,location.origin);
   if(!['http:','https:'].includes(url.protocol)) throw new Error('unsafe link');
@@ -372,11 +372,9 @@ function md(source,copyBlocks=true,userMessage=false){
       [...element.attributes].forEach(attribute=>element.removeAttribute(attribute.name));
       if(element.tagName==='A'&&href){
         try{
-          const url=new URL(assistantLinkHref(href),location.origin);
-          element.href=url.href;
-          if(url.origin!==location.origin || url.pathname!=='/document'){
-            element.target='_blank'; element.rel='noopener';
-          }
+          element.href=assistantLinkHref(href);
+          if(element.origin!==location.origin || element.pathname!=='/document') element.target='_blank';
+          element.rel='noopener';
         }catch(error){ element.removeAttribute('href'); }
       }
     });

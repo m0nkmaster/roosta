@@ -24,10 +24,8 @@ function safeMarkdown(source,paths,base="",from=""){
         const url=new URL(destination||href,location.origin);
         if(!['http:','https:'].includes(url.protocol)) throw new Error('unsafe link');
         element.href=url.toString();
-        if(url.origin!==location.origin || url.pathname!=='/document'){
-          element.target='_blank';
-          element.rel='noopener';
-        }
+        if(url.origin!==location.origin || url.pathname!=='/document') element.target='_blank';
+        element.rel='noopener';
       }catch(error){ element.removeAttribute('href'); }
     }
   });
