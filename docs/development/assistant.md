@@ -24,9 +24,9 @@ starting `assistant/` are under the workspace's `.roosta/state/`. Also see
   referenced Markdown documents as relative Markdown links. As a backstop, the sanitised reply
   renderer turns an inline-code relative `.md` path into an in-app document link. Absolute paths,
   traversal, URLs and dashboard internals are never linked; the document endpoint still performs
-  authoritative server-side path validation. Markdown links to workspace skill forks open in the same
-  viewer. A heading fragment such as `#workspace-scope` scrolls to the first matching heading on
-  load. An unmatched fragment opens the full document at the top.
+  authoritative server-side path validation. Markdown links to workspace skill forks and to files under
+  `.agents/skills/<skill>/` open in the same viewer. A heading fragment such as `#workspace-scope`
+  scrolls to the first matching heading on load. An unmatched fragment opens the full document at the top.
 
 - **Documents can open their own chat.** The viewer's *Chat about this* opens
   `/assistant?item=doc:<workspace path>`, a persistent standing thread like `person:` (no Close or
@@ -199,7 +199,7 @@ or invoking a harness. Existing conversations keep their history.
 `GET /document?path=<relative-md>` + `GET /api/workspace/document?path=<relative-md>` (read-only,
 in-app workspace Markdown; a chat-reply link to a workspace `.html/.txt/.json/.yaml/.csv` file outside
 dot-folders opens there too, shown as fenced read-only source with no doc chat; `.roosta/` config
-is the one dot-folder exception (`is_workspace_config`), never `.roosta/state/`, even via a symlink;
+and Markdown under `.agents/skills/<skill>/` are allowed, excluding nested dotfiles and `.roosta/state/`;
 a Markdown path must still be a visible Markdown path, outside `private/`, after symlinks resolve),
 `POST /api/board/chat {item_id, message, context_paths?, uploads?}` (starts a detached turn and streams its queued events;
 returns `202 {queued, position}` when a turn for that item is already running), `POST /api/chats/archive {item_id}`,

@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.1 - 2026-12-06
+
+- Chat links to workspace skill Markdown files open in the document viewer.
+
 ## 0.26.0 - 2026-12-06
 
 - Choose the AI account, model and reasoning effort for each chat from the message box.

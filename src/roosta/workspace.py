@@ -346,6 +346,8 @@ def is_workspace_config(parts: tuple[str, ...]) -> bool:
 def _viewable_parts(parts: tuple[str, ...]) -> bool:
     if any(part == ".." or part.lower() == "private" for part in parts):
         return False
+    if parts[:2] == (".agents", "skills") and len(parts) >= 4 and parts[-1].lower().endswith(".md"):
+        return not any(part.startswith(".") for part in parts[2:])
     return is_workspace_config(parts) or not any(part.startswith(".") for part in parts)
 
 
