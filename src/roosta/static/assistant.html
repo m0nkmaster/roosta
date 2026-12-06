@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/static/shell.css">
 <script src="/static/theme.js"></script>
 <script src="/static/document-editor.js"></script>
+<script src="/static/chat-choice.js"></script>
 <script src="/static/nav-count.js" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/turndown@7.2.0/dist/turndown.js"></script>
@@ -160,7 +161,8 @@
   .md th,.md td,.bubble th,.bubble td{border:1px solid var(--line);padding:.45rem .6rem;text-align:left;vertical-align:top}
   .md th,.bubble th{background:var(--console-tint-faint);font-weight:600}
   .md blockquote,.bubble blockquote{border-left:2px solid var(--line);padding-left:.8rem;margin:.75rem 0;color:var(--tertiary)}
-  .form{display:flex;align-items:flex-end;flex-wrap:wrap;gap:.5rem;margin:0 1.75rem 1.4rem;padding:.5rem;
+  .composer-stack{margin:0 1.75rem .5rem}
+  .form{display:flex;align-items:flex-end;flex-wrap:wrap;gap:.5rem;padding:.5rem;
     background:var(--canvas);border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 12px #0000000d}
   .input{flex:1;min-height:40px;max-height:180px;min-width:0;field-sizing:content;resize:none;overflow-y:hidden;
     background:transparent;border:0;box-shadow:none;padding:.5rem 0;font-size:.875rem;line-height:1.5}
@@ -169,6 +171,21 @@
   .snooze-wrap{position:relative;flex-shrink:0}
   .composer-files{display:flex;flex-wrap:wrap;gap:.5rem;flex-basis:100%;min-width:0}
   .composer-files:empty{display:none}
+  .chat-ai{display:flex;align-items:center;justify-content:flex-end;margin-top:.15rem}
+  .chat-ai>button{min-width:0;max-width:100%;gap:.3rem}
+  .chat-ai>button .icon{flex-shrink:0;margin:0}
+  .chat-ai-model{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--tblr-secondary-color);font-size:.75rem}
+  .chat-choice{position:fixed;inset:auto;margin:0;width:min(22rem,calc(100vw - 1rem));padding:.6rem;
+    overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:.85rem;
+    color:var(--tblr-body-color);background:var(--tblr-bg-surface);box-shadow:0 .6rem 2rem #0003}
+  .chat-choice h3{font-size:.9rem;margin:.35rem .5rem .55rem}
+  .chat-choice .dropdown-item{width:100%;display:flex;align-items:center;justify-content:space-between;gap:.5rem;
+    padding:.45rem .55rem;border-radius:.4rem;white-space:normal;text-align:left;overflow-wrap:anywhere}
+  .chat-choice .dropdown-item:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+  .chat-choice small{display:block;color:var(--tblr-secondary-color)}
+  .chat-choice .chat-ai-check{color:var(--accent);font-weight:bold}
+  .chat-choice hr{margin:.35rem 0}
+  .chat-choice [role=status]:not(:empty){margin:.4rem .55rem}
   .composer-files .tag,.skill-composer .tag{max-width:100%;min-width:0;--tblr-tag-close-size:1.5rem}
   .skill-pin-icon{width:.875rem;height:.875rem;flex:none;color:var(--accent)}
   .skill-pin-detail{display:none}
@@ -244,7 +261,7 @@
     .attention-queue{width:var(--inbox-width,260px)}.queue-header{padding:1rem}
     .conversation-header{padding:1rem}.log{padding:.5rem 1rem}
     .msg{grid-template-columns:48px minmax(0,1fr);gap:.65rem}
-    .form{margin:0 1rem 1rem}.bubble .brief-title{font-size:1.35rem}
+    .composer-stack{margin:0 1rem .5rem}.bubble .brief-title{font-size:1.35rem}
     .dashboard-page-header .board-status{font-size:.65rem}
   }
   @media (max-width:650px){
@@ -987,7 +1004,7 @@ function closedAt(iso){
 }
 let chatHistories={}, chatContexts={};
 let boardRequest=0, appliedBoardRequest=0;
-let pendingApprovals={};
+let pendingApprovals={}, sendingChats=new Set();
 let activeChats=new Set(), chatProgress={};
 let sendSequence=0;
 let requestedItem=new URLSearchParams(location.search).get('item');
@@ -1058,7 +1075,7 @@ function renderUploads(id){
     +state.busy.map(name=>`<span class="tag text-secondary">Uploading ${esc(name)}…</span>`).join('')
     +state.errors.map((message,index)=>`<span class="text-danger small" role="alert">${esc(message)} <button type="button" class="btn-close" data-dismiss-upload="${index}" aria-label="Dismiss"></button></span>`).join('');
   const sendButton=document.getElementById('send-message');
-  if(sendButton) sendButton.disabled=state.busy.length>0||Boolean(convo(id).submissionPending);
+  if(sendButton) sendButton.disabled=state.busy.length>0||Boolean(convo(id).submissionPending)||Boolean(window.roostaChatChoice?.saving(id));
   node.onclick=e=>{
     const remove=e.target.closest('[data-remove-upload]'), dismiss=e.target.closest('[data-dismiss-upload]');
     if(remove){ const list=pendingUploads(id); list.splice(Number(remove.dataset.removeUpload),1); setPendingUploads(id,list); }
@@ -1433,6 +1450,7 @@ async function load(){
   }
   for(const [id,history] of Object.entries(chatHistories)) if(history.length) retireDraft(id,true);
   pendingApprovals=d.pending_approvals&&typeof d.pending_approvals==='object'?d.pending_approvals:{};
+  sendingChats=new Set(d.sending_chat_ids||[]);
   chatProgress=d.chat_progress||{};
   activeChats=new Set(Array.isArray(d.active_chat_ids)?d.active_chat_ids:[]);
   Object.keys(convos).forEach(syncConversation);
@@ -1527,6 +1545,7 @@ function renderChats(){
     :query&&!drafts?'<div class="empty" style="padding:1rem">No matches.</div>':'');
 }
 function renderRail(){
+  window.roostaChatChoice?.update();
   refreshCancelTurn();
   const rail=document.getElementById('rail');
   document.getElementById('inbox-count').textContent=items.length?String(items.length):'';
@@ -1678,7 +1697,7 @@ function openItem(id){
     </div>`;
   pane.innerHTML=`<div class="conversation-header card-header"><div class="conversation-heading"><div class="page-pretitle">${persistent?'Conversation':'Needs your attention'}</div><h2 class="card-title">${esc(it.title)}</h2><small class="text-secondary" id="context-refreshed" hidden>Context refreshed automatically</small></div><div class="btn-group btn-group-sm snooze-wrap" role="group" aria-label="Action controls">${itemControls}${contextMenu}</div></div>
     <div class="logwrap" id="logwrap"></div>
-    <div class="form ${aiSetup?'d-none':''}"><div id="upload-files" class="composer-files" role="group" aria-label="Files to send"></div><div id="context-files" class="composer-files" role="group" aria-label="Selected context files"></div>
+    <div class="composer-stack ${aiSetup?'d-none':''}"><div class="form"><div id="upload-files" class="composer-files" role="group" aria-label="Files to send"></div><div id="context-files" class="composer-files" role="group" aria-label="Selected context files"></div>
       <div class="d-flex align-items-end gap-2 w-100">
         <div class="attach-wrap">
           <button type="button" class="btn btn-icon btn-ghost-secondary" id="attach-menu-button" aria-label="Add files" title="Add images or files" aria-haspopup="true" aria-expanded="false"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 7l-6.5 6.5a1.5 1.5 0 0 0 3 3l6.5 -6.5a3 3 0 0 0 -6 -6l-6.5 6.5a4.5 4.5 0 0 0 9 9l6.5 -6.5"/></svg></button>
@@ -1690,7 +1709,12 @@ function openItem(id){
         </div>
         <textarea aria-label="Message" class="form-control input" id="input" placeholder="Ask, redirect, or tell me what to do…"></textarea>
         <button class="btn btn-primary" id="send-message">Send</button>
-      </div></div>`;
+      </div></div>
+      ${aiSetup?'':`<div class="chat-ai"><button type="button" class="btn btn-sm btn-ghost-secondary" popovertarget="chat-ai-panel" aria-haspopup="dialog" aria-label="AI settings for this chat" title="AI settings for this chat"><span class="chat-ai-model"></span><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M4 7h4m5 0h7M4 17h9m5 0h2"/><circle cx="10.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg></button>
+        <div class="chat-choice" id="chat-ai-panel" popover="auto" role="dialog" aria-label="AI for this chat" tabindex="-1">
+          <div data-ai-view></div><small role="status"></small></div></div>`}</div>`;
+  if(!aiSetup) window.roostaChatChoice?.mount(pane.querySelector('.chat-choice'),id,
+    ()=>c.busy||activeChats.has(id)||sendingChats.has(id)||Boolean(pendingApprovals[id]?.length), ()=>renderUploads(id));
   if(!requestedFilesUsed&&id===requestedItem){
     requestedFilesUsed=true;
     try{
@@ -1944,7 +1968,7 @@ function dropItem(id){
 function send(id,message,extra={}){
   const c=convo(id);
   // A draft still in the composer must not be submitted twice while awaiting acceptance.
-  if(c.submissionPending || (extra.invocation && c.busy)) return false;
+  if(window.roostaChatChoice?.saving(id) || c.submissionPending || (extra.invocation && c.busy)) return false;
   let uploads, context;
   try{
     if(extra.invocation) flushPreferences();

@@ -266,10 +266,9 @@ Anthropic models run through the unmodified Claude Code runtime. OpenAI, non-Ant
 models and local Ollama models run through Pi. Anthropic models on OpenRouter are rejected: choose
 an Anthropic connection explicitly.
 
-Chats retain their account when the default changes, even if you disconnect that account.
-If a chat has no named account or its account was deleted, your next message starts a fresh
-session on the connected default. The conversation history and topic summary stay with the chat. Model changes in Settings apply to subsequent
-turns on that provider; account and model controls live in Settings. Workers follow the connected
+The current model appears below the chat box on the right. Click the model name or the sliders icon beside it to change the account, model and reasoning effort for that conversation. Pick a model from the popover, or use **More models…** to search a longer list. Each change saves immediately without sending a message. Choose **Use account default** to follow the provider’s default again. Settings manages accounts and defaults; changing the default account does not move existing chats.
+
+Changing accounts starts a fresh session on the next message, sharing the topic summary and recent context when needed. The visible conversation stays intact. Changing only the model or effort keeps the session. If an account you explicitly chose is removed, select a replacement in the chat. Workers follow the connected
 default when `connection` is omitted; choosing a named connection pins only that worker.
 Disconnect lists affected chats, approvals and workers.
 **Install / Update to latest** downloads the publisher's latest release and verifies its checksum,

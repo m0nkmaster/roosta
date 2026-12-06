@@ -378,7 +378,7 @@ def test_chat_model_change_without_chats_says_how_to_fix(monkeypatch):
     monkeypatch.setattr(app, 'chat_router', None)
     monkeypatch.setattr(app, '_start_chat_router', unavailable)
     client = TestClient(app.app, base_url='http://localhost', client=('127.0.0.1', 1234))
-    response = client.post('/api/ai/chat-model', json={'item_id': 'chat:0123456789ab', 'model': 'x'})
+    response = client.post('/api/ai/chat-choice', json={'item_id': 'chat:0123456789ab'})
     assert response.status_code == 503
     assert 'Settings' in response.json()['error']
 

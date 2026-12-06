@@ -308,6 +308,10 @@ class SessionMap:
                 record["session_id"] = value["session_id"]
             if isinstance(value.get("model"), str) and value["model"]:
                 record["model"] = value["model"]
+            if value.get("chat_choice") is True:
+                record["chat_choice"] = True
+                if isinstance(value.get("effort"), str):
+                    record["effort"] = value["effort"]
 
     def get(self, item_id: str) -> str | None:
         return self._records.get(item_id, {}).get("session_id") or None
@@ -343,7 +347,8 @@ class SessionMap:
             try:
                 return ai_connections.get(self.selected(item_id))["id"]
             except ai_connections.MissingConnection:
-                pass
+                if self._records[item_id].get("chat_choice"):
+                    raise ValueError("This chat's account was removed. Choose another account in the chat.") from None
         if not allow_bind:
             raise ValueError("Finish the pending approval before changing this chat's AI account.")
         try:
@@ -356,12 +361,29 @@ class SessionMap:
     def model(self, item_id: str) -> str:
         return self._records.get(item_id, {}).get("model", "")
 
-    def set_model(self, item_id: str, model: str) -> None:
-        if model:
-            self._records[item_id]["model"] = model
-        else:
-            self._records.get(item_id, {}).pop("model", None)
-        self._save()
+    def choice(self, item_id: str) -> dict:
+        record = self._records.get(item_id, {})
+        connection = self.selected(item_id)
+        model = self.model(item_id)
+        if model and not record.get("chat_choice") and ai_connections.selected_model(self._provider(connection)):
+            model = ""  # Preserve Settings precedence for old picks.
+        return {"connection": connection, "model": model, "effort": record.get("effort", "")}
+
+    def run_options(self, item_id: str, provider: str) -> dict:
+        choice = self.choice(item_id)
+        model = choice["model"] or ai_connections.default_model(provider, general=is_general_chat_id(item_id))
+        options = {"model": model}
+        if choice["model"] and self._records[item_id].get("chat_choice"):
+            options["effort"] = choice["effort"]
+        return options
+
+    def configure(self, item_id: str, connection: str, model: str, effort: str) -> None:
+        record = {"connection": connection, "session_id": (self.get(item_id) or "")
+                  if self.binding(item_id) == connection else "", "chat_choice": True,
+                  "model": model, "effort": effort}
+        records = {**self._records, item_id: record}
+        paths.write_json(self._path, records)
+        self._records = records
 
     @staticmethod
     def _provider(connection_id: str | None) -> str:
@@ -1024,6 +1046,9 @@ class ChatRouter:
             item["project_ref"] = record["project_ref"]
         return item
 
+    def sending_items(self) -> list[str]:
+        return sorted(set(self._sending.values()))
+
     def approval_in_progress(self, item_id: str) -> bool:
         return (item_id in self._sending.values()
                 or any(p["item_id"] == item_id for p in self._paused.values()))
@@ -1045,11 +1070,14 @@ class ChatRouter:
         start = boundaries[-1]["end"] if boundaries else 0
         return "\n".join(f'{m["role"]}: {m["text"][:400]}' for m in history[start:][-4:])
 
+    def choice_locked(self, item_id: str) -> bool:
+        lock = self._topic_locks.get(item_id)
+        return bool(item_id in self.active_items() or self._message_queues.get(item_id)
+                    or (lock and lock.locked()) or self.approval_in_progress(item_id))
+
     def reset_context(self, item_id: str, mode: str, revision: str | None, handoff: str) -> dict:
         # Check and commit synchronously on the same event loop that admits turns/approvals.
-        lock = self._topic_locks.get(item_id)
-        if (item_id in self.active_items() or self._message_queues.get(item_id)
-                or (lock and lock.locked()) or self.approval_in_progress(item_id)):
+        if self.choice_locked(item_id):
             raise RuntimeError("Finish the turn, queued messages and approvals before refreshing context.")
         topics = self._topics.read(strict=True)
         record = topics.get(item_id, {})
@@ -1316,11 +1344,10 @@ class ChatRouter:
                     now=now.isoformat(),
                     summary=summary,
                 )
-                general = is_general_chat_id(item_id)
                 provider = ai_connections.get(connection_id, connected=False)["provider"]
                 connection_run = ai_backend.prepare(
                     connection_id, self._workspace, session_id=sid,
-                    model=ai_connections.selected_model(provider) or self._sessions.model(item_id) or ai_connections.default_model(provider, general=general))
+                    **self._sessions.run_options(item_id, provider))
             except Exception as exc:
                 yield turn_error(exc)
                 return
@@ -1529,12 +1556,11 @@ class ChatRouter:
         run = None
         try:
             prompt = sender_prompt(sender_action, self._workspace)
-            model = self._sessions.model(item_id)
-            try:
-                ai_connections.runtime(ai_connections.get(connection, connected=False)["provider"], model)
-            except ValueError:
-                model = ""
-            run = ai_backend.prepare(connection, self._workspace, profile="unrestricted", model=model)
+            options = {}
+            if self._sessions.binding(item_id) == connection:
+                provider = ai_connections.get(connection, connected=False)["provider"]
+                options = self._sessions.run_options(item_id, provider)
+            run = ai_backend.prepare(connection, self._workspace, profile="unrestricted", **options)
             output = "".join([line async for line in ai_backend.stream(run, prompt)])
             outcome = sender_outcome(run.text(output))
         except asyncio.CancelledError:

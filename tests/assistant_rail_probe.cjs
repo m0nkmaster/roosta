@@ -48,6 +48,21 @@ async function test() {
   await evaluate(`new Promise(resolve => {
     if (document.readyState === 'complete') resolve(); else addEventListener('load', resolve, {once:true});
   })`);
+  // A real click runs native popover activation outside a JavaScript .click() call.
+  const {x,y} = await evaluate(`(() => {
+    const target = document.querySelector(innerWidth > 650 ? '.chat-ai-model' : '[popovertarget="chat-ai-panel"] svg');
+    const r = target.getBoundingClientRect();
+    if (!r.width) throw Error('Model picker target must be visible');
+    return {x:r.left+r.width/2,y:r.top+r.height/2};
+  })()`);
+  for (const type of ['mousePressed','mouseReleased']) await call('Input.dispatchMouseEvent',{type,x,y,button:'left',clickCount:1});
+  assert(await evaluate(`(async () => {
+    const panel=document.querySelector('#chat-ai-panel'), trigger=panel.previousElementSibling;
+    for(let i=0;i<30 && !panel.querySelector('[data-key="model:fast"]');i++) await new Promise(r=>setTimeout(r,20));
+    const box=panel.getBoundingClientRect(), anchor=trigger.getBoundingClientRect();
+    return panel.matches(':popover-open') && !!panel.querySelector('[data-key="model:fast"]') && box.bottom<=anchor.top && Math.abs(anchor.right-box.right)<=1;
+  })()`), 'native click must show model choices above the sliders');
+  await key('Escape','Escape',27);
   await evaluate(`
     const inputNode = document.querySelector('#input'), button = document.querySelector('#toggle-rail');
     const rail = document.getElementById(button.getAttribute('aria-controls'));

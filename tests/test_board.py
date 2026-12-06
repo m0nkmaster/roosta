@@ -3283,6 +3283,9 @@ def test_board_returns_visible_history_for_open_chats_and_current_items(monkeypa
 
         active_progress = {"item-1": {"run_id": "run-2", "label": "Tool started · Read"}}
 
+        def sending_items(self):
+            return ['support-1']
+
         def active_items(self):
             return ["item-1"]
 
@@ -3307,6 +3310,7 @@ def test_board_returns_visible_history_for_open_chats_and_current_items(monkeypa
     assert body["chat_contexts"] == {"item-1": {"boundaries": [boundary], "refreshed_at": None}}
     assert body["active_chat_ids"] == ["item-1"]
     assert body["chat_progress"] == FakeRouter.active_progress
+    assert body["sending_chat_ids"] == ['support-1']
     assert body["pending_approvals"]["item-1"][0]["run_id"] == "run-1"
     assert [item["id"] for item in body["document"]["items"]] == ["item-1", "support-1"]
 

@@ -10,11 +10,12 @@ def _invalid_constant(value):
     raise ValueError(f'Invalid JSON constant {value}')
 
 
-def run_probe(chrome, page, width, height, probe_id):
+def run_probe(chrome, page, width, height, probe_id, *, virtual_time_ms=0):
     command = [
         chrome, '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-background-networking',
         '--no-first-run', '--no-default-browser-check', '--allow-file-access-from-files',
         f'--user-data-dir={page.parent / "browser"}', f'--window-size={width},{height}',
+        *([f'--virtual-time-budget={virtual_time_ms}'] if virtual_time_ms else []),
         '--dump-dom', page.as_uri(),
     ]
     pattern = rf'<pre id="{re.escape(probe_id)}">([^<]*)</pre>'

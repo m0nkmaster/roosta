@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.27.0 - 2026-12-06
+
+- Choose the account, model and reasoning effort for each chat by clicking the model name or sliders icon below the message box. The popover lets you search longer lists. Changes save immediately and leave other chats and workers alone.
+
 ## 0.25.0 - 2026-12-05
 
 - Chat with your workspace from Telegram or Teams Notes to self. Conversations also appear in Chats, where you review and approve actions.

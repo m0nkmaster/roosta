@@ -63,7 +63,7 @@ A connection is an account (provider plus sign-in or key) and carries no model; 
 key in the file is ignored on load. Settings stores a top-level `model_choice: {provider, model, effort}` alongside the default account via
 `POST /api/ai/default {connection, model, effort}` after catalogue validation. This choice overrides old
 per-chat model picks for that provider on subsequent turns, without migrating accounts or interrupting
-live turns. Effort applies only to the chosen provider/model: Claude receives `--effort`, Pi receives
+live turns. Explicit picks from the chat composer (`chat_choice: true`) take precedence over Settings. Effort applies only to the chosen provider/model: Claude receives `--effort`, Pi receives
 `--thinking`. `/api/ai/efforts` returns Claude's `supportedEffortLevels` or Pi's offline
 `get_available_thinking_levels` RPC response, cached per model; unsupported choices are rejected
 before saving. Pi confirms the requested thinking level in `get_state` before receiving a prompt. Workers with explicit models retain them. The old per-chat APIs remain for compatibility.
@@ -83,8 +83,7 @@ the list is `claude_code.CLAUDE_FALLBACK_ALIASES` (`fable`, `opus`, `sonnet`, `h
 hardcode, with an error shown beside the picker; an already-stored valid model stays accepted.
 Pi providers validate by membership in Pi's catalogue (`model_catalog`) and Ollama by `ollama list`. `ConnectionRun.model` feeds Claude's `--model`, Pi's `--model`, the Ollama `models.json`
 entry and the exact-model check on Pi's `get_state`. `SessionMap` records are
-`{session_id, connection, model}` (model optional); `POST /api/ai/chat-model` changes it without rotating
-the session and is refused during a live turn; changing a chat's connection keeps the model only if it
+`{session_id, connection, model?, effort?, chat_choice?}`. Local-only `GET /api/ai/chat-choice?item_id=…` lists account labels and the chat selection without launching a runtime. The matching POST validates the model and effort, checks the previous selection and busy state after async discovery, then replaces one record atomically. Account changes clear the provider session; an explicitly selected, subsequently removed account requires manual replacement. Changing a chat's connection keeps the model only if it
 is still valid for the new provider. Workers use their `model` when valid for the provider,
 otherwise the default; the worker form saves it through `connection_model`. Cursor model ids get a
 format check only, because listing them needs the account's key.
@@ -126,7 +125,7 @@ and run its scripts, such as `skills/workspace-learner/sessions.py`, in any form
 A product engineering worker can use the ordinary profile with a separate Git worktree
 and launch from the workspace to discover its custom skill. Ordinary Claude runs use `dontAsk`.
 
-`SessionMap` stores `{session_id, connection, model?}` records and drops any record without an account id
+`SessionMap` drops any record without an account id
 (such as a bare session id) on load, so that chat starts over like a new one. New chats bind the connected default once.
 An actor turn holding the item lock also binds that default when the chat has no named account
 or its account was deleted. It discards the old provider session and unverified model pick, keeps

@@ -84,12 +84,13 @@ assert(html.includes('Showing the latest 2 of 25 chats.'));
 """], check=True)
 
 
-def test_model_choice_lives_in_settings_only():
+def test_chat_has_its_own_picker_and_account_setup_stays_in_settings():
     static = Path(__file__).parents[1] / 'src/roosta/static'
     assistant = (static / 'assistant.html').read_text()
     settings = (static / 'settings.html').read_text()
-    for control in ('ai-backend', 'ai-model', 'ai-effort', 'model-refresh', 'loadBackend'):
-        assert control not in assistant
+    assert 'popovertarget="chat-ai-panel"' in assistant
+    assert 'popover="auto" role="dialog" aria-label="AI for this chat"' in assistant
+    assert 'id="account-setup"' not in assistant
     assert 'id="settings-model"' in settings
     assert '<details class="mb-3" id="account-setup">' in settings
 
@@ -154,7 +155,7 @@ def test_first_run_setup_card_opens_settings_without_an_ai_turn():
     board = (static / 'assistant.html').read_text()
     assert "const aiSetup=id==='roosta-ai-setup';" in board
     assert 'href="/settings">Open AI settings</a>' in board
-    assert "class=\"form ${aiSetup?'d-none':''}\"" in board
+    assert "class=\"composer-stack ${aiSetup?'d-none':''}\"" in board
     assert "activeId==='roosta-ai-setup'&&!items.some" in board
     settings = (static / 'settings.html').read_text()
     assert 'id="setup-notice"' in settings and 'id="setup-continue"' in settings and 'Continue workspace setup' in settings

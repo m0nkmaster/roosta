@@ -511,27 +511,49 @@ async def api_ai_default(body: dict):
         return ai_settings_result({"error": str(exc)}, 400)
 
 
-@app.post("/api/ai/chat-model", dependencies=[Depends(local_ai_settings)])
-async def api_ai_chat_model(body: dict):
+@app.get("/api/ai/chat-choice", dependencies=[Depends(local_ai_settings)])
+async def api_ai_chat_choice(item_id: str):
     if not await ensure_chat_router():
         return chat_unavailable()
-    item_id, model = body.get("item_id"), body.get("model", "")
-    if not isinstance(item_id, str) or not 1 <= len(item_id) <= 200 or not isinstance(model, str):
-        return ai_settings_result({"error": "Choose a chat and a model"}, 400)
-    if item_id in chat_router.active_items():
-        return ai_settings_result({"error": "Finish this turn before changing the model"}, 409)
-    model = model.strip()
     try:
-        if model:
-            sessions = chat_router.sessions
-            selected = sessions.selected(item_id)  # the default account for a chat with none yet
-            await validate_model(ai_connections.get(selected, connected=False)["provider"], model, selected,
-                                 sessions.model(item_id))
-            if not sessions.has_item(item_id):
-                sessions.connection(item_id)  # bind it, or the save below drops a model with no account
-        chat_router.sessions.set_model(item_id, model)
-        return ai_settings_result({"ok": True, "model": model})
+        data = ai_connections.load()
+        accounts = [{"id": c["id"], "label": c.get("label"), "provider": c["provider"],
+                     "service": ai_connections.PROVIDERS[c["provider"]]["label"],
+                     "connected": bool(c.get("connected"))} for c in data["connections"]]
+        return ai_settings_result({"choice": chat_router.sessions.choice(item_id), "accounts": accounts,
+                                   "default": data.get("default"), "default_choice": data.get("model_choice", {})})
     except ValueError as exc:
+        return ai_settings_result({"error": str(exc)}, 400)
+
+
+@app.post("/api/ai/chat-choice", dependencies=[Depends(local_ai_settings)])
+async def api_ai_set_chat_choice(body: dict):
+    if not await ensure_chat_router():
+        return chat_unavailable()
+    item, connection, model, effort = (body.get(k) for k in ("item_id", "connection", "model", "effort"))
+    if (not all(isinstance(v, str) for v in (item, connection, model, effort)) or not item
+            or len(item) > len(DOCUMENT_CHAT_PREFIX) + MAX_DOCUMENT_PATH or not connection or connection == "default"):
+        return ai_settings_result({"error": "Choose a chat and account."}, 400)
+    sessions = chat_router.sessions
+    try:
+        selected = ai_connections.get(connection)
+        previous = sessions.choice(item)
+        await validate_model(selected["provider"], model, connection,
+                             previous["model"] if connection == previous["connection"] else "")
+        if selected["provider"] == "anthropic" and model.startswith("@"):
+            if effort or model[1:] not in await model_efforts(selected, ""):
+                raise ValueError("Claude's default model does not support that effort.")
+        elif effort and (not model or effort not in await model_efforts(selected, model)):
+            raise ValueError("This model does not support that effort.")
+        # No await between the final checks and save: turns and approvals use the same event loop.
+        ai_connections.get(connection)
+        if chat_router.choice_locked(item):
+            return ai_settings_result({"error": "Finish this chat's replies and approvals before changing AI."}, 409)
+        if body.get("previous") != sessions.choice(item):
+            return ai_settings_result({"error": "The chat selection changed. Review it and try again."}, 409)
+        sessions.configure(item, connection, model, effort)
+        return ai_settings_result({"choice": sessions.choice(item)})
+    except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
         return ai_settings_result({"error": str(exc)}, 400)
 
 
@@ -1023,6 +1045,7 @@ async def api_board(threads: str = "", thread: Annotated[list[str] | None, Query
         "health": {**board_health(states), "restart_pending": restart_pending()},
         "chat_progress": chat_router.active_progress if chat_router else {},
         "active_chat_ids": chat_router.active_items() if chat_router else [],
+        "sending_chat_ids": chat_router.sending_items() if chat_router else [],
         "chat_histories": chat_histories,
         "chat_contexts": {
             key: {"boundaries": record.get("boundaries", []), "refreshed_at": record.get("refreshed_at")}
@@ -1203,7 +1226,8 @@ async def api_board_chat(body: dict, request: Request = None):
     item_id = str(body["item_id"])
     if item_id == AI_SETUP_ITEM_ID or (
         (setup_item(board) or {}).get("id") == AI_SETUP_ITEM_ID
-        and (item_id == SETUP_ITEM_ID or not chat_router.sessions.has_item(item_id))
+        and (item_id == SETUP_ITEM_ID or not chat_router.sessions.has_item(item_id)
+             or (not chat_router.sessions.get(item_id) and not chat_router.known_item(item_id)))
     ):
         return JSONResponse({"error": "Choose a default AI account in Settings and finish its software and model setup.",
                              "settings_url": "/settings#account-setup"}, status_code=503)
