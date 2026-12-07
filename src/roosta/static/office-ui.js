@@ -878,6 +878,8 @@ function hintFor(kind, st, demo, canCancel = true) {
             coffee: "click: brew a fresh pot",
             fridge: "click: open the fridge",
             fire: "click: poke the fire",
+            tree: "click: change the fairy lights",
+            gift: "click: shake a present",
             clock: "click: strike the hour",
             tv: "click: Ceefax",
             board: "click: open the Assistant board",
@@ -932,6 +934,8 @@ const fixtures = [
     ["egg", hitEgg, (now, egg) => clickEgg(egg, now)],
     ["frame", hitFrame, clickFrame],
     ["post", hitPost, checkPost],
+    ["gift", hitGift, shakeGift],
+    ["tree", hitTree, clickTree],
     ["call", hitCall, clickCall],
     ["copier", hitCopier, clickCopier],
     ["door", hitDoor, clickDoor],
@@ -1092,6 +1096,7 @@ view.addEventListener("click", (e) => {
     }
     select(null);
 });
+for (const el of document.querySelectorAll("[data-xmas]")) el.hidden = !XMAS; // the tree's toys are listed only while it's up
 const namesBtn = document.getElementById("names-btn");
 const toggleNames = () => {
     showNames = !showNames;

@@ -1245,3 +1245,31 @@ def test_status_bar_line_leads_with_the_action_and_fits_one_line():
     assert {"Night shift", "Weekend night shift", "Saturday skeleton crew", "Sunday skeleton crew", "Lunch hour", "Evening wind-down", "Lamps on", "All quiet"} <= heads
     for line in r["quiet"] + [r["one"], r["sick"], r["busy"], r["queued"], r["late"]]:
         assert len(line[1]) <= budget, line
+
+
+def test_christmas_tree_lights_and_present_guesses():
+    js = (f"{_const('TREE_MODES')}{_const('TREE_CHASE')}{_lift('treeGlow')}"
+          f"{_const('GIFT_GUESSES')}{_const('GIFT_TINY')}{_const('hash')}{_const('pick')}{_lift('giftGuess')}"
+          f"{_lift('actionFor')}{_lift('hintFor')}"
+          "const ts=[...Array(40).keys()].map(i=>i*137);"
+          "const glow=Object.fromEntries(TREE_MODES.map(m=>[m,ts.map(t=>treeGlow(m,t,false))]));"
+          "process.stdout.write(JSON.stringify({glow, reduced: TREE_MODES.map(m=>treeGlow(m,500,true)),"
+          " old: [0,899,900,1799,1800].map(t=>treeGlow('twinkle',t,false)),"
+          " g1: giftGuess('2026-12-7','giftBig',1), g2: giftGuess('2026-12-7','giftBig',2),"
+          " again: giftGuess('2026-12-7','giftBig',1), tiny: giftGuess('2026-12-7','giftTiny',1),"
+          " days: [...Array(30).keys()].map(d=>giftGuess('2026-12-'+d,'giftGreen',1)),"
+          " hints: [hintFor('tree'), hintFor('gift')]}))")
+    r = _node(js)
+    # the old tree behaviour is still the default mode: frames swap every 900ms
+    assert r["old"] == [1, 1, 0, 0, 1]
+    assert set(r["glow"]["steady on"]) == {0}
+    assert set(r["glow"]["flash"]) == {0, 1} and set(r["glow"]["chasing"]) == {0, 1}
+    assert len(set(r["glow"]["slo-glo"])) > 2 and all(0 <= a <= 1 for a in r["glow"]["slo-glo"])
+    assert r["reduced"] == [0] * 5  # reduced motion keeps the lights steady whatever the mode
+    # a present sounds the same all day, and shaking it again only makes you surer
+    assert r["g1"] == r["again"] and r["g1"].endswith("?")
+    sound, thing = r["g1"].rstrip("?").split("* ", 1)
+    assert r["g2"] == f"{sound}* definitely {thing}"
+    assert r["tiny"].rstrip("?").split("* ", 1)[1] in {"earrings", "a USB stick", "an empty box"}
+    assert len(set(r["days"])) > 3  # but changes from day to day
+    assert r["hints"] == ["click: change the fairy lights", "click: shake a present"]

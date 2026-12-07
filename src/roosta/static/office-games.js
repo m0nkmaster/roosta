@@ -1242,6 +1242,119 @@ function drawFridgeOpen(now) {
     pxEllipse(ctx, 1048, 102, 18, 5, "#fff2c0");
     ctx.restore();
 }
+// The Christmas tree (world-only): click it to step the fairy lights' controller box through its modes, as every
+// office tree's controller gets stepped through by someone in December; the choice sticks across reloads. Click a
+// present underneath to give it a shake and guess what's inside (one guess per present per day).
+const TREE_MODES = ["twinkle", "slo-glo", "flash", "chasing", "steady on"];
+const TREE_CHASE = [1, 0, 1, 1, 0, 0];
+// how far the second lights frame shows over the first (0..1) at time t ms (lifted into tests/test_office.py)
+function treeGlow(mode, t, reduced) {
+    if (reduced || mode === "steady on") return 0;
+    if (mode === "flash") return Math.floor(t / 160) % 2 ? 0 : 1;
+    if (mode === "chasing") return TREE_CHASE[Math.floor(t / 260) % TREE_CHASE.length];
+    if (mode === "slo-glo") return Math.round(((1 - Math.cos((t / 2400) * 2 * Math.PI)) / 2) * 4) / 4;
+    return Math.floor(t / 900) % 2 ? 0 : 1; // twinkle, the tree's old default
+}
+let treeMode = 0;
+try {
+    treeMode = Math.max(0, TREE_MODES.indexOf(localStorage.getItem("office-tree-mode")));
+} catch (e) {
+    /* ignore */
+}
+function drawTree(now) {
+    const a = treeGlow(TREE_MODES[treeMode], now, REDUCED);
+    blit(ctx, a >= 1 ? "xtree1" : "xtree0", 418, 226);
+    if (a > 0 && a < 1) {
+        ctx.save();
+        ctx.globalAlpha = a;
+        blit(ctx, "xtree1", 418, 226);
+        ctx.restore();
+    }
+}
+const hitTree = (p) => XMAS && p.x >= 432 && p.x <= 490 && p.y >= 232 && p.y <= 334;
+const TREE_LINES = {
+    twinkle: ["classic", "that's the one", "proper Christmas"],
+    "slo-glo": ["ooh, mellow", "very relaxing", "hypnotic"],
+    flash: ["my eyes!", "disco tree!", "bit much, {user}"],
+    chasing: ["it's racing itself", "like the seaside lights!", "dizzying"],
+    "steady on": ["very tasteful", "no-nonsense", "steady on!"],
+};
+function clickTree(now) {
+    treeMode = (treeMode + 1) % TREE_MODES.length;
+    const mode = TREE_MODES[treeMode];
+    try {
+        localStorage.setItem("office-tree-mode", mode);
+    } catch (e) {
+        /* ignore */
+    }
+    floatText(461, 222, `*click* mode ${treeMode + 1}: ${mode}`, "#ffe27a");
+    const near = cheerer({ x: 461, y: 330 }, workers.values(), 200);
+    if (near && now >= near.quipUntil) {
+        near.lookDir = dirTo(near, 461, 290);
+        near.lookUntil = now + 2600;
+        near.emote = mode === "flash" ? "bang" : "star";
+        near.emoteUntil = now + 2200;
+        say(near, pick(TREE_LINES[mode], Math.random()), now);
+    }
+}
+const GIFT_GUESSES = [
+    ["*rattle*", "Lego"],
+    ["*squish*", "socks, again"],
+    ["*thunk*", "a book"],
+    ["*slosh*", "bath bombs"],
+    ["*tick tick*", "a clock"],
+    ["*clink*", "a mug"],
+    ["*rustle*", "a gift card"],
+    ["*flump*", "a jumper"],
+    ["*jingle*", "sleigh bells"],
+    ["*clack*", "dominoes"],
+];
+const GIFT_TINY = [
+    ["*tink*", "earrings"],
+    ["*rattle*", "a USB stick"],
+    ["*...*", "an empty box"],
+];
+// what a shaken present sounds like: fixed per present and day; shaking it again only makes you surer (lifted into tests/test_office.py)
+function giftGuess(seed, key, n) {
+    const pool = key === "giftTiny" ? GIFT_TINY : GIFT_GUESSES,
+        [sound, thing] = pick(pool, hash(seed + ":" + key));
+    return n > 1 ? `${sound} definitely ${thing}` : `${sound} ${thing}?`;
+}
+const giftShake = { key: null, at: null, until: 0 },
+    giftShakes = {};
+function giftJiggle(key, now) {
+    if (REDUCED || giftShake.key !== key || !giftShake.until) return 0;
+    if (giftShake.at === null) giftShake.at = now;
+    const dt = now - giftShake.at;
+    if (dt > giftShake.until) {
+        giftShake.until = 0;
+        return 0;
+    }
+    return Math.round(Math.sin(dt / 35) * 2);
+}
+const hitGift = (p) =>
+    (XMAS && PROPS.find((g) => g.gift && p.x >= g.x - 1 && p.x <= g.x + g.w + 1 && p.y >= g.y - 2 && p.y <= g.base)) ||
+    null;
+function shakeGift(now, g) {
+    giftShakes[g.key] = (giftShakes[g.key] || 0) + 1;
+    Object.assign(giftShake, { key: g.key, at: null, until: 700 });
+    floatText(g.x + g.w / 2, g.y - 4, giftGuess(TODAY_KEY, g.key, giftShakes[g.key]), "#ffd6d6");
+    const near = cheerer({ x: g.x + g.w / 2, y: g.base }, workers.values(), 200);
+    if (near && now >= near.quipUntil && Math.random() < 0.6) {
+        near.lookDir = dirTo(near, g.x + g.w / 2, g.y);
+        near.lookUntil = now + 2600;
+        near.emote = "bang";
+        near.emoteUntil = now + 2200;
+        say(
+            near,
+            pick(
+                ["no peeking till the 25th!", "put it back, {user}!", "that one's mine!", "careful, it might be fragile"],
+                Math.random(),
+            ),
+            now,
+        );
+    }
+}
 // Click the lounge fire to poke it: sparks and a flare, embers briefly revive, a cold grate just clunks,
 // and every fifth poke of a lit fire sends a puff of smoke into the room (lifted into tests/test_office.py).
 const hitFire = (p) => p.x >= FP.x + 12 && p.x <= FP.x + 68 && p.y >= FP.y + 14 && p.y <= FP.y + 60;

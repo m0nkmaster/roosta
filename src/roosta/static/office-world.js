@@ -786,7 +786,7 @@ if (XMAS) {
     prop("xtree0", 418, 226, {
         base: 340,
         block: [438, 326, 484, 340],
-        draw: (now) => blit(ctx, REDUCED || Math.floor(now / 900) % 2 ? "xtree0" : "xtree1", 418, 226),
+        draw: (now) => drawTree(now),
     });
     const GIFTS = [
         ["giftGreen", 424, 346],
@@ -797,7 +797,13 @@ if (XMAS) {
         ["giftTall", 504, 345],
     ];
     for (const [k, x, b] of GIFTS.slice(0, presentsFor(SMO, SD)))
-        prop(k, x, b - C[k][4], { base: b, block: false, noShadow: true });
+        prop(k, x, b - C[k][4], {
+            base: b,
+            block: false,
+            noShadow: true,
+            gift: true,
+            draw: (now) => blit(ctx, k, x + giftJiggle(k, now), b - C[k][4]),
+        });
 } else {
     prop("plantTree", 440, 262, { base: 340, block: [444, 326, 468, 340] });
     prop("boxes", 494, 318, { base: 340 });
