@@ -154,6 +154,70 @@
     --console-target: #302b24;
 }
 
+/* Monokai: warm charcoal with the editor palette's pink, lime and cyan. */
+[data-roosta-scheme="monokai"] {
+    --console-canvas: #272822;
+    --console-panel: #30312b;
+    --console-raised: #3c3d35;
+    --console-line: #535449;
+    --console-text: #f8f8f2;
+    --console-secondary: #d5d5c7;
+    --console-tertiary: #b0b09e;
+    --signal-coral: #ff6188;
+    --signal-amber: #fdab60;
+    --signal-mint: #a6e22e;
+    --signal-violet: #ae81ff;
+    --signal-blue: #78b8ff;
+    --signal-pink: #f77faf;
+    --signal-cyan: #66d9ef;
+    --signal-yellow: #e6db74;
+    --console-header: #23241f;
+    --console-rail: #292a24;
+    --console-selected: #444535;
+    --console-selected-line: #787c51;
+    --console-bubble: #3a3b31;
+    --console-callout: #34352c;
+    --console-code: #e6db74;
+    --console-target: #41382b;
+    --tblr-primary: #a6e22e;
+    --tblr-primary-fg: #272822;
+    --tblr-primary-rgb: 166, 226, 46;
+    --tblr-link-color: #a6e22e;
+    --tblr-link-hover-color: #c3ef7b;
+}
+
+/* Nord: cool blue-grey surfaces and restrained frost accents. */
+[data-roosta-scheme="nord"] {
+    --console-canvas: #2e3440;
+    --console-panel: #353d4b;
+    --console-raised: #434c5e;
+    --console-line: #566278;
+    --console-text: #eceff4;
+    --console-secondary: #d8dee9;
+    --console-tertiary: #b0bdd0;
+    --signal-coral: #e49a9f;
+    --signal-amber: #ebcb8b;
+    --signal-mint: #a3be8c;
+    --signal-violet: #c6afe0;
+    --signal-blue: #91b8e3;
+    --signal-pink: #d5a2c7;
+    --signal-cyan: #88c0d0;
+    --signal-yellow: #dfd49c;
+    --console-header: #2a303c;
+    --console-rail: #303846;
+    --console-selected: #445469;
+    --console-selected-line: #7189a4;
+    --console-bubble: #3e4a5d;
+    --console-callout: #394657;
+    --console-code: #8fbcbb;
+    --console-target: #464439;
+    --tblr-primary: #88c0d0;
+    --tblr-primary-fg: #2e3440;
+    --tblr-primary-rgb: 136, 192, 208;
+    --tblr-link-color: #88c0d0;
+    --tblr-link-hover-color: #b0dce6;
+}
+
 /* Light mode (Settings): theme.js sets data-bs-theme="light" on <html> before first paint.
    Signals darken so they stay legible as text on white. */
 [data-bs-theme="light"] {
@@ -200,6 +264,44 @@
     --tblr-danger: #c2414d;
     --tblr-btn-input-bg: #ffffff;
     --tblr-btn-input-fg: var(--console-text);
+}
+
+/* A subdued light palette: warm paper, soft contrast and muted teal accents.
+   Keep this after light mode so controls and signals inherit its legible defaults. */
+[data-roosta-scheme="parchment"] {
+    --console-canvas: #e9e5dc;
+    --console-panel: #f2efe7;
+    --console-raised: #e4e0d6;
+    --console-line: #ccc6b9;
+    --console-text: #353b37;
+    --console-secondary: #505a53;
+    --console-tertiary: #60675d;
+    --signal-coral: #a3444a;
+    --signal-amber: #855f24;
+    --signal-mint: #376f55;
+    --signal-violet: #715991;
+    --signal-blue: #426b91;
+    --signal-pink: #975477;
+    --signal-cyan: #386f75;
+    --signal-yellow: #746822;
+    --console-header: #eeeadf;
+    --console-header-line: #353b371a;
+    --console-rail: #e6e2d8;
+    --console-selected: #d7e0d7;
+    --console-selected-line: #a5b5a6;
+    --console-tint: #353b370a;
+    --console-tint-faint: #353b3705;
+    --console-bubble: #e1e5dc;
+    --console-callout: #e7e3d9;
+    --console-code: #536b55;
+    --console-target: #e9dfc8;
+    --tblr-border-color-translucent: #353b371a;
+    --tblr-primary: #526f60;
+    --tblr-primary-rgb: 82, 111, 96;
+    --tblr-link-color: #3f6554;
+    --tblr-link-hover-color: #294c3d;
+    --tblr-danger: #a3444a;
+    --tblr-btn-input-bg: var(--console-panel);
 }
 
 body {
