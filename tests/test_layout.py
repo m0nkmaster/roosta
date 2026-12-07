@@ -67,6 +67,30 @@ document.body.appendChild(output);
         assert result['logHeight'] > 0 and abs(result['logRemaining']) <= 1, result
 
 
+def test_chat_image_preview_closes_in_place(chrome, tmp_path):
+    assistant = (STATIC / 'assistant.html').read_text()
+    page_html = re.sub(r'<script\b[^>]*>[\s\S]*?</script>', '', assistant, flags=re.I)
+    start = assistant.index("document.getElementById('pane').addEventListener('click'")
+    listener = assistant[start:assistant.index('loadChatIdeas();', start)]
+    probe = """
+const pane = document.getElementById('pane'), dialog = document.getElementById('image-preview');
+const url = location.href;
+pane.innerHTML = '<button class="chat-attachment-image"><img alt="shot.png" src="data:,"></button>';
+const thumb = pane.querySelector('img');
+thumb.parentElement.focus(); thumb.click();
+const opened = dialog.matches(':modal') && dialog.querySelector('img').src === thumb.src &&
+  dialog.querySelector('img').alt === thumb.alt;
+dialog.querySelector('button').click();
+const result = document.createElement('pre'); result.id = 'preview-result';
+result.textContent = JSON.stringify(opened && !dialog.open && document.activeElement === thumb.parentElement && location.href === url);
+document.body.append(result);
+"""
+    page = tmp_path / 'chat-preview.html'
+    page.write_text(page_html.replace('/static/', STATIC.as_uri() + '/').replace(
+        '</body>', '<script>' + listener + probe + '</script></body>'))
+    assert run_probe(chrome, page, 520, 600, 'preview-result') is True
+
+
 def test_chat_code_copy_after_rerender(chrome, tmp_path):
     assistant = (STATIC / 'assistant.html').read_text()
     page_html = re.sub(r'<script\b[^>]*>[\s\S]*?</script>', '', assistant, flags=re.I)

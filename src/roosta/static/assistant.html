@@ -192,7 +192,8 @@
   .skill-composer .tag:has(:focus-visible){outline:2px solid var(--accent)}
   .skill-composer .tag:has(:focus-visible)+.skill-pin-detail{display:block}
   .snooze-menu{top:calc(100% + .5rem);bottom:auto;right:0;left:auto;min-width:180px}
-  #context-dialog{width:min(34rem,94vw);background:var(--tblr-bg-surface);color:var(--tblr-body-color);border:1px solid var(--tblr-border-color);border-radius:var(--tblr-border-radius);padding:1.25rem}
+  #context-dialog{width:min(34rem,94vw)}
+  #context-dialog,#image-preview{background:var(--tblr-bg-surface);color:var(--tblr-body-color);border:1px solid var(--tblr-border-color);border-radius:var(--tblr-border-radius);padding:1.25rem}
   .previous-conversation{margin:.75rem 0}
   .snooze-menu.open{display:block}
   .attach-wrap{position:relative;flex-shrink:0}
@@ -201,6 +202,9 @@
   .form.drop-target{outline:2px dashed var(--signal-violet);outline-offset:2px}
   .composer-files .tag img{width:24px;height:24px;object-fit:cover;border-radius:4px;flex-shrink:0}
   .chat-attachments{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.5rem}
+  .chat-attachment-image{max-width:100%;padding:0;border:0;background:transparent;cursor:zoom-in}
+  #image-preview img{display:block;max-width:100%;max-height:calc(100dvh - 8rem);object-fit:contain}
+  #image-preview::backdrop{background:rgb(0 0 0 / 55%)}
   .chat-attachment-image img{display:block;max-width:min(320px,100%);max-height:240px;border:1px solid var(--line);border-radius:6px}
   .chat-attachment-file{max-width:100%;text-decoration:none}
   .empty{margin:auto;padding:2rem;text-align:center;color:var(--tertiary);font-size:.8125rem}
@@ -313,6 +317,10 @@
       <button type="button" class="btn btn-sm btn-icon btn-ghost-secondary" id="docpane-hide" aria-label="Hide document" title="Hide document"><svg class="icon" aria-hidden="true"><use href="/static/ui-icons.svg#close"/></svg></button>
     </div><div id="docpane-editor"></div><div class="md"></div></aside>
 </div>
+<dialog id="image-preview" aria-label="Image preview">
+  <form method="dialog" class="text-end mb-2"><button class="btn btn-sm" autofocus>Close</button></form>
+  <img alt="">
+</dialog>
 <dialog id="context-dialog" aria-labelledby="context-title">
   <h2 class="h3" id="context-title"></h2>
   <p id="context-help"></p>
@@ -1057,7 +1065,7 @@ function attachmentsHtml(id,attachments){
   return `<div class="chat-attachments">${files.map(a=>{
     const url=escAttr(uploadUrl(id,a.id)), name=escAttr(a.name);
     return a.image
-      ?`<a class="chat-attachment-image" href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${name}" loading="lazy"></a>`
+      ?`<button type="button" class="chat-attachment-image" aria-label="Preview ${name}" aria-haspopup="dialog"><img src="${url}" alt="${name}" loading="lazy"></button>`
       :`<a class="chat-attachment-file tag" href="${url}" download="${name}">${esc(a.name)} <span class="text-secondary">${esc(fileSize(a.size))}</span></a>`;
   }).join('')}</div>`;
 }
@@ -2357,6 +2365,12 @@ document.getElementById('rail').addEventListener('change',e=>{
 // Nothing selected yet: show where to start.
 { const empty=document.querySelector('#pane > .empty'); if(empty) empty.insertAdjacentHTML('beforeend',examplesHtml()); }
 document.getElementById('pane').addEventListener('click',e=>{
+  const thumbnail=e.target.closest('.chat-attachment-image')?.querySelector('img');
+  if(thumbnail){
+    const dialog=document.getElementById('image-preview'), image=dialog.querySelector('img');
+    image.src=thumbnail.src; image.alt=thumbnail.alt;
+    dialog.showModal(); return;
+  }
   const idea=e.target.closest('a.idea'); if(!idea||e.metaKey||e.ctrlKey||e.shiftKey) return;
   e.preventDefault();
   useIdea(new URL(idea.href).searchParams.get('ask')||'',idea.dataset.ideaSource==='workspace'?'workspace':'starter');

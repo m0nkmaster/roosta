@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.2 - 2026-12-07
+
+- Open chat images in a preview. Close it or press Escape to return to the same conversation.
+
 ## 0.26.1 - 2026-12-07
 
 - Choose Monokai, Nord or Parchment in Settings → Appearance. Parchment offers a subdued, warm light palette.
