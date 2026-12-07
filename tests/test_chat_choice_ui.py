@@ -16,7 +16,7 @@ def test_chat_ai_popover(tmp_path, width):
     styles = source.split('<style>', 1)[1].split('</style>', 1)[0]
     page.write_text('<!doctype html><style>' + styles + '.chat-ai{position:fixed;right:1rem;bottom:1rem}</style>'
                     + '<script src="' + (STATIC / 'chat-choice.js').as_uri() + '"></script>' + markup + '''
-<pre id="result"></pre><script>
+<script>
 const panel=document.querySelector('[popover]'),trigger=panel.previousElementSibling;
 let choice={connection:'a',model:'',effort:''},writes=[],reads=0,busy=false,release,oldRunner=false;
 const reply=data=>({ok:true,json:async()=>data});
@@ -60,7 +60,9 @@ const open=async()=>{const toggled=new Promise(r=>panel.addEventListener('toggle
   busy=true;await open();check(btn('model:fast').disabled,'busy lock');
   oldRunner=true;window.dispatchEvent(new Event('focus'));await settle();busy=false;roostaChatChoice.update();
   check(panel.querySelector('[role=status]').textContent.includes('restart Roosta'),'older backend guidance');
-  result.textContent=JSON.stringify({ok:true});
-})().catch(e=>result.textContent=JSON.stringify({error:e.message}));
+  return {ok:true};
+})().catch(e=>({error:e.message})).then(result=>{
+  const out=document.createElement('pre');out.id='result';out.textContent=JSON.stringify(result);document.body.append(out);
+});
 </script>''')
     assert run_probe(chrome, page, width, 900, 'result', virtual_time_ms=1000) == {'ok': True}
