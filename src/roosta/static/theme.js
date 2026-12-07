@@ -2,7 +2,8 @@
 // chosen scheme and its light/dark mode are on <html> before first paint. Stored per browser.
 (() => {
   const KEY = 'roosta-theme';
-  const SCHEMES = ['purple', 'slate', 'midnight', 'forest', 'charcoal', 'light'];
+  const SCHEMES = ['purple', 'slate', 'midnight', 'forest', 'charcoal', 'monokai', 'nord', 'light', 'parchment'];
+  const mode = scheme => ['light', 'parchment'].includes(scheme) ? 'light' : 'dark';
   let current;
   function choice() {
     try {
@@ -13,7 +14,7 @@
   }
   function apply(scheme = choice()) {
     current = scheme;
-    const theme = scheme === 'light' ? 'light' : 'dark';
+    const theme = mode(scheme);
     document.documentElement.setAttribute('data-bs-theme', theme);
     document.documentElement.setAttribute('data-roosta-scheme', scheme);
     window.dispatchEvent(new CustomEvent('roosta-theme', { detail: theme }));
@@ -22,7 +23,7 @@
   // Keep other open pages in step.
   window.addEventListener('storage', e => { if (e.key === KEY) apply(); });
   window.roostaTheme = {
-    get: () => current === 'light' ? 'light' : 'dark',
+    get: () => mode(current),
     scheme: () => current,
     set(scheme) {
       if (scheme === 'dark') scheme = 'slate';

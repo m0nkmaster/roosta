@@ -42,11 +42,30 @@ function checkPixel(x, y, token) {
 }
 function probe() {
   const original = nodes, links = edges;
-  const schemes = ['purple','slate','midnight','forest','charcoal','light'];
+  const schemes = ['purple','slate','midnight','forest','charcoal','monokai','nord','light','parchment'];
   const backgrounds = new Set();
   for (const scheme of schemes) {
     roostaTheme.set(scheme);
     check(roostaTheme.scheme() === scheme, scheme);
+    check(roostaTheme.get() === (['light', 'parchment'].includes(scheme) ? 'light' : 'dark'), 'Scheme mode');
+    if (['monokai', 'nord', 'parchment'].includes(scheme)) {
+      const luminance = token => {
+        const hex = rootStyle.getPropertyValue(token).trim();
+        const rgb = hex.slice(1).match(/../g).map(channel => parseInt(channel, 16) / 255)
+          .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+        return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+      };
+      const contrast = (a, b) => {
+        const x = luminance(a), y = luminance(b);
+        return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+      };
+      for (const background of ['--console-canvas', '--console-panel']) {
+        for (const foreground of ['--console-text', '--console-secondary', '--console-tertiary', '--tblr-link-color']) {
+          check(contrast(foreground, background) >= 4.5, scheme + ': contrast ' + foreground);
+        }
+      }
+      check(contrast('--tblr-primary', '--tblr-primary-fg') >= 4.5, scheme + ': button contrast');
+    }
     drawConstellation();
     backgrounds.add(getComputedStyle(canvas).backgroundImage);
     for (const [name, token] of Object.entries({
