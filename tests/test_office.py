@@ -1109,7 +1109,7 @@ def test_friday_cake_arrives_gets_cut_and_leaves_a_last_slice():
 
 def test_post_lands_mid_morning_monday_to_saturday_and_never_lingers():
     hash_js = _const("hash")
-    js = (f"const OWN_SLOT = 4;{hash_js}{_lift('postFor')}{_lift('postWaiting')}" + """
+    js = (f"const OWN_SLOT = 4;{hash_js}{_lift('postHoliday')}{_lift('cardShare')}{_lift('postFor')}{_lift('postWaiting')}" + """
 const days = [0,1,2,3,4,5,6].map((d) => postFor('2026-11-24', d));
 const tue = days[2], none = new Set();
 const out = {
@@ -1131,9 +1131,33 @@ process.stdout.write(JSON.stringify(out));
     assert all(570 <= a <= 660 for a in out["at"][:5]) and 600 <= out["at"][5] <= 720
     assert all(1 <= n <= 9 for n in out["counts"]) and out["counts"][0] >= 3  # Monday brings the weekend's post
     assert all(lo >= 20 for lo, _ in out["bys"]) and all(hi <= 1050 for _, hi in out["bys"][:5]) and out["bys"][5][1] <= 780
-    assert set(out["kinds"]) <= {"letter", "flyer", "postcard"}
+    assert set(out["kinds"]) <= {"letter", "flyer", "postcard"}  # no cards outside December
     assert out["before"] == 0 and out["landed"] == out["counts"][1] and out["taken"] == out["landed"] - 1
     assert out["evening"] == 0 and out["stable"]
+
+
+def test_december_brings_a_christmas_card_rush_and_no_post_on_bank_holidays():
+    hash_js = _const("hash")
+    js = (f"const OWN_SLOT = 4;{hash_js}{_lift('postHoliday')}{_lift('cardShare')}{_lift('postFor')}" + """
+const dec = (d) => postFor('2026-12-' + d, new Date(2026, 11, d).getDay());
+const share = (keys) => { const k = keys.flatMap((p) => p ? p.slots.map((s) => s.kind) : []); return k.filter((x) => x === 'card').length / k.length; };
+const nov = [2,3,4,5,6,7,9,10,11,12,13,14].map((d) => postFor('2026-11-' + d, new Date(2026, 10, d).getDay()));
+const early = [1,2,3,4,5].map(dec), late = [14,15,16,17,18,19,21,22,23,24].map(dec);
+const count = (l) => l.reduce((a, p) => a + p.slots.length, 0) / l.length;
+process.stdout.write(JSON.stringify({
+  novCards: share(nov), earlyCards: share(early), lateCards: share(late),
+  novN: count(nov), lateN: count(late),
+  off: ['2026-12-25', '2026-12-26', '2027-1-1'].map((k) => [postHoliday(k), postFor(k, 3)]),
+  eve: dec(24) !== null, ordinary: postHoliday('2026-12-24'),
+  stable: JSON.stringify(postFor('2026-11-24', 2).slots.map((s) => s.kind)),
+}));
+""")
+    out = _node(js)
+    assert out["novCards"] == 0
+    assert 0 < out["earlyCards"] < out["lateCards"] <= 1
+    assert out["lateN"] > out["novN"]  # the rush brings more post
+    assert out["off"] == [["Christmas Day", None], ["Boxing Day", None], ["New Year's Day", None]]
+    assert out["eve"] and out["ordinary"] is None
 
 
 def test_collecting_post_takes_one_slot_and_makes_no_runner_calls():
@@ -1153,7 +1177,7 @@ process.stdout.write(JSON.stringify({taken: [...postTaken], a: [a.item, a.emote]
 
 def test_own_pigeonhole_waits_for_the_user_and_says_what_is_there():
     hash_js = _const("hash")
-    js = (f"const OWN_SLOT = 4;{hash_js}{_lift('postFor')}{_lift('ownPost')}{_lift('actionFor')}{_lift('hintFor')}" + """
+    js = (f"const OWN_SLOT = 4;{hash_js}{_lift('postHoliday')}{_lift('cardShare')}{_lift('postFor')}{_lift('ownPost')}{_lift('actionFor')}{_lift('hintFor')}" + """
 const plan = {at: 600, slots: [{i: 1, kind: 'flyer', by: 700}, {i: 4, kind: 'postcard', by: 1050}]};
 const none = new Set(), mine = new Set([4]);
 const week = [1,2,3,4,5,6].map((d) => postFor('2026-11-24', d)).map((p) => p.slots.filter((s) => s.i === OWN_SLOT).map((s) => s.by));

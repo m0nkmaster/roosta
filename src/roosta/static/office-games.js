@@ -1329,13 +1329,31 @@ let chimeHour = null;
 // The post: ambient, seeded per date like the weather. Monday to Saturday it lands mid-morning (Monday's is heavier,
 // with the weekend's), a slot at a time it's collected by colleagues who wander over, and anything left is gone by
 // 17:30 (13:00 on Saturdays), so a reload never shows a stale bank. No Sunday post. Never runner output.
+// December brings the Christmas card rush: more post, and red envelopes take a bigger share of it as the 25th nears.
+// There's no post on Christmas Day, Boxing Day or New Year's Day.
 const OWN_SLOT = 4; // {user}'s own pigeonhole, the middle one: colleagues leave it alone, so it waits for a click
+function postHoliday(key) {
+    const [, mo, d] = key.split("-").map(Number);
+    return mo === 12 && d === 25
+        ? "Christmas Day"
+        : mo === 12 && d === 26
+          ? "Boxing Day"
+          : mo === 1 && d === 1
+            ? "New Year's Day"
+            : null;
+}
+function cardShare(key) {
+    const [, mo, d] = key.split("-").map(Number);
+    return mo !== 12 ? 0 : d <= 24 ? Math.min(0.75, 0.15 + d * 0.03) : 0.1; // a few stragglers after Christmas
+}
 function postFor(key, day) {
-    if (day === 0) return null;
+    if (day === 0 || postHoliday(key)) return null;
     const sat = day === 6,
         at = Math.round((sat ? 600 : 570) + hash("postAt" + key) * (sat ? 120 : 90)),
-        end = sat ? 780 : 1050;
-    const n = Math.min(9, 1 + Math.floor(hash("postN" + key) * 5) + (day === 1 ? 2 : 0));
+        end = sat ? 780 : 1050,
+        cards = cardShare(key),
+        rush = cards > 0.2 ? 2 : cards > 0 ? 1 : 0;
+    const n = Math.min(9, 1 + Math.floor(hash("postN" + key) * 5) + (day === 1 ? 2 : 0) + rush);
     const order = [0, 1, 2, 3, 4, 5, 6, 7, 8].sort((a, b) => hash("postI" + key + a) - hash("postI" + key + b));
     return {
         at,
@@ -1343,10 +1361,11 @@ function postFor(key, day) {
             .slice(0, n)
             .sort((a, b) => a - b)
             .map((i) => {
-                const r = hash("postK" + key + i);
+                const r0 = hash("postK" + key + i),
+                    r = (r0 - cards) / (1 - cards);
                 return {
                     i,
-                    kind: r < 0.55 ? "letter" : r < 0.85 ? "flyer" : "postcard",
+                    kind: r0 < cards ? "card" : r < 0.55 ? "letter" : r < 0.85 ? "flyer" : "postcard",
                     by: i === OWN_SLOT ? end : Math.round(at + 20 + hash("postBy" + key + i) * (end - at - 20)),
                 };
             }),
@@ -1390,6 +1409,7 @@ const POST_QUIPS = {
         "postcard from somewhere sunny",
         "someone's having a nice time",
     ],
+    card: ["a Christmas card!", "glitter. Everywhere.", "cards already? I haven't written mine", "one for the windowsill"],
     none: ["nothing for me", "beaten to it", "empty again"],
 };
 function collectPost(w, now) {
@@ -1397,7 +1417,7 @@ function collectPost(w, now) {
         s = left.length ? left[Math.floor(Math.random() * left.length)] : null;
     if (s) postTaken.add(s.i);
     w.item = s ? "papers" : null;
-    w.emote = s ? (s.kind === "postcard" ? "heart" : s.kind === "letter" ? "q" : "note") : "q";
+    w.emote = s ? (s.kind === "postcard" || s.kind === "card" ? "heart" : s.kind === "letter" ? "q" : "note") : "q";
     w.emoteUntil = now + 2200;
     if (now - lastQuip > 3000 || s) say(w, pick(POST_QUIPS[s ? s.kind : "none"], Math.random()), now);
 }
@@ -1408,7 +1428,8 @@ function postStep(now) {
     postMin = p.min;
     if (!booted || !p.plan || was === null || !(was < p.plan.at && p.min >= p.plan.at)) return; // never during ?warp or catch-up
     doorFlashUntil = now + 900;
-    floatText(DOOR.x + 16, DOOR.y + 30, "*thud* post!", "#f4efe1");
+    const xmas = p.plan.slots.some((s) => s.kind === "card");
+    floatText(DOOR.x + 16, DOOR.y + 30, xmas ? "*thud* Christmas post!" : "*thud* post!", xmas ? "#ff9a9a" : "#f4efe1");
     const spot = POIS.find((q) => q.tag === "post"),
         f = spot && !spot.taken ? coffeeRunner(spot, [...workers.values()]) : null;
     if (f) {
@@ -1425,8 +1446,20 @@ function drawPost() {
         const x = PIGEON.x + [5, 16, 26][s.i % 3],
             y = PIGEON.y + [4, 15, 25][Math.floor(s.i / 3)] - 1;
         ctx.fillStyle =
-            s.kind === "letter" ? "#f4efe1" : s.kind === "postcard" ? "#8fd3ff" : s.i % 2 ? "#ffd166" : "#ff8fb1";
+            s.kind === "card"
+                ? "#c8323a"
+                : s.kind === "letter"
+                  ? "#f4efe1"
+                  : s.kind === "postcard"
+                    ? "#8fd3ff"
+                    : s.i % 2
+                      ? "#ffd166"
+                      : "#ff8fb1";
         ctx.fillRect(x, y, 5, 2);
+        if (s.kind === "card") {
+            ctx.fillStyle = "#ffd166"; // a gold stamp in the corner of the red envelope
+            ctx.fillRect(x + 4, y, 1, 1);
+        }
         ctx.fillStyle = "#00000040";
         ctx.fillRect(x, y + 2, 5, 1);
     }
@@ -1440,10 +1473,16 @@ function postText() {
     const p = postNow(),
         n = postWaiting(p.plan, p.min, postTaken).length,
         hm = (m) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
-    if (!p.plan) return "pigeonholes · no post on Sundays";
+    if (!p.plan) return "pigeonholes · no post on " + (postHoliday(postKey) || "Sundays");
     if (p.min < p.plan.at) return "pigeonholes · post usually comes about " + hm(Math.round(p.plan.at / 30) * 30);
-    const mine = postWaiting(p.plan, p.min, postTaken).some((s) => s.i === OWN_SLOT);
-    return n ? `pigeonholes · ${n} waiting` + (mine ? " · one's yours" : "") : "pigeonholes · all collected";
+    const left = postWaiting(p.plan, p.min, postTaken),
+        mine = left.some((s) => s.i === OWN_SLOT),
+        cards = left.filter((s) => s.kind === "card").length;
+    return n
+        ? `pigeonholes · ${n} waiting` +
+              (cards ? ` · ${cards} card${cards > 1 ? "s" : ""}` : "") +
+              (mine ? " · one's yours" : "")
+        : "pigeonholes · all collected";
 }
 // Click the pigeonholes to check {user}'s own slot (world-only; lifted into tests/test_office.py). Colleagues never
 // take it, so whatever lands there waits until {user} looks, or the bank is cleared at the end of the day.
@@ -1461,7 +1500,8 @@ function checkPost(now) {
     const cx = PIGEON.x + 18,
         cy = PIGEON.y - 2,
         hm = (m) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
-    const got = out === "letter" || out === "flyer" || out === "postcard";
+    const got = out === "letter" || out === "flyer" || out === "postcard" || out === "card",
+        hol = postHoliday(postKey);
     if (got) {
         postTaken.add(OWN_SLOT);
         ownChecked = true;
@@ -1470,7 +1510,8 @@ function checkPost(now) {
         cx,
         cy,
         {
-            sunday: "*rattle* no post on Sundays",
+            sunday: `*rattle* no post on ${hol || "Sundays"}`,
+            card: `a Christmas card for ${who}!`,
             early: `nothing yet · post's about ${p.plan ? hm(Math.round(p.plan.at / 30) * 30) : ""}`,
             letter: `a letter for ${who}`,
             flyer: `flyers for ${who}`,
@@ -1482,7 +1523,7 @@ function checkPost(now) {
     );
     const c = cheerer({ x: 402, y: 100 }, [...workers.values()], 160);
     if (!c || now < c.quipUntil || (!got && Math.random() < 0.5)) return;
-    c.emote = out === "postcard" ? "heart" : "q";
+    c.emote = out === "postcard" || out === "card" ? "heart" : "q";
     c.emoteUntil = now + 2200;
     say(
         c,
@@ -1493,7 +1534,8 @@ function checkPost(now) {
                 postcard: ["where's that from?", "wish I was there", "lucky {user}"],
                 empty: ["nothing for me either", "it's all email now", "maybe tomorrow"],
                 early: ["post's not been yet", "keen, {user}"],
-                sunday: ["it's Sunday, {user}", "no post today"],
+                sunday: hol ? [`it's ${hol}, {user}`, "no post today"] : ["it's Sunday, {user}", "no post today"],
+                card: ["who's it from?", "popular, {user}", "on the windowsill with it"],
                 again: ["you've had yours, {user}", "checking twice?"],
             }[out],
             Math.random(),
