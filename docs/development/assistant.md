@@ -101,7 +101,8 @@ starting `assistant/` are under the workspace's `.roosta/state/`. Also see
 - **Uploads.** Files from the computer are stored under `assistant/uploads/<hashed item id>/`
   (item ids are untrusted, so never used in a path), at most 20 MB each, 8 per message and 200 MB
   per conversation. Image types are sniffed from magic bytes; everything else, including HTML and
-  SVG, is served as a download with `nosniff`. The upload POST is a raw body and refuses
+  SVG, is served as a download with `nosniff`. Chat image thumbnails open a modal preview;
+  Close or Escape dismisses it without navigating away from the conversation. The upload POST is a raw body and refuses
   cross-origin requests. A send carries `uploads: [id]`; the turn's item gains `uploaded_files`
   with workspace-relative paths the model opens with its own read tool, never inlined, so non-image
   formats depend on the harness. History stores `{id, name, size, image}` only. Archiving keeps

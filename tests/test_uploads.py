@@ -345,7 +345,7 @@ const out=attachmentsHtml('doc:a/b.md',[
   {id:'0123456789ab',name:'shot.png',size:10,image:true},
   {id:'ba9876543210',name:'x"><script>alert(1)</script>.pdf',size:2048,image:false},
   {id:'../../etc/passwd',name:'bad.txt',size:1,image:false}]);
-assert.match(out,/<a class="chat-attachment-image" href="\\/api\\/board\\/chat\\/upload\\/0123456789ab\\?item_id=doc%3Aa%2Fb\\.md" target="_blank" rel="noopener"><img src="[^"]+" alt="shot\\.png" loading="lazy"><\\/a>/);
+assert.match(out,/<button type="button" class="chat-attachment-image" aria-label="Preview shot\\.png" aria-haspopup="dialog"><img src="\\/api\\/board\\/chat\\/upload\\/0123456789ab\\?item_id=doc%3Aa%2Fb\\.md" alt="shot\\.png" loading="lazy"><\\/button>/);
 assert.match(out,/class="chat-attachment-file tag" href="[^"]+" download="x&quot;&gt;&lt;script&gt;alert\\(1\\)&lt;\\/script&gt;\\.pdf">/);
 assert.match(out,/2 KB/);
 assert.ok(!out.includes('<script>')&&!out.includes('passwd')&&!out.includes('bad.txt'));
