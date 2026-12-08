@@ -908,6 +908,19 @@ function drawCallScreen(now) {
         ctx.strokeRect(x - 1.5, y - 1.5, 33, 53);
     }
 }
+// Rack LEDs during a real network fault (see netOutage): link lights (k 0) go dark and the fault lights (k 2) pulse
+// red in unison, bright then dim (steady bright with reduced motion). Just after a power-cycle (since = ms since it) the whole rack is dark
+// for 1.2s, then the slots wake top to bottom. Returns null when the normal blinking applies.
+const RACK_DARK_MS = 1200;
+const RACK_WAKE_MS = 200;
+function rackLed(fault, since, s, k, reduced, now) {
+    if (!fault) return null;
+    if (since >= 0 && since < RACK_DARK_MS + 6 * RACK_WAKE_MS + 600)
+        return { on: since > RACK_DARK_MS && s < (since - RACK_DARK_MS) / RACK_WAKE_MS, col: "#7ee0b5" };
+    if (k === 0) return { on: false, col: "#7ee0b5" };
+    if (k === 2) return { on: true, col: reduced || Math.floor(now / 450) % 2 === 0 ? "#ff4d4d" : "#6a2226" };
+    return null;
+}
 function drawRack(x, y, idx, now) {
     ctx.fillStyle = "#4a4860";
     ctx.fillRect(x, y, 22, 5);
@@ -928,10 +941,15 @@ function drawRack(x, y, idx, now) {
         ctx.fillStyle = "#46435a";
         ctx.fillRect(x + 4, sy + 1, 6, 2);
         for (let k = 0; k < 3; k++) {
-            const on =
+            let on =
                 hash(idx + ":" + s + ":" + k + ":" + Math.floor(now / (rate * (1 + k * 0.6) + s * 13))) >
                 (busy ? 0.3 : 0.75);
-            const col = k === 2 && (counts.hurt || counts.locked) ? "#ff4d4d" : k === 1 ? "#ffd166" : "#7ee0b5";
+            let col = k === 2 && (counts.hurt || counts.locked) ? "#ff4d4d" : k === 1 ? "#ffd166" : "#7ee0b5";
+            const r = rackLed(!!netOut, now - rackReboot, s, k, REDUCED, now);
+            if (r) {
+                on = r.on;
+                col = r.col;
+            }
             ctx.fillStyle = on ? col : "#1e2a24";
             ctx.fillRect(x + 12 + k * 2, sy + 1, 1, 1);
         }

@@ -337,6 +337,7 @@ const DWELL = {
     write: [14000, 26000],
     meet: [30000, 60000],
     papers: [8000, 14000],
+    rack: [7000, 10000],
     guard: [20000, 40000],
     nap: [40000, 80000],
     peek: [6000, 11000],
@@ -369,7 +370,7 @@ function chooseAct(w, p) {
     if (tag === "fire") return "warm";
     if (tag === "table")
         return p.dine && !c && cakeNow() && cakeNow() !== "slice" ? "eat" : tableAct(c, phaseNow(), Math.random());
-    if (["peek", "bedside", "pong", "arcade", "phone", "foos", "darts", "console"].includes(tag)) return tag;
+    if (["peek", "bedside", "pong", "arcade", "phone", "foos", "darts", "console", "rack"].includes(tag)) return tag;
     if (tag === "sink") return "wash";
     if (tag === "tv" || tag === "sofa") return "tv"; // every lounge seat faces the TV
     if (tag === "window" || tag === "art") return "gaze";
@@ -877,6 +878,9 @@ const QUIPS = {
     sickErrand: ["tea for the sick bay!", "putting the kettle on", "playing nurse!", "cuppa coming up"],
     bedside: ["brought you a cuppa", "get well soon!", "hot sweet tea", "take five, mate", "nurse's orders"],
     sickThanks: ["cheers, needed that", "my hero", "best medicine", "rough stack trace…"],
+    rackGo: ["is the internet down?", "I'll check the router", "who unplugged the internet?", "off and on again, then"],
+    rackFix: ["off and on again…", "fingers crossed", "give it a minute", "all the blinky lights, no internet"],
+    rackBack: ["oh - never mind", "huh, false start", "panic over?"],
     night: ["night owl", "quiet shift", "one more page"],
     errand: ["coffee run!", "kettle's on", "they need a brew"],
     serve: ["brought you a coffee", "here, fuel", "hang in there"],
@@ -1467,6 +1471,7 @@ function arrive(w, now) {
     }
     if (w.poi && w.poi.tag === "frame") eotwPose(w, now);
     else if (w.poi && w.poi.tag === "post") collectPost(w, now);
+    else if (w.errandKind === "rack") rackArrive(w, now);
     else if (w.errand && w.poi && (w.poi.tag === "peek" || w.poi.tag === "bedside")) handOver(w, now);
     else if (w.poi && w.poi.tag === "peek" && now - lastQuip > 5000 && Math.random() < 0.5)
         say(w, pick(menteeOf(w) ? QUIPS.mentorTip : QUIPS.peek, Math.random()), now);
@@ -1917,9 +1922,54 @@ function sickErrandTarget(ws) {
     }
     return null;
 }
+// "Is the internet down?" A sick-bay patient whose real last_error is a network fault (the runner couldn't reach
+// its AI provider, or the connection dropped) turns the server rack's link lights to a red fault flash, and once per
+// outage a free colleague walks over and power-cycles it. The fault is real; the reboot is ambient and fixes nothing.
+// one line, so tests/test_office.py can lift it
+const NET_FAULT = /couldn'?t reach|could not reach|internet connection|network (?:is )?(?:down|unreachable|error)|\bENOTFOUND\b|\bECONN(?:REFUSED|RESET)\b|\bETIMEDOUT\b|getaddrinfo|name resolution|connection (?:refused|reset)/i;
+function netFault(s) {
+    return NET_FAULT.test(cleanError(s));
+}
+// the outage's identity: which patients are down with a network fault, and from which run (so it fires once per outage)
+function netOutage(ws) {
+    const hit = [];
+    for (const w of ws)
+        if (w.state === "hurt" && w.task && netFault(w.task.last_error)) hit.push(w.id + "@" + (w.task.last_run || ""));
+    return hit.sort().join(",");
+}
+let netOut = "",
+    rackFor = "",
+    rackReboot = 0;
+function rackCheck(now) {
+    netOut = netOutage(workers.values());
+    if (!netOut || rackFor === netOut || RACK_SPOT.taken) return;
+    const r = coffeeRunner(RACK_SPOT, workers.values());
+    if (!r) return;
+    rackFor = netOut;
+    leaveSpot(r);
+    r.errand = "rack";
+    r.errandKind = "rack";
+    r.carry = null;
+    sendTo(r, RACK_SPOT);
+    say(r, pick(QUIPS.rackGo, Math.random()), now);
+}
+function rackArrive(w, now) {
+    w.errand = null;
+    w.errandKind = null;
+    if (!netOut) {
+        // the patients left the sick bay while they were walking over
+        say(w, pick(QUIPS.rackBack, Math.random()), now);
+        w.dwellUntil = now + 2500;
+        return;
+    }
+    rackReboot = now;
+    floatText(RACK.x + 23, RACK.y - 6, "*click* … *whirr*", "#7ee0b5");
+    say(w, pick(QUIPS.rackFix, Math.random()), now);
+}
 function coffeeRuns(now) {
     if (now < nextCoffeeCheck) return;
     nextCoffeeCheck = now + 2000;
+    rackCheck(now);
     for (const w of workers.values()) {
         if (w.state === "working" && w.desk && !w.path.length && w.newStarter && w.mentorRun !== runStamp(w)) {
             const pk = peekOf(w),

@@ -398,6 +398,7 @@ const WHERE = {
     read: "reading in the lounge",
     peek: "looking over a shoulder",
     bedside: "visiting the sick bay",
+    rack: "checking the server rack",
     pong: "at the table tennis table",
     arcade: "on the arcade machine",
     console: "on the games console",
@@ -428,6 +429,7 @@ const ACT_LABEL = {
     talk: () => "chatting",
     guard: () => "guarding the door",
     nap: () => "napping",
+    rack: () => (netOut ? "power-cycling the server rack" : "eyeing the server rack"),
     peek: (w) => {
         const o = w.poi && w.poi.desk && workers.get(w.poi.desk.owner);
         return o ? "looking over " + whoOf(o) + "'s shoulder" : "looking over a shoulder";

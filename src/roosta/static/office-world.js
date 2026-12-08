@@ -1177,6 +1177,9 @@ poi("phone", 950, 700, "down");
 poi("plant", 100, 690, "right");
 poi("bedside", 96, 548, "left", { only: "errand" });
 const BEDSIDE = POIS.find((p) => p.tag === "bedside");
+// in front of the server rack, where a colleague power-cycles it when a network fault fills the sick bay
+poi("rack", RACK.x + 23, RACK.y + 58, "up", { only: "errand" });
+const RACK_SPOT = POIS.find((p) => p.tag === "rack");
 for (const b of BEANBAGS)
     poi("console", b.x, b.y - 1, "up", { pose: "floor", sort: b.y + 1, approach: { x: b.x, y: b.y + 12 } });
 for (let i = 0; i < 3; i++)

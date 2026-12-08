@@ -1302,3 +1302,37 @@ def test_sound_button_and_key_are_wired():
     assert 'id="sound-btn"' in page and 'aria-pressed="false"' in page
     assert "<kbd>M</kbd> sound" in page
     assert 'e.key === "m"' in src and "toggleSound" in src
+
+
+def test_network_fault_lights_the_rack_only_for_real_network_errors():
+    js = (f"{_lift('cleanError')}{_const('NET_FAULT')}{_lift('netFault')}{_lift('netOutage')}"
+          f"{_const('RACK_DARK_MS')}{_const('RACK_WAKE_MS')}{_lift('rackLed')}"
+          "const errs = [\"Couldn't reach the AI provider; check this computer's internet connection\","
+          " 'getaddrinfo ENOTFOUND api.example.com', '\\u001b[31mconnect ECONNREFUSED 127.0.0.1:443\\u001b[0m',"
+          " 'Task produced no output for 600s - presumed hung', 'Claude Code CLI unavailable',"
+          " 'Waiting for sign-in', '', null];"
+          "const ws = [{id:'b', state:'hurt', task:{last_error:errs[0], last_run:'r2'}},"
+          " {id:'a', state:'hurt', task:{last_error:errs[1], last_run:'r1'}},"
+          " {id:'c', state:'hurt', task:{last_error:errs[3], last_run:'r3'}},"
+          " {id:'d', state:'resting', task:{last_error:errs[0], last_run:'r4'}}];"
+          "process.stdout.write(JSON.stringify({faults: errs.map(netFault), outage: netOutage(ws),"
+          " none: netOutage(ws.slice(2)), calm: rackLed(false, 1e9, 0, 2, false, 0),"
+          " dark: rackLed(true, 500, 0, 0, false, 0), woke: rackLed(true, 1500, 0, 0, false, 0),"
+          " later: rackLed(true, 1500, 5, 0, false, 0), link: rackLed(true, 1e9, 3, 0, false, 0),"
+          " flash: [0, 450].map(t => rackLed(true, 1e9, 3, 2, false, t).col),"
+          " still: [0, 450].map(t => rackLed(true, 1e9, 3, 2, true, t).col), amber: rackLed(true, 1e9, 3, 1, false, 0)}))")
+    r = _node(js)
+    # only network faults count: a hang, a missing CLI or a sign-in wait is not "the internet's down"
+    assert r["faults"] == [True, True, True, False, False, False, False, False]
+    # the outage is the patients down with a network fault and their runs, in a stable order; off-shift workers don't count
+    assert r["outage"] == "a@r1,b@r2"
+    assert r["none"] == ""
+    # with no fault the rack blinks as usual
+    assert r["calm"] is None
+    # just after a power-cycle the rack is dark, then wakes top slot first
+    assert r["dark"]["on"] is False and r["woke"]["on"] is True and r["later"]["on"] is False
+    # during the fault the link lights are out and the fault lights pulse red together (steady with reduced motion)
+    assert r["link"]["on"] is False
+    assert r["flash"] == ["#ff4d4d", "#6a2226"]
+    assert r["still"] == ["#ff4d4d", "#ff4d4d"]
+    assert r["amber"] is None

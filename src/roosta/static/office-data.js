@@ -252,6 +252,10 @@ function demoize(list) {
         out[13].status = "auth-failed";
         out[13].last_error = "Claude Code CLI unavailable";
     }
+    if (out[14]) {
+        out[14].status = "error";
+        out[14].last_error = "Couldn't reach the AI provider; check this computer's internet connection";
+    }
     return out;
 }
 let demoCache = null;
