@@ -140,7 +140,10 @@ or invoking a harness. Existing conversations keep their history.
   display `label`. Each browser submission sends a fresh `attempt_id` (1–80 ASCII letters, digits or hyphens). The chat route generates one when omitted and echoes the admitted attempt in board and streamed progress. An invocation’s `draft_token` stays stable across replay attempts and is also included in board progress. When a submitted document ID differs from the resolved item key, progress includes `submitted_item_id`. The submitting pane accepts progress for its own item, attempt and run. Cancel reply is disabled while the displayed pane differs from the selected conversation. An already-open More menu can acquire a target only for the submission attempt it opened on, as soon as its first matching board or stream progress arrives. Cancellation uses the resolved key and run ID. SSE events carry both ids. A transient `progress` event reports running
   status, tool activity or an explicit harness tool summary. Streamed and polled generic progress
   displays as “Thinking” with decorative dots that stay still under reduced motion. Specific
-  labels such as tool activity and “Writing reply” stay static. Tool inputs, results and reasoning
+  labels such as tool activity and “Writing reply” stay static. After a minute the same line shows
+  how long it has been since the last reported update, not a verdict that the run is stuck. Repeated
+  tool events refresh `updated_at` without duplicating stream labels. Claude background task updates
+  show only the tool identifier when available. Tool inputs, results and reasoning
   stay out of progress. Terminal events clear it, and history stores only the conversation.
   `SessionMap` (`assistant/sessions.json`), `TopicStore` (`assistant/topics.json`) and
   `ConversationHistoryStore` (`assistant/chat-history.json`) are keyed only by stable item id.

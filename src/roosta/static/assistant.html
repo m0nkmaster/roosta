@@ -1352,15 +1352,27 @@ async function openContextDialog(id,mode){
     if(dialog.open&&dialog._preview===previewRequest) el('error').textContent=error.message;
   }
 }
-function renderReplyProgress(status,label){
-  const thinking=!label||label==='Reply running';
-  const text=thinking?'Thinking':label;
+function renderReplyProgress(status,label,updatedAt){
+  const minutes=Math.floor((Date.now()-Date.parse(updatedAt))/60000);
+  const generic=!label||label==='Reply running';
+  const quiet=minutes>=1?'No update for '+minutes+' min':'';
+  const thinking=generic&&!quiet;
+  const text=generic?(quiet||'Thinking'):[label,quiet].filter(Boolean).join(' · ');
   if(status.textContent===text&&!!status.firstElementChild===thinking) return;
   status.textContent=text;
   if(thinking) status.insertAdjacentHTML('beforeend','<span class="thinking-dots" aria-hidden="true"></span>');
 }
 function syncConversation(id){
-  const c=convos[id]; if(!c||!c.seeded||c.busy) return;
+  const c=convos[id]; if(!c||!c.seeded) return;
+  if(c.busy){
+    const stream=c.stream, current=chatProgress[id];
+    if(stream && current && stream._run===current.run_id && stream._attemptId===current.attempt_id &&
+       !stream._terminal && current.updated_at>=stream._statusAt){
+      const status=stream.querySelector('.reply-progress');
+      if(status) renderReplyProgress(status,current.label,current.updated_at);
+    }
+    return;
+  }
   const history=chatHistories[id]||[];
   let changed=false;
   const context=chatContexts[id], boundary=context?.boundaries?.at(-1)?.at;
@@ -1426,7 +1438,7 @@ function syncConversation(id){
       row.innerHTML='<div class="who">Assistant</div><div class="reply-progress" role="status"></div>';
       c.log.appendChild(row); changed=true;
     }
-    renderReplyProgress(row.lastElementChild,current?.label);
+    renderReplyProgress(row.lastElementChild,current?.label,current?.updated_at);
   }else if(pending){
     pending.remove(); changed=true;
   }
@@ -2179,7 +2191,8 @@ function handle(id,ev,ai){
       status=document.createElement('div'); status.className='reply-progress';
       status.setAttribute('role','status'); b.before(status);
     }
-    renderReplyProgress(status,ev.label);
+    ai._statusAt=ev.updated_at;
+    renderReplyProgress(status,ev.label,ev.updated_at);
     return;
   }
   if(ai._terminal&&ev.kind!=='_close') return;

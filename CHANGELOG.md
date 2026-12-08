@@ -2,6 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.4 - 2026-12-08
+
+- Chat shows the last reported background tool when available and how long a reply has gone without a progress update.
+
 ## 0.26.3 - 2026-12-08
 
 - Relative links in the Assistant document pane open from the document’s folder, just as they do in the standalone viewer.
