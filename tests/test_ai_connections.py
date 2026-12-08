@@ -463,8 +463,12 @@ def test_pi_chat_progress_is_transient_and_uses_only_tool_identifiers(accounts, 
         yield json.dumps({"type": "message_update", "assistantMessageEvent":
                           {"type": "thinking_delta", "delta": "private thought"}})
         for phase in ("start", "update", "update", "end"):
+            if phase == "update":
+                router.active_progress["item"]["updated_at"] = "stale"
             yield json.dumps({"type": "tool_execution_" + phase, "toolName": "read",
                               "args": {"path": "private"}, "partialResult": "private", "result": "private"})
+            if phase == "update":
+                assert router.active_progress["item"]["updated_at"] != "stale"
         yield json.dumps({"type": "message_update", "assistantMessageEvent":
                           {"type": "text_delta", "delta": "All clear."}})
 

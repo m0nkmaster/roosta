@@ -2236,7 +2236,7 @@ def test_composer_paste_keeps_links_hidden_in_rich_text():
 
 
 def _reply_progress_js(html):
-    render = re.search(r"function renderReplyProgress\(status,label\)\{.*?\n\}", html, re.S).group()
+    render = re.search(r"function renderReplyProgress\(status,label,updatedAt\)\{.*?\n\}", html, re.S).group()
     return render + """
 function statusNode(){
   return {
@@ -2493,6 +2493,21 @@ assert.notEqual(pending,first);
 assert.equal(pending.dataset.run,'two');
 assert.equal(pending.lastElementChild.textContent,'Thinking');
 assert.ok(pending.lastElementChild.firstElementChild);
+const earlier=new Date(Date.now()-3*60000).toISOString();
+chatProgress.a.updated_at=earlier;
+syncConversation('a');
+assert.equal(pending.lastElementChild.textContent,'No update for 3 min');
+assert.equal(pending.lastElementChild.firstElementChild,null);
+const live=statusNode();
+convos.a.busy=true;
+convos.a.stream={_run:'two',_attemptId:'local',_statusAt:earlier,querySelector:()=>live};
+Object.assign(chatProgress.a,{attempt_id:'other',label:'Background task · Read'});
+syncConversation('a'); assert.equal(live.textContent,'');
+chatProgress.a.attempt_id='local';
+syncConversation('a'); assert.equal(live.textContent,'Background task · Read · No update for 3 min');
+chatProgress.a.updated_at=new Date().toISOString();
+syncConversation('a'); assert.equal(live.textContent,'Background task · Read');
+convos.a.busy=false;
 activeChats.delete('a'); syncConversation('a'); out.push(scrolls);   // thinking clears
 process.stdout.write(JSON.stringify(out));
 """

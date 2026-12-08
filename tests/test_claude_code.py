@@ -108,6 +108,12 @@ def test_claude_result_text_prefers_envelope():
     assert claude_code.claude_result_text(stdout) == body
 
 
+@pytest.mark.parametrize('tool,label', [('Read', 'Background task · Read'), ('cat secret.txt', 'Background task'), (None, 'Background task')])
+def test_background_progress_only_exposes_tool_identifier(tool, label):
+    event = {'type': 'system', 'subtype': 'task_progress', 'last_tool_name': tool, 'description': 'private text'}
+    assert claude_code.parse_claude_chat_line(json.dumps(event)) == {'kind': 'progress', 'label': label}
+
+
 def test_parse_claude_chat_line_reads_text_deltas():
     delta = {"type": "stream_event", "event": {
         "type": "content_block_delta", "delta": {"type": "text_delta", "text": "hi"}}}

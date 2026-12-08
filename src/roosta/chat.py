@@ -1116,7 +1116,8 @@ class ChatRouter:
             return "This reply is no longer running."
         if not task.cancelling():
             self._stopping_turns.add(run_id)
-            self.active_progress[item_id]["label"] = "Cancelling reply"
+            self.active_progress[item_id].update(
+                label="Cancelling reply", updated_at=datetime.now(timezone.utc).isoformat())
             task.cancel()
         done, _ = await asyncio.wait({task}, timeout=10)
         if not done:
@@ -1166,11 +1167,15 @@ class ChatRouter:
         if receipt := item.get("invocation_receipt"):
             progress_ids["draft_token"] = receipt.partition(":")[0]
 
+        def snapshot_for(label: str) -> dict:
+            return {**progress_ids, "label": label, "updated_at": datetime.now(timezone.utc).isoformat()}
+
         def progress(label: str) -> None:
-            snapshot = {**progress_ids, "label": label}
-            if self.active_progress.get(item_id) == snapshot:
-                return
+            previous = self.active_progress.get(item_id, {})
+            snapshot = snapshot_for(label)
             self.active_progress[item_id] = snapshot
+            if previous.get("run_id") == run_id and previous.get("label") == label:
+                return
             publish({"kind": "progress", **snapshot})
 
         async def produce() -> bool | None:
@@ -1199,7 +1204,7 @@ class ChatRouter:
                     else:
                         if event["kind"] == "text":
                             partial.append(event["text"])
-                            self.active_progress[item_id] = {**progress_ids, "label": "Writing reply"}
+                            self.active_progress[item_id] = snapshot_for("Writing reply")
                         else:
                             self.active_progress.pop(item_id, None)
                         publish(event)

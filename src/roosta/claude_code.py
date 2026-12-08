@@ -299,6 +299,12 @@ def parse_claude_chat_line(line: str) -> dict | None:
         return None
     if not isinstance(event, dict):
         return None
+    if event.get("type") == "system" and event.get("subtype") == "task_progress":
+        name = event.get("last_tool_name")
+        label = "Background task"
+        if isinstance(name, str) and re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}", name):
+            label += f" · {name}"
+        return {"kind": "progress", "label": label}
     if event.get("type") == "tool_progress":
         return {"kind": "tool_running", "name": event.get("tool_name")}
     if event.get("type") == "tool_use_summary" and isinstance(event.get("summary"), str):
