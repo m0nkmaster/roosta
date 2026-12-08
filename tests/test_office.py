@@ -176,6 +176,24 @@ def test_rss_headlines_for_the_lounge_tv():
     assert len(teletext.parse_rss(xml, limit=1)) == 1
 
 
+def test_lounge_tv_feeds_verify_with_the_frozen_build_certificates(monkeypatch):
+    # The packaged app has no OpenSSL default certificates, so a bare urlopen failed every
+    # news, sport and quiz fetch with CERTIFICATE_VERIFY_FAILED and the TV went quiet.
+    import urllib.request
+    from roosta import ai_runtime, teletext
+    marker = object()
+    contexts = []
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def read(self, limit): return b"[]"
+    monkeypatch.setattr(ai_runtime, "ssl_context", lambda: marker)
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout, context=None: contexts.append(context) or Response())
+    assert teletext._fetch("https://feeds.bbci.co.uk/news/rss.xml", 10) == b"[]"
+    assert teletext.fetch_quiz_questions() is None
+    assert contexts == [marker] * (1 + len(teletext.BAMBOOZLE_SOURCES))
+
+
 def test_article_lead_paragraphs():
     from roosta import teletext
     page = ('<p>nav junk</p><div data-component="text-block"><p class="x">First &amp; <b>bold</b>.</p></div>'
@@ -183,6 +201,10 @@ def test_article_lead_paragraphs():
             '<div data-component="text-block"><p>Second.</p></div><div data-component="text-block"><p>Third.</p></div>')
     assert teletext.lead_paragraphs(page) == ["First & bold.", "Second."]
     assert teletext.lead_paragraphs("<p>no blocks</p>") == []
+    # BBC article pages (seen 27 Nov 2026) mark body copy as rich-text blocks instead.
+    current = ('<p>This video can not be played</p><div data-testid="rich-text" class="a"><p><b>Lead.</b></p></div>'
+               '<div data-testid="promo"><p>promo</p></div><div data-testid="rich-text"><p>Next &quot;one&quot;.</p></div>')
+    assert teletext.lead_paragraphs(current) == ["Lead.", 'Next "one".']
 
 
 def test_ceefax_wraps_headlines_to_the_screen():
