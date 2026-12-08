@@ -94,7 +94,7 @@
         .keys b { font-weight:600; color:var(--console-text); margin-right:.4rem; }
         .keys .toys { flex-basis:100%; display:flex; flex-wrap:wrap; gap:.25rem 1.25rem; }
         .keys .toys i { font-style:normal; color:var(--console-text); opacity:.75; margin-right:.3rem; }
-        #names-btn[aria-pressed="true"] { border-color:var(--signal-violet); color:var(--console-text); }
+        #names-btn[aria-pressed="true"], #sound-btn[aria-pressed="true"] { border-color:var(--signal-violet); color:var(--console-text); }
         @media (prefers-reduced-motion: reduce) { .ticker .run { animation:none; } .crew.working .dot { animation:none; } }
         /* lounge TV, full size: a Ceefax page (40 columns, Mode 7 colours) on a fixed 4:3 screen.
            Type scales with the screen width (cqw), so every page keeps the same shape at any size. */
@@ -146,6 +146,7 @@
             </div>
             <div class="btn-list">
                 <button class="btn btn-sm" id="names-btn" type="button" aria-pressed="false" title="Show every name tag (N)">Names</button>
+                <button class="btn btn-sm" id="sound-btn" type="button" aria-pressed="false" title="Sound effects, off unless you turn them on (M)">Sound</button>
             </div>
         </div></div>
         <section class="card mb-3">
@@ -174,7 +175,7 @@
             </div>
             <div class="card-body"><div class="roster" id="roster" aria-label="Crew roster"></div></div>
             <div class="card-footer keys">
-                <span><kbd>N</kbd> names</span><span><kbd>Esc</kbd> close</span><span><b>Workers</b> click for their card · drag onto the ops floor to run · drag off it to leave the queue</span>
+                <span><kbd>N</kbd> names</span><span><kbd>M</kbd> sound (clock, presents)</span><span><kbd>Esc</kbd> close</span><span><b>Workers</b> click for their card · drag onto the ops floor to run · drag off it to leave the queue</span>
                 <span class="toys" aria-label="Things to click in the office"><b>Click to play</b>
                     <span><i>Ops floor</i> copier · front door · pigeonholes · employee-of-the-week frame<span data-xmas hidden> · Christmas tree · presents</span></span>
                     <span><i>Meeting room</i> call screen · whiteboard (opens the Assistant board)</span>

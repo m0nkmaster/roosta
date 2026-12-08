@@ -1338,6 +1338,7 @@ const hitGift = (p) =>
 function shakeGift(now, g) {
     giftShakes[g.key] = (giftShakes[g.key] || 0) + 1;
     Object.assign(giftShake, { key: g.key, at: null, until: 700 });
+    rattle();
     floatText(g.x + g.w / 2, g.y - 4, giftGuess(TODAY_KEY, g.key, giftShakes[g.key]), "#ffd6d6");
     const near = cheerer({ x: g.x + g.w / 2, y: g.base }, workers.values(), 200);
     if (near && now >= near.quipUntil && Math.random() < 0.6) {
@@ -1416,6 +1417,96 @@ function pokeFire(now) {
     if (out === "revive") react(near, "heart", ["still some life in it", "ooh, it's back", "one more log?"]);
     else if (out === "careful") react(here, "bang", ["careful!", "mind my eyebrows", "steady on"]);
     else react(near, "heart", ["lovely", "that's better", "toasty"]);
+}
+// ================================================================ sound (off until the viewer turns it on)
+// Synthesised with Web Audio, no files. The Sound button (or M) turns it on and the choice is kept across
+// reloads; a browser only lets audio start after a click or key, so a remembered "on" waits for the first one.
+const SOUND_KEY = "office-sound";
+// anything but a saved "on", including nothing saved yet, is off (lifted into tests/test_office.py)
+const soundPref = (v) => v === "on";
+let soundOn = false,
+    actx = null,
+    noiseBuf = null;
+try {
+    soundOn = soundPref(localStorage.getItem(SOUND_KEY));
+} catch (e) {
+    /* ignore */
+}
+function audio() {
+    if (!soundOn) return null;
+    if (!actx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        actx = new AC();
+    }
+    if (actx.state === "suspended") actx.resume().catch(() => {});
+    return actx.state === "running" ? actx : null;
+}
+for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => soundOn && audio(), { passive: true });
+// A struck bell: a hum an octave down, the strike note and its inharmonic partials. The last strike of a run
+// rings on longer (lifted into tests/test_office.py).
+function bellVoices(f, last) {
+    const len = last ? 4.2 : 2.4;
+    return [
+        [0.5, 0.5, 1.4],
+        [1, 1, 1],
+        [2.4, 0.35, 0.6],
+        [3, 0.25, 0.5],
+        [4.5, 0.18, 0.35],
+        [5.4, 0.1, 0.25],
+    ].map(([r, g, t]) => ({ f: Math.round(f * r * 100) / 100, g, t: Math.round(len * t * 100) / 100 }));
+}
+function bell(f, last, vol) {
+    const a = audio();
+    if (!a) return;
+    const t0 = a.currentTime,
+        out = a.createGain();
+    out.gain.value = vol;
+    out.connect(a.destination);
+    for (const v of bellVoices(f, last)) {
+        const o = a.createOscillator(),
+            g = a.createGain();
+        o.frequency.value = v.f;
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(v.g, t0 + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + v.t);
+        o.connect(g).connect(out);
+        o.start(t0);
+        o.stop(t0 + v.t + 0.05);
+    }
+}
+// something small knocking about in a box: three short bursts of filtered noise
+function rattle() {
+    const a = audio();
+    if (!a) return;
+    if (!noiseBuf) {
+        noiseBuf = a.createBuffer(1, Math.floor(a.sampleRate * 0.05), a.sampleRate);
+        const d = noiseBuf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
+    }
+    const f = a.createBiquadFilter(),
+        out = a.createGain();
+    f.type = "bandpass";
+    f.frequency.value = 1800;
+    f.Q.value = 1.2;
+    out.gain.value = 0.12;
+    f.connect(out).connect(a.destination);
+    for (let i = 0; i < 3; i++) {
+        const s = a.createBufferSource();
+        s.buffer = noiseBuf;
+        s.playbackRate.value = 0.8 + i * 0.25;
+        s.connect(f);
+        s.start(a.currentTime + i * 0.09);
+    }
+}
+function setSound(on) {
+    soundOn = on;
+    try {
+        localStorage.setItem(SOUND_KEY, on ? "on" : "off");
+    } catch (e) {
+        /* ignore */
+    }
+    if (on) setTimeout(() => bell(784, false, 0.03), 60); // a soft ding to say it's on (the click unlocks audio)
 }
 // Click the lounge grandfather clock to make it strike the hour: one bong per hour (12-hour), and every
 // seventh strike it loses count and strikes thirteen. The nearest colleague reacts to the time (lifted into tests/test_office.py).
@@ -1669,7 +1760,12 @@ function strikeClock(auto = false) {
         out = auto ? chimeOutcome(1, h) : chimeOutcome(++clockStrikes, h),
         gap = REDUCED ? 260 : 520;
     for (let i = 0; i < out.bongs; i++)
-        setTimeout(() => floatText(399 + (i % 2 ? 6 : -6), 398, "*bong*", "#e8d9a8"), i * gap);
+        setTimeout(() => {
+            floatText(399 + (i % 2 ? 6 : -6), 398, "*bong*", "#e8d9a8");
+            // with sound on: G3, and the thirteenth strike of a muddled clock comes out flat
+            const last = i === out.bongs - 1;
+            bell(last && out.mood === "thirteen" ? 185 : 196, last, 0.06);
+        }, i * gap);
     setTimeout(() => {
         chiming = false;
         const now = last || tnow(),

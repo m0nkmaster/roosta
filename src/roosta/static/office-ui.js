@@ -1103,6 +1103,13 @@ const toggleNames = () => {
     namesBtn.setAttribute("aria-pressed", showNames);
 };
 namesBtn.addEventListener("click", toggleNames);
+const soundBtn = document.getElementById("sound-btn");
+const toggleSound = () => {
+    setSound(!soundOn);
+    soundBtn.setAttribute("aria-pressed", soundOn);
+};
+soundBtn.setAttribute("aria-pressed", soundOn);
+soundBtn.addEventListener("click", toggleSound);
 document.addEventListener("keydown", (e) => {
     if (e.target.closest("input,textarea") || e.metaKey || e.ctrlKey) return;
     if (onQuizPage() && /^[1-4]$/.test(e.key)) {
@@ -1115,6 +1122,7 @@ document.addEventListener("keydown", (e) => {
         return;
     }
     if (e.key === "n" || e.key === "N") toggleNames();
+    else if (e.key === "m" || e.key === "M") toggleSound();
     else if (e.key === "Escape") {
         if (ceefax.open) openCeefax(false);
         else select(null);

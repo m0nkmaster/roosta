@@ -1280,3 +1280,25 @@ def test_no_point_of_interest_is_hidden_in_a_comment():
     hidden = [ln.strip() for ln in _source().splitlines() if re.search(r"//.*\bpoi\(\"", ln)]
     assert not hidden, hidden
     assert len(re.findall(r'^poi\("phone",', _source(), re.M)) >= 2
+
+
+def test_sound_is_off_unless_turned_on_and_the_last_bell_rings_longest():
+    js = (f"{_const('soundPref')}{_lift('bellVoices')}"
+          "process.stdout.write(JSON.stringify({prefs: [null, '', 'off', '1', 'true', 'on'].map(soundPref),"
+          " strike: bellVoices(196, false), last: bellVoices(196, true)}))")
+    r = _node(js)
+    # sound is default-off: only an explicit saved "on" turns it on
+    assert r["prefs"] == [False, False, False, False, False, True]
+    # the strike note is the given pitch, with a hum an octave down
+    assert [v["f"] for v in r["strike"]][:2] == [98, 196]
+    assert all(0 < v["g"] <= 1 for v in r["strike"])
+    # every voice of the run's last strike rings on longer than the same voice of an ordinary strike
+    assert all(b["t"] > a["t"] for a, b in zip(r["strike"], r["last"]))
+    assert r["strike"][1]["t"] == 2.4 and r["last"][1]["t"] == 4.2
+
+
+def test_sound_button_and_key_are_wired():
+    page, src = PAGE.read_text(), _source()
+    assert 'id="sound-btn"' in page and 'aria-pressed="false"' in page
+    assert "<kbd>M</kbd> sound" in page
+    assert 'e.key === "m"' in src and "toggleSound" in src

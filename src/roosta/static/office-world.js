@@ -951,7 +951,8 @@ prop("fireplace", FP.x, FP.y, {
 });
 prop("gclock0", 390, 382, {
     base: 453,
-    draw: (now) => blit(ctx, "gclock" + [0, 1, 2, 1][Math.floor(now / 520) % 4], 390, 382),
+    // the pendulum swings at double time while the clock strikes (chiming lives in office-games.js)
+    draw: (now) => blit(ctx, "gclock" + [0, 1, 2, 1][Math.floor(now / (chiming && !REDUCED ? 260 : 520)) % 4], 390, 382),
 });
 const NOOK = { x: 168, y: 512 };
 prop("sofaGreen", NOOK.x, NOOK.y, { block: [NOOK.x, NOOK.y + 10, NOOK.x + 94, NOOK.y + 38] });
