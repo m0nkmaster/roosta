@@ -894,11 +894,11 @@ def test_ssl_context_falls_back_to_system_certificates(monkeypatch):
     class Context:
         def load_verify_locations(self, cafile): loaded.append(cafile)
     monkeypatch.setattr(ai_runtime.ssl, 'create_default_context', lambda: Context())
-    ai_runtime._ssl_context()
+    ai_runtime.ssl_context()
     assert loaded == ['/etc/ssl/cert.pem']
     loaded.clear()
     verify.cafile = '/bundled/cert.pem'
-    ai_runtime._ssl_context()
+    ai_runtime.ssl_context()
     assert loaded == []
 
 

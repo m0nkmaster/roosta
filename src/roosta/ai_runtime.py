@@ -180,8 +180,9 @@ def describe(runtime: str) -> dict:
             "source": "" if not binary else ("managed" if Path(binary).is_relative_to(RUNTIME_ROOT) else "yours")}
 
 
-def _ssl_context() -> ssl.SSLContext:
-    """Frozen builds can lack the OpenSSL default paths; fall back to the system bundle."""
+def ssl_context() -> ssl.SSLContext:
+    """Frozen builds can lack the OpenSSL default paths; fall back to the system bundle.
+    Use it for every outbound HTTPS request made with urllib."""
     context = ssl.create_default_context()
     verify = ssl.get_default_verify_paths()
     if not any(path and Path(path).exists() for path in (verify.cafile, verify.capath)):
@@ -195,7 +196,7 @@ def latest_release(runtime: str, target: str) -> tuple[str, str, str]:
     """Resolve version and checksum from the publisher over verified HTTPS."""
     def read(url: str) -> bytes:
         request = urllib.request.Request(url, headers={"User-Agent": "Roosta"})
-        with urllib.request.urlopen(request, timeout=30, context=_ssl_context()) as response:
+        with urllib.request.urlopen(request, timeout=30, context=ssl_context()) as response:
             data = response.read(2 * 1024 * 1024 + 1)
         if len(data) > 2 * 1024 * 1024:
             raise ValueError("AI release metadata exceeds the size limit")
@@ -238,7 +239,7 @@ def install(runtime: str, root: Path | None = None) -> str:
         work = Path(temporary).resolve()
         archive = work / "download"
         digest = hashlib.sha256()
-        with urllib.request.urlopen(url, timeout=60, context=_ssl_context()) as response, archive.open("wb") as output:
+        with urllib.request.urlopen(url, timeout=60, context=ssl_context()) as response, archive.open("wb") as output:
             total = 0
             while block := response.read(1024 * 1024):
                 total += len(block)

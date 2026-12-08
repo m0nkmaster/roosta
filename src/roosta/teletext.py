@@ -32,10 +32,10 @@ def parse_rss(xml_bytes: bytes, limit: int = 10) -> list[dict]:
 
 
 def lead_paragraphs(page_html: str, limit: int = 2) -> list[str]:
-    """The opening paragraphs of a BBC article: the <p>s inside its text-block components."""
+    """The opening paragraphs of a BBC article: the <p>s inside its rich-text (or older text-block) components."""
     import html as html_lib
     out = []
-    for block in re.findall(r'data-component="text-block".*?</div>', page_html, re.S):
+    for block in re.findall(r'data-(?:component="text-block"|testid="rich-text").*?</div>', page_html, re.S):
         for p in re.findall(r"<p\b[^>]*>(.*?)</p>", block, re.S):
             text = html_lib.unescape(re.sub(r"<[^>]+>", "", p)).strip()
             if text:
@@ -47,8 +47,9 @@ def lead_paragraphs(page_html: str, limit: int = 2) -> list[str]:
 
 def _fetch(url: str, limit: int) -> bytes:
     import urllib.request
+    from roosta.ai_runtime import ssl_context  # the packaged app has no OpenSSL default certificates
     req = urllib.request.Request(url, headers={"User-Agent": "office-dashboard/1.0"})
-    with urllib.request.urlopen(req, timeout=8) as resp:
+    with urllib.request.urlopen(req, timeout=8, context=ssl_context()) as resp:
         return resp.read(limit)
 
 
@@ -121,12 +122,9 @@ def build_quiz(day: str, source: str, questions: list[dict]) -> dict:
 
 
 def fetch_quiz_questions() -> tuple[str, list[dict]] | None:
-    import urllib.request
     for source, url in BAMBOOZLE_SOURCES:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "office-dashboard/1.0"})
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                questions = parse_quiz(source, json.loads(resp.read(1_000_000)))
+            questions = parse_quiz(source, json.loads(_fetch(url, 1_000_000)))
             if len(questions) >= BAMBOOZLE_MIN:
                 return source, questions
         except Exception as exc:  # try the next source; no source means an off-air page, not an error
