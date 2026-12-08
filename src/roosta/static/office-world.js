@@ -1067,8 +1067,10 @@ poi("chat", 196, 304, "right", { pair: 1 });
 poi("chat", 222, 304, "left", { pair: 1 });
 poi("chat", 300, 318, "right", { pair: 2 });
 poi("chat", 326, 318, "left", { pair: 2 });
-poi("plant", XMAS ? 404 : 432, 338, "right");
-poi("copier", 512, 124, "up"); // at Christmas the plant-waterer tends the tree instead poi("phone", 24, 340, "down"); poi("phone", 434, 196, "left");
+poi("plant", XMAS ? 404 : 432, 338, "right"); // at Christmas the plant-waterer tends the tree instead
+poi("copier", 512, 124, "up");
+poi("phone", 24, 330, "down"); // a quiet corner by the bin to take a call
+poi("phone", 434, 196, "left");
 for (const d of DESKS) poi("peek", d.seat.x + 24, d.seat.y + 2, "left", { desk: d });
 // meeting room
 for (const sP of MEET_N)

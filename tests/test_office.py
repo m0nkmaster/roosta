@@ -1273,3 +1273,10 @@ def test_christmas_tree_lights_and_present_guesses():
     assert r["tiny"].rstrip("?").split("* ", 1)[1] in {"earrings", "a USB stick", "an empty box"}
     assert len(set(r["days"])) > 3  # but changes from day to day
     assert r["hints"] == ["click: change the fairy lights", "click: shake a present"]
+
+
+def test_no_point_of_interest_is_hidden_in_a_comment():
+    # a poi(...) call that ends up after a trailing // comment silently drops that spot
+    hidden = [ln.strip() for ln in _source().splitlines() if re.search(r"//.*\bpoi\(\"", ln)]
+    assert not hidden, hidden
+    assert len(re.findall(r'^poi\("phone",', _source(), re.M)) >= 2
