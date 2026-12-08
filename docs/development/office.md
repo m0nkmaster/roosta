@@ -16,6 +16,7 @@ The page chrome follows the [shared UI rules](ui.md); simulation and art details
   an earlier one; functions are free to call anything at run time. Format with Prettier
   (`--print-width 120 --tab-width 4`). Tests lift top-level `function`s and `const`s from the scripts
   in load order (`_lift`, `_const` in `tests/test_office.py`).
+- **Lounge TV feeds.** `teletext.py` fetches BBC news and quiz questions over verified HTTPS using `ai_runtime.ssl_context`, the same certificate fallback as the runtime installer. BBC article previews accept both rich-text and older text-block markup.
 - **`static/office.html`** - Office page: a top-down pixel-art office (2D canvas, LPC Revised
   sprites) where each scheduled task is a worker placed by its live `/api/tasks` status - at a desk
   with a lit laptop and a progress bar (elapsed against `last_duration`; the start time is only

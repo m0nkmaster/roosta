@@ -2,6 +2,11 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.26.3 - 2026-12-08
+
+- Relative links in the Assistant document pane open from the document’s folder, just as they do in the standalone viewer.
+- The packaged Lounge TV uses the system certificate bundle when needed to fetch news and quiz questions, and reads article previews from the BBC’s newer markup.
+
 ## 0.26.2 - 2026-12-07
 
 - Open chat images in a preview. Close it or press Escape to return to the same conversation.
