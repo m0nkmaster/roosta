@@ -15,25 +15,26 @@ See [Assistant contracts](assistant.md) and [Office rendering](office.md) for pa
   version and a Settings cog. Settings is never a nav link; the macOS app menu also offers it (Cmd+,).
   Add or rename a nav link in the script's `NAV` list only, never in a page
 
-- **`static/voice.html` / `voice.js`** - Live voice call. The header mic opens `/voice`, a small window
-  named `roosta-voice` that holds the call, so it survives page changes in the app; every header
-  follows its state and can hang it up over the `roosta-voice` BroadcastChannel. The mic appears only when `GET /api/voice` reports `available` (`REALTIME_URL` with a `model=<deployment>`
+- **`static/voice.html` / `voice.js`** - When voice is configured, a top-level dashboard request
+  (`Sec-Fetch-Dest: document`) serves a persistent tab containing the current dashboard page in a
+  same-origin frame. The header mic starts and ends the tab's WebRTC call. Links, browser history,
+  and desktop menu and notification destinations navigate the frame. The tab mirrors the page title
+  and address, including chat and document selections. Other open dashboard tabs follow the active
+  call and can hang up through the `roosta-voice` BroadcastChannel. Voice requires Azure settings (`REALTIME_URL` with a `model=<deployment>`
   query, and `REALTIME_KEY`, from the environment or workspace `.env`). `POST /api/voice/session`
   (local-only) has `voice.py` mint a short-lived Azure Realtime client secret; the key stays on the
   backend. The page opens WebRTC to Azure's `/realtime/calls` and answers the model's tool calls
   with trimmed results from the dashboard's own APIs: board, items and chats, workers with full
   results and recent runs, run transcripts, activity, health, workspace full-text search (over the
   `/api/workspace` catalogue, cached two minutes per call), documents, pages/projects/skills, close,
-  snooze, reopen and refresh, running workers, and `show`, which navigates the opener (the main
-  window) to a document, item, worker or page. The instructions favour answering from these tools;
+  snooze, reopen and refresh, running workers, and `show`, which navigates the dashboard frame to a document, item, worker or page. The instructions favour answering from these tools;
   only work they can't do goes to `ask_agent`. `message_chat` posts the user's own words verbatim to an
   existing chat. Both start or continue a chat through
   `/api/board/chat` and drop the progress stream; the turn is detached. Chat messages are read with
-  `/api/board?thread=<id>`, since the board omits unnamed chats' histories. The call window polls
+  `/api/board?thread=<id>`, since the board omits unnamed chats' histories. The call polls
   the chats it started every five seconds and, when one replies or stops, adds a system message and
-  asks the model to speak, waiting until neither the user nor the model is talking. The call is not stored as a
-  chat, cannot approve sends, and ends when its window closes. Electron opens `/voice` as a
-  hardened child window (other dashboard links still load in place), grants audio-only `media`
+  asks the model to speak, waiting until neither the user nor the model is talking. Closing or reloading the tab ends the call. The call itself is never stored as a
+  chat and cannot approve sends. Electron grants audio-only `media`
   permission to the dashboard origin and refuses every other permission request
 
 - **`static/changelog.html`** - `/changelog`, renders `CHANGELOG.md` via `/api/changelog`, which
@@ -132,8 +133,8 @@ See [Assistant contracts](assistant.md) and [Office rendering](office.md) for pa
 
 ## Commands (browser and desktop)
 
-`nav-count.js` loads `commands.js` for every shared header, including custom pages. The visible
-**Commands /** button and `/` outside editable content open the native modal dialog with immediate
+`nav-count.js` loads `commands.js` for every shared header, including custom pages.
+Pressing `/` outside editable content opens the native modal dialog with immediate
 options and progressive filtering (including `/` then `c`). Search filters command names, descriptions
 and readable targets; arrows select, Enter advances, and native dialog Tab containment keeps keyboard
 focus inside. Escape/Cancel restores focus and preserves drafts. Confirmation views focus the task field

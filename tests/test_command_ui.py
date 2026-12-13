@@ -70,14 +70,14 @@ const choose=async name=>{
   type(q('#command-search'),name);key(q('#command-search'),'Enter');await settle();
 };
 const clickPrimary=()=>q('.command-dialog .btn-primary').click();
-function open(){q('[data-command-button]').click();}
+function open(){key(document.body,'/');}
 // Start while the page is loading so dump-dom also waits for the workspace-return iframe.
 document.addEventListener('load',async event=>{
  if(window !== top || !event.target.src?.endsWith('/commands.js')) return;
  let error=null;
  try{
   await settle();
-  check(q('[data-command-button]'),'Visible shared-header command button');
+  check(!q('.workspace-tools').textContent.includes('Commands'),'Header omits the command shortcut');
   const outside=document.createElement('button');outside.textContent='Outside';document.body.append(outside);outside.focus();
   key(outside,'/');check(q('dialog').open,'Global keyboard slash discovers commands');
   check(q('#command-options').children.length===7,'Global slash shows immediate options');
@@ -94,7 +94,6 @@ document.addEventListener('load',async event=>{
   key(q('#command-search'),'ArrowUp');check(q('#command-search').getAttribute('aria-activedescendant')==='command-option-0','Arrow return');
   key(q('#command-search'),'Escape');
   check(!q('dialog').open && composer.value.startsWith('Draft /'),'Escape preserves draft');
-  check(document.activeElement===q('[data-command-button]'),'Cancel returns focus to opener');
   // Ordinary editable content, paths, URLs and code never trigger the global slash shortcut.
   composer.focus();key(composer,'/');check(!q('dialog').open,'Editable slash preserved');
   const editor=document.createElement('textarea');document.body.append(editor);editor.focus();key(editor,'/');check(!q('dialog').open,'Document editing slash preserved');editor.remove();
@@ -499,7 +498,7 @@ window.addEventListener('load',async()=>{
   check(field.getAttribute('aria-expanded')==='true','Earlier acceptance leaves next picker open');
   const before=posts().length;key(field,'Enter');
   check(posts().length===before && roostaSkillComposers.for(field).selected()?.id==='atlas','Enter selects next skill without sending');
-  q('[data-command-button]').click();
+  key(document.body,'/');
   const search=q('#command-search');
   for(const query of ['skill','user .agents']){type(search,query);key(search,'Enter');await settle();}
   type(q('#command-task'),'Retry this task');holdChat=true;chatStatus=409;

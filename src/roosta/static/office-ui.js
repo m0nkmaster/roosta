@@ -893,7 +893,7 @@ function hintFor(kind, st, demo, canCancel = true) {
     return (
         {
             cat: "click: pet the cat",
-            darts: "click: throw a dart",
+            darts: "click: play darts",
             console: "click: swap game and call players",
             arcade: "click: insert a coin",
             pong: "click: call the rally",
@@ -963,16 +963,22 @@ const fixtures = [
     ["copier", hitCopier, clickCopier],
     ["rack", hitRack, clickRack],
     ["door", hitDoor, clickDoor],
-    ["darts", hitDartboard, throwDart],
+    ["darts", hitDartboard, (now) => openDarts(now)],
     ["console", hitConsole, swapConsole],
-    ["arcade", hitArcade, (now, cabinet) => insertCoin(cabinet, now)],
+    ["arcade", hitArcade, (now, cabinet) => {
+        insertCoin(cabinet, now);
+        openArcade();
+    }],
     ["pong", hitPong, clickPong],
     ["foos", hitFoos, clickFoos],
     ["coffee", hitCoffee, brewCoffee],
     ["fridge", hitFridge, openFridge],
     ["fire", hitFire, pokeFire],
     ["clock", hitClock, () => strikeClock()],
-    ["tv", hitTV, () => openCeefax(!ceefax.open)],
+    ["tv", hitTV, () => {
+        if (dg.open) closeDarts();
+        openCeefax(!ceefax.open);
+    }],
     ["board", hitBoard, () => { location.href = "/assistant"; }],
 ];
 function pointerTarget(p) {
@@ -1148,7 +1154,8 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "n" || e.key === "N") toggleNames();
     else if (e.key === "m" || e.key === "M") toggleSound();
     else if (e.key === "Escape") {
-        if (ceefax.open) openCeefax(false);
+        if (dg.open) closeDarts();
+        else if (ceefax.open) openCeefax(false);
         else select(null);
     }
 });

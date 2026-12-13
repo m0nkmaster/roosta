@@ -134,38 +134,32 @@
     } catch (e) {}
   }
 
-  // Live voice call, top right, when REALTIME_URL and REALTIME_KEY are configured. The call runs in
-  // its own small /voice window (static/voice.js) so it survives page changes; this button opens
-  // it, or hangs it up, and follows its state over a broadcast channel.
+  // The enclosing dashboard tab owns the call while this page navigates.
   async function showVoice() {
     const tools = document.querySelector('header.workspace-header .workspace-tools');
-    if (!tools || !navigator.mediaDevices || !window.BroadcastChannel) return;
-    try { if (!(await (await fetch('/api/voice')).json()).available) return; } catch (e) { return; }
+    if (!tools || !window.frameElement || !parent.roostaVoice) return;
+    const voice = await parent.roostaVoice.catch(() => null);
+    if (!voice) return;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'workspace-voice';
     button.title = 'Talk to Roosta';
-    button.setAttribute('aria-label', 'Talk to Roosta');
     button.innerHTML = MIC;
     const status = document.createElement('span');
     status.className = 'workspace-voice-status';
     status.setAttribute('role', 'status');
-    const channel = new BroadcastChannel('roosta-voice');
-    let live = false;
-    const render = ({ state, text }) => {
-      live = state === 'live' || state === 'connecting';
+    const render = () => {
+      const { state, text } = voice.current;
+      const live = state === 'live' || state === 'connecting';
       button.dataset.state = state;
       button.setAttribute('aria-pressed', String(live));
       button.title = live ? 'Hang up' : 'Talk to Roosta';
+      button.setAttribute('aria-label', button.title);
       status.textContent = text || '';
     };
-    render({ state: 'idle', text: '' });
-    channel.onmessage = e => { if (e.data?.state) render(e.data); };
-    channel.postMessage({ command: 'state' });
-    button.onclick = () => {
-      if (live) return channel.postMessage({ command: 'hangup' });
-      if (!window.open('/voice', 'roosta-voice', 'popup,width=320,height=200')) render({ state: 'error', text: 'Allow pop-ups to talk' });
-    };
+    window.addEventListener('roosta-voice-state', render);
+    render();
+    button.onclick = voice.toggle;
     tools.prepend(status, button);
   }
 

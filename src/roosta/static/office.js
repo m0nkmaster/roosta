@@ -150,6 +150,11 @@ function frame(raf) {
         const want = params.get("worker") || selected;
         selected = null;
         if (want && workers.has(want)) select(want);
+        // ?darts opens the full-size dartboard (for checks); ?darts=301|501|clock|count goes straight into that game
+        if (params.has("darts")) {
+            openDarts(tnow());
+            if (["301", "501", "clock", "count"].includes(params.get("darts"))) startDarts(params.get("darts"));
+        }
         if (params.has("tv")) openCeefax(true); // ?tv opens the lounge TV page (for checks); ?tv=quiz jumps to Bamboozle once it loads
         if (params.get("tv") === "quiz")
             loadQuiz().then(() => {

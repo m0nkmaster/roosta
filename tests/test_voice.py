@@ -1,5 +1,6 @@
 import asyncio
 import json
+import subprocess
 
 import httpx
 import pytest
@@ -56,3 +57,65 @@ def test_session_route_is_local_and_reports_missing_setup(monkeypatch, tmp_path)
     assert local.get("/api/voice").json() == {"available": False}
     response = local.post("/api/voice/session")
     assert response.status_code == 503 and "REALTIME_URL" in response.json()["error"]
+
+
+def test_call_follows_dashboard_navigation(tmp_path, configured):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pathlib import Path
+    from queue import Queue
+    from threading import Thread
+    from urllib.parse import urlsplit
+
+    from test_columns import STATIC, chrome_path
+
+    chrome = chrome_path()
+    if not chrome:
+        pytest.skip("Chrome or Chromium is required for the voice navigation check")
+    client = TestClient(app.app, base_url="http://localhost")
+    probe = Path(__file__).with_name("voice-navigation.js").read_text()
+    shell = client.get("/assistant", headers={"Sec-Fetch-Dest": "document"}).text
+    assert 'name="roosta-dashboard"' in shell
+    assert 'name="roosta-dashboard"' not in client.get("/assistant", headers={"Sec-Fetch-Dest": "iframe"}).text
+
+    results = Queue()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            assert self.path == "/result"
+            results.put(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(204)
+            self.end_headers()
+
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            if self.headers.get("Sec-Fetch-Dest") == "document":
+                content, mime = shell.replace("</body>", f"<script>{probe}</script></body>"), "text/html"
+            elif path in ("/assistant", "/workspace", "/runner"):
+                content, mime = '<header class="workspace-header"></header><script src="/static/nav-count.js"></script>', "text/html"
+            elif path in ("/static/nav-count.js", "/static/voice.js", "/static/commands.js"):
+                content, mime = (STATIC / path.split("/")[-1]).read_text(), "text/javascript"
+            else:
+                content, mime = "{}", "application/json"
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.end_headers()
+            self.wfile.write(content.encode())
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        browser = subprocess.Popen([chrome, "--headless", "--disable-gpu", "--no-sandbox", "--no-first-run", "--mute-audio",
+                                    "--disable-background-networking", "--use-fake-device-for-media-stream",
+                                    "--use-fake-ui-for-media-stream", f"--user-data-dir={tmp_path / 'browser'}",
+                                    f"http://127.0.0.1:{server.server_port}/assistant"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            assert results.get(timeout=30) == {"error": None}
+        finally:
+            browser.terminate()
+            browser.wait(timeout=10)
+            server.shutdown()
+            thread.join()

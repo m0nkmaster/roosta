@@ -1,8 +1,4 @@
-// Live voice call, run by the small /voice window that the header mic opens, so the call survives
-// page changes in the app. A Realtime model on Azure talks over WebRTC and uses the tools below
-// against the dashboard's own API: it reads the board, chats, workers and activity, and sets work
-// going as ordinary chats. The call itself is never saved as a chat. Every page's header mic
-// follows the call's state, and can hang it up, over the CHANNEL broadcast channel.
+// The dashboard tab owns this WebRTC call while its page frame navigates.
 
 const INSTRUCTIONS = `You are the voice of the user's Roosta office: a sharp, friendly chief of staff on a live call.
 Your tools see and act on the whole office: the board (items needing the user, chats, closed items), workers (skills on a schedule) and their full results and run transcripts, recent activity, health, and the user's workspace (every Markdown document, project, page and skill).
@@ -86,8 +82,7 @@ async function targets() {
 function openInApp(url) {
   const target = new URL(url, location.origin);
   if (target.origin !== location.origin) return { error: 'Not a Roosta address.' };
-  const app = window.opener && !window.opener.closed ? window.opener : null;
-  if (app) { app.location.href = target.href; app.focus(); } else window.open(target.href, '_blank');
+  window.frames['roosta-dashboard'].location.assign(target.href);
   return { shown: true };
 }
 
@@ -197,13 +192,15 @@ const run = {
     return { error: 'Say what to show: a document, item, worker or page.' };
   },
   async ask_agent({ message, id }) {
+    const mine = call;
     const itemId = id || 'chat:' + [...crypto.getRandomValues(new Uint8Array(6))].map(b => b.toString(16).padStart(2, '0')).join('');
     const before = id ? replies((await get('/api/board?' + new URLSearchParams({ thread: id }))).chat_histories?.[id]) : 0;
+    if (call !== mine) return;
     const response = await fetch('/api/board/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ item_id: itemId, message: String(message || '') }) });
     if (!response.ok) return { error: (await response.json().catch(() => ({}))).error || `HTTP ${response.status}` };
     response.body?.cancel(); // the turn is detached: dropping its progress stream doesn't stop it
-    watching.set(itemId, { about: clip(String(message || ''), 160), before, seenActive: false, idlePolls: 0 });
+    if (call === mine) watching.set(itemId, { about: clip(String(message || ''), 160), before, seenActive: false, idlePolls: 0 });
     return { started: true, id: itemId };
   },
   async message_chat({ id, text }) {
@@ -234,12 +231,14 @@ const replies = history => (history || []).filter(m => m.role === 'assistant').l
 
 async function checkChats() {
   if (!call || !watching.size) return;
+  const mine = call;
   let b;
   try {
     b = await get('/api/board?' + new URLSearchParams([...watching.keys()].map(id => ['thread', id])));
   } catch (error) {
     return console.warn('[voice]', error);
   }
+  if (mine !== call) return;
   const active = new Set(b.active_chat_ids || []);
   for (const [id, w] of watching) {
     const history = b.chat_histories?.[id] || [];
@@ -269,22 +268,47 @@ function deliver() {
 }
 
 let call = null;
-let current = { state: 'idle', text: '' };
-let report = () => {};
+export let current = { state: 'idle', text: '' };
 const channel = new BroadcastChannel('roosta-voice');
 channel.onmessage = e => {
-  if (e.data?.command === 'state') channel.postMessage(current);
-  if (e.data?.command === 'hangup') { hangUp(); window.close(); }
+  if (call && e.data?.command === 'state') channel.postMessage(current);
+  if (e.data?.command === 'hangup') hangUp();
+  if (!call && e.data?.state) render(e.data);
 };
-window.addEventListener('pagehide', () => hangUp());
+channel.postMessage({ command: 'state' });
+window.addEventListener('pagehide', hangUp);
+window.addEventListener('pageshow', event => {
+  if (event.persisted) {
+    render({ state: 'idle', text: '' });
+    channel.postMessage({ command: 'state' });
+  }
+});
+
+function render(status) {
+  current = status;
+  const frame = document.querySelector('iframe');
+  if (frame?.contentDocument) frame.contentWindow.dispatchEvent(new Event('roosta-voice-state'));
+}
 
 function show(state, text) {
-  current = { state, text };
-  report(state, text);
+  render({ state, text });
   channel.postMessage(current);
 }
 
-async function onEvent(event) {
+export async function toggle() {
+  if (call) return hangUp();
+  const remoteActive = current.state === 'connecting' || current.state === 'live';
+  try {
+    await navigator.locks.request('roosta-voice', { ifAvailable: true }, lock => {
+      if (!lock) return channel.postMessage({ command: remoteActive ? 'hangup' : 'state' });
+      // The owning tab releases the microphone and its lock together.
+      return new Promise((release, reject) => start(release).catch(reject));
+    });
+  } catch (error) { show('error', error.message); }
+}
+
+async function onEvent(event, mine) {
+  if (call !== mine) return;
   if (event.type === 'error') console.warn('[voice]', event.error);
   if (event.type === 'input_audio_buffer.speech_started') userSpeaking = true;
   if (event.type === 'input_audio_buffer.speech_stopped') userSpeaking = false;
@@ -300,6 +324,7 @@ async function onEvent(event) {
     } catch (error) {
       output = { error: String(error.message || error) };
     }
+    if (call !== mine) return;
     send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: c.call_id, output: JSON.stringify(output) } });
   }
   responding = true;
@@ -314,39 +339,41 @@ let poller = 0;
 
 export function hangUp() {
   if (!call) return;
-  const { pc, mic, audio } = call;
+  const { pc, mic, audio, release } = call;
   call = null;
   clearInterval(poller);
+  catalogue = null;
   watching.clear();
   notices.length = 0;
   responding = userSpeaking = false;
   mic?.getTracks().forEach(t => t.stop());
   pc.close();
   audio.srcObject = null;
+  release();
   show('idle', '');
 }
 
-export async function start(onState) {
-  report = onState;
-  if (call) return;
+async function start(release) {
   const pc = new RTCPeerConnection();
   const audio = new Audio();
   audio.autoplay = true;
   const dataChannel = pc.createDataChannel('oai-events');
-  call = { pc, audio, channel: dataChannel, mic: null };
+  call = { pc, audio, channel: dataChannel, mic: null, release };
   const mine = call;
   show('connecting', 'Connecting…');
   try {
     const response = await fetch('/api/voice/session', { method: 'POST' });
     const session = await response.json();
     if (!response.ok) throw new Error(session.error || 'Voice is unavailable.');
+    if (call !== mine) return;
     mine.mic = await navigator.mediaDevices.getUserMedia({ audio: true });
     if (call !== mine) return mine.mic.getTracks().forEach(t => t.stop()); // hung up while connecting
     pc.addTrack(mine.mic.getAudioTracks()[0], mine.mic);
     pc.ontrack = e => { audio.srcObject = e.streams[0]; };
     pc.onconnectionstatechange = () => { if (call === mine && ['failed', 'closed'].includes(pc.connectionState)) hangUp(); };
-    dataChannel.onmessage = e => onEvent(JSON.parse(e.data));
+    dataChannel.onmessage = e => onEvent(JSON.parse(e.data), mine);
     dataChannel.onopen = () => {
+      if (call !== mine) return;
       send({ type: 'session.update', session: { type: 'realtime', instructions: `${INSTRUCTIONS}\nIt is now ${new Date().toString()}.`,
         tools: TOOLS, tool_choice: 'auto', audio: { input: { turn_detection: { type: 'semantic_vad' } } } } });
       show('live', 'Live');

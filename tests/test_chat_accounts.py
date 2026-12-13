@@ -97,6 +97,38 @@ def test_chat_choice_rechecks_busy_after_catalogue_lookup(tmp_path, monkeypatch,
     assert response.status_code == 409 and not sessions.has_item('item')
 
 
+def test_recent_models_follow_saved_picks_and_dispatched_chats(tmp_path, monkeypatch, chat_accounts):
+    data, _, prepare, _ = chat_accounts
+    work, other = data['default'], 'b' * 32
+    data['connections'].append(dict(data['connections'][0], id=other, provider='anthropic'))
+    path = tmp_path / 'sessions.json'
+    router = chat.ChatRouter(chat.SessionMap(path), str(tmp_path))
+    monkeypatch.setattr(app, 'chat_router', router)
+    monkeypatch.setattr(app, 'validate_model', AsyncMock())
+
+    async def exercise():
+        for connection, model in [(work, 'two'), (work, 'one'), (work, 'two'), (other, 'opus@low')]:
+            response = await app.api_ai_set_chat_choice(dict(
+                item_id='picker', previous=router.sessions.choice('picker'), connection=connection, model=model, effort=''))
+            assert response.status_code == 200
+        assert router.sessions.recent_models(work) == ['two', 'one']
+        prepare.return_value.model = 'work-model'
+
+        async def stream(run, prompt):
+            run.on_dispatch()
+            yield 'reply'
+
+        monkeypatch.setattr(ai_backend, 'stream', stream)
+        assert [event async for event in router.run_turn('another-chat', {}, 'Hello')][-1]['kind'] == 'reply_end'
+        response = await app.api_ai_chat_choice('another-chat')
+        assert json.loads(response.body)['recent_models'] == ['work-model', 'two', 'one']
+        response = await app.api_ai_chat_choice('picker')
+        assert json.loads(response.body)['recent_models'] == ['opus']
+
+    asyncio.run(exercise())
+    assert chat.SessionMap(path).recent_models(work) == ['work-model', 'two', 'one']
+
+
 @pytest.mark.parametrize("binding", [None, OLD_SESSION, "legacy:cursor", "", "default", MISSING_ACCOUNT])
 def test_turn_recovers_missing_account_and_retains_context(tmp_path, monkeypatch, chat_accounts, binding):
     data, new, prepare, prompts = chat_accounts

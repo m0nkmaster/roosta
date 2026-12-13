@@ -154,15 +154,9 @@ function openExternal(raw) {
 }
 
 function hardenWindow(window) {
-  // The live voice call gets its own small window so it survives page changes in the main one.
-  window.webContents.on("did-create-window", hardenWindow);
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (allowedDashboardUrl(url) && new URL(url).pathname === "/voice") {
-      return { action: "allow", overrideBrowserWindowOptions: { width: 320, height: 200, title: "Roosta call",
-        backgroundColor: "#0b0806", webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } } };
-    }
     if (allowedDashboardUrl(url)) {
-      window.loadURL(url);
+      loadDashboard(window, url);
     } else {
       openExternal(url);
     }
@@ -208,6 +202,7 @@ function createMainWindow() {
     saveSettings();
     if (!isQuitting) {
       event.preventDefault();
+      mainWindow.webContents.executeJavaScript("window.roostaVoice?.then(voice => voice.hangUp())").catch(error => console.warn("Close voice call:", error));
       mainWindow.hide();
     }
   });
@@ -287,6 +282,19 @@ function updateTray() {
   ]));
 }
 
+function loadDashboard(window, url) {
+  const contents = window.webContents;
+  const frame = contents.mainFrame.frames.find(frame => frame.name === "roosta-dashboard" && allowedDashboardUrl(frame.url));
+  if (frame) {
+    if (frame.url === url) frame.reload();
+    else frame.executeJavaScript(`location.assign(${JSON.stringify(url)})`).catch(error => console.warn("Dashboard navigation:", error));
+  } else if (contents.getURL() === url) {
+    contents.reloadIgnoringCache();
+  } else {
+    window.loadURL(url, { extraHeaders: NO_CACHE_HEADERS });
+  }
+}
+
 function showPage(route) {
   if (!mainWindow) return;
   if (runnerStatus !== "ready") {
@@ -294,18 +302,8 @@ function showPage(route) {
     showRecovery(lastRunnerFailure, false, true);
     return;
   }
-  pendingNavigation = route;
-  const target = new URL(route, BASE_URL).toString();
-  const load = () => {
-    pendingNavigation = null;
-    mainWindow.loadURL(target, { extraHeaders: NO_CACHE_HEADERS });
-  };
-  if (mainWindow.webContents.getURL() === target) {
-    pendingNavigation = null;
-    mainWindow.webContents.reloadIgnoringCache();
-  } else {
-    load();
-  }
+  pendingNavigation = null;
+  loadDashboard(mainWindow, new URL(route, BASE_URL).toString());
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();

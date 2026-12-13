@@ -88,9 +88,9 @@
     function modelRows(parent, all) {
       if (!list) return;
       const items = [...list.models], current = modelId();
-      if (current && !items.some(m => m.id === current)) items.unshift({id:current,label:current,description:'Not in the current catalogue'});
+      if (current && !items.some(m => m.id === current)) items.push({id:current,label:current,description:'Not in the current catalogue'});
       const shown = all ? items.filter(m => `${m.id} ${m.label}`.toLowerCase().includes(query.toLowerCase())) : items.slice(0,4);
-      if (!all && current && !shown.some(m => m.id === current)) shown[shown.length - 1] = items.find(m => m.id === current);
+      if (!all && current && !shown.some(m => m.id === current)) shown.push(items.find(m => m.id === current));
       for (const m of shown) button(parent, m.label || m.id, () => save({model:m.id, effort:current === m.id ? effort() : ''}, true),
         {detail:m.description, checked:current === m.id, key:'model:' + m.id, save:true});
       if (!all && items.length > shown.length) button(parent, 'More models…', () => go('models'), {end:'›'});
@@ -146,7 +146,10 @@
         if (!account()?.connected) { notice = 'Choose a connected account.'; render(); return; }
         render(); const connection = data.choice.connection;
         const models = await catalogue(connection); if (!live()) return;
-        list = models; notice = message || list.error || ''; render();
+        const rank = new Map((state.recent_models || []).map((model, i) => [model, i]));
+        const ordered = [...models.models].sort((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size));
+        list = {...models, models:ordered};
+        notice = message || list.error || ''; render();
         const model = resolved(), selected = list.models.find(m => m.id === modelId());
         summary(data, list);
         if (claude()) levels = (modelId() ? selected?.efforts : list.default_efforts) || [];

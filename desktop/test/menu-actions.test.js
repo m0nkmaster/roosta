@@ -152,6 +152,26 @@ test("ordinary external navigation only opens HTTP and HTTPS", () => {
   assert.deepEqual(opened, ["https://example.org/", "http://example.org/"]);
 });
 
+test("dashboard destinations use the existing page frame when voice is configured", async () => {
+  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  const code = main.slice(main.indexOf("function loadDashboard("), main.indexOf("function showPage("));
+  const vm = require("node:vm");
+  const base = "http://127.0.0.1:7667";
+  const navigate = vm.runInNewContext(code + "\nloadDashboard", {
+    allowedDashboardUrl: url => new URL(url).origin === base, NO_CACHE_HEADERS: "", console,
+  });
+  const destinations = [];
+  const frame = { name: "roosta-dashboard", url: base + "/assistant", reload: () => destinations.push("reload"),
+    executeJavaScript: async code => vm.runInNewContext(code, {location: {assign: url => destinations.push(url)}}) };
+  const frames = [frame];
+  const window = { webContents: {mainFrame: {frames}, getURL: () => frame.url}, loadURL: url => destinations.push("window " + url) };
+  navigate(window, base + "/settings#updates");
+  navigate(window, frame.url);
+  frames.pop();
+  navigate(window, base + "/runner");
+  assert.deepEqual(destinations, [base + "/settings#updates", "reload", "window " + base + "/runner"]);
+});
+
 test("Keep editing cancels quit before stopping the runner until a close is accepted", async () => {
   const vm = require("node:vm");
   const { EventEmitter } = require("node:events");
@@ -160,12 +180,14 @@ test("Keep editing cancels quit before stopping the runner until a close is acce
   const quitCode = main.slice(main.indexOf('app.on("before-quit"'));
   const app = new EventEmitter();
   const scheduled = [];
-  let stopped = 0, quits = 0, hidden = 0, choice = 0, finishStop;
+  let stopped = 0, quits = 0, hidden = 0, callsEnded = 0, choice = 0, finishStop;
   const context = {
     app, path, __dirname, settings: {}, hardenWindow() {}, saveSettings() {}, clearInterval() {}, pollTimer: 1,
     setImmediate: callback => scheduled.push(callback),
     BrowserWindow: class extends EventEmitter {
-      webContents = new EventEmitter();
+      webContents = Object.assign(new EventEmitter(), {executeJavaScript: async code => {
+        await vm.runInNewContext(code, {window: {roostaVoice: Promise.resolve({hangUp: () => { callsEnded++; }})}});
+      }});
       loadFile() {}
       hide() { hidden++; }
     },
@@ -189,6 +211,8 @@ test("Keep editing cancels quit before stopping the runner until a close is acce
   assert.equal(prevented(win.webContents, "will-prevent-unload"), false);
   assert.equal(prevented(win, "close"), true);
   assert.equal(hidden, 1);
+  await Promise.resolve();
+  assert.equal(callsEnded, 1);
   assert.equal(stopped, 0);
   assert.equal(quits, 0);
 

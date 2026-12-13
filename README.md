@@ -96,7 +96,7 @@ including worker 1:1s and document chats. Close or snooze inbox items without lo
 conversation. Archiving a chat hides it rather than deleting it: use Undo or restore it
 from **Settings → Recently closed chats**. A new message brings it back too.
 
-- **Commands:** open Commands in the header, or press `/` outside a text field, to
+- Press `/` outside a text field to
   start a chat, run a worker, refresh the board or a project, or open a page or document.
   A project refresh writes a derived overview without rewriting your authored notes.
 - **Use a skill once:** type `/` at the start of a chat message, choose a skill and

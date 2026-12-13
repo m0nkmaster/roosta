@@ -11,8 +11,8 @@ The page chrome follows the [shared UI rules](ui.md); simulation and art details
   `office-people.js` (workers, off-shift activities, emotes and quips, simulation, overtime errands),
   `office-games.js` (table tennis, foosball, darts, console TV), `office-ambient.js` (Ceefax, the cat,
   the robot vacuum), `office-render.js` (static background and frame drawing), `office-ui.js` (HUD,
-  roster, dossier, ticker, employee of the week, input), `office-data.js` (polling and saved scene) and
-  `office.js` (main loop and boot, always last). Top-level code may only use names from its own file or
+  roster, dossier, ticker, employee of the week, input), `office-data.js` (polling and saved scene),
+  `office-arcade.js` (After Hours) and `office.js` (main loop and boot, always last). Top-level code may only use names from its own file or
   an earlier one; functions are free to call anything at run time. Format with Prettier
   (`--print-width 120 --tab-width 4`). Tests lift top-level `function`s and `const`s from the scripts
   in load order (`_lift`, `_const` in `tests/test_office.py`).
@@ -106,6 +106,15 @@ The page chrome follows the [shared UI rules](ui.md); simulation and art details
   `?demo&hour=23&warp=90` to see every state at night. Add `warp`: headless virtual time barely
   ticks `requestAnimationFrame`, so without it you only see the first few frames. Use a fresh
   `--user-data-dir` per shot or Chrome serves the cached page.
+
+## After Hours
+
+The toolbar and arcade cabinets open a native dialog. Cat Burglar advances one turn per move or wait.
+The Office Open uses pointer or arrow controls and releases an opponent when their task leaves rest.
+Skill Fight Club pairs a worker summary with the local shop-talk edit. Paper Panic and The Impostor
+read the workspace catalogue on demand. Demo mode uses sample reports and notes. Only trophy flags
+persist locally. Review uses the Assistant command handoff with `send: false`. Closing or switching
+games invalidates pending catalogue reads and animation frames. No game schedules work.
 
 ## Assets and attribution
 

@@ -557,15 +557,6 @@ function drawFoos(now) {
     });
 }
 // The user's own darts: click the board to throw. World-only - never touches the runner.
-function dartScore(dx, dy) {
-    const SEGS = [20, 1, 18, 4, 13, 6, 10, 15, 2, 17, 3, 19, 7, 16, 8, 11, 14, 9, 12, 5],
-        d = Math.hypot(dx, dy);
-    if (d <= 1) return 50;
-    if (d <= 2) return 25;
-    if (d > 9) return 0;
-    const a = ((Math.atan2(dx, -dy) * 180) / Math.PI + 369) % 360; // clockwise from the top, 20 centred
-    return SEGS[Math.floor(a / 18) % 20] * (d > 8 ? 2 : d > 4 && d <= 6 ? 3 : 1);
-}
 const playerDarts = { n: 0, total: 0, at: -1e9, best: 0, d: [0, 1, 2].map(() => ({ x: 0, y: 0, t: 0 })) };
 try {
     const best = sessionStorage.getItem("office.dartsBest") ?? sessionStorage.getItem("office.robBest");
@@ -574,60 +565,18 @@ try {
     /* storage blocked: best lasts until reload */
 }
 const hitDartboard = (p) => Math.hypot(p.x - DARTS.x, p.y - DARTS.y) < 14;
-function throwDart(now) {
-    if (playerDarts.n === 3) {
-        playerDarts.n = 0;
-        playerDarts.total = 0;
+// A visit at the full-size board (office-darts.js) beats the user's chalked best: the scoreboard says so.
+function chalkBest(t) {
+    if (t <= playerDarts.best) return;
+    if (playerDarts.best) {
+        floatText(SCORE.x + 19, SCORE.y - 26, "NEW BEST!", "#ffd166");
+        starBurst(SCORE.x + 19, SCORE.y + 15);
     }
-    const g = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random()) * 4.2;
-    const dx = g(),
-        dy = g(),
-        s = dartScore(dx, dy),
-        dart = playerDarts.d[playerDarts.n++];
-    dart.x = Math.round(DARTS.x + clamp(dx, -13, 13));
-    dart.y = Math.round(DARTS.y + clamp(dy, -13, 13));
-    dart.t = 0; // flight clock starts on the next frame
-    playerDarts.total += s;
-    playerDarts.at = now;
-    floatText(
-        DARTS.x + (playerDarts.n - 2) * 32,
-        DARTS.y - 18,
-        s ? String(s) : "miss",
-        s >= 50 || (s > 20 && s % 3 === 0) ? "#ffd166" : s ? "#f4f6f8" : "#ff8a8a",
-    );
-    if (playerDarts.n < 3) return;
-    const t = playerDarts.total,
-        fan = [...workers.values()].find((w) => w.act === "darts" && !w.path.length);
-    const line =
-        t >= 180
-            ? "ONE HUNDRED AND EIGHTY!"
-            : t >= 100
-              ? `ton-plus, ${USER_NAME}!`
-              : t >= 60
-                ? "tidy arrows"
-                : t
-                  ? `unlucky, ${USER_NAME}`
-                  : "mind the wallpaper!";
-    const ch = dartsChallenge.by && workers.get(dartsChallenge.by),
-        live = ch && ch.act === "darts" && !ch.path.length && now < dartsChallenge.until;
-    if (live) settleChallenge(ch, t, now);
-    else if (fan) {
-        say(fan, line, now);
-        fan.emote = t >= 100 ? "star" : "q";
-        fan.emoteUntil = now + 1800;
-    } else floatText(DARTS.x, DARTS.y - 30, USER_NAME + ": " + t, "#7ee0b5");
-    if (t > playerDarts.best) {
-        // chalked on the scoreboard
-        if (playerDarts.best) {
-            floatText(SCORE.x + 19, SCORE.y - 26, "NEW BEST!", "#ffd166");
-            starBurst(SCORE.x + 19, SCORE.y + 15);
-        }
-        playerDarts.best = t;
-        try {
-            sessionStorage.setItem("office.dartsBest", String(t));
-        } catch {
-            /* ignore */
-        }
+    playerDarts.best = t;
+    try {
+        sessionStorage.setItem("office.dartsBest", String(t));
+    } catch {
+        /* ignore */
     }
 }
 // A colleague who has settled in at the board throws down a challenge: beat the user's chalked best (or 60 before
@@ -638,7 +587,7 @@ function challengeVerdict(total, target) {
 }
 function dartsStep(now) {
     if (dartsChallenge.by && now >= dartsChallenge.until) dartsChallenge.by = null;
-    if (dartsChallenge.by || !booted) return; // never during ?warp or away catch-up
+    if (dartsChallenge.by || !booted || dg.phase === "play") return; // never during ?warp, catch-up or a game
     for (const w of workers.values()) {
         if (
             w.act !== "darts" ||

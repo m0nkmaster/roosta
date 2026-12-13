@@ -269,11 +269,79 @@ def test_bamboozle_one_wrong_answer_and_you_are_out():
     assert _node(js) == ["q0", "right0", "right0", "q1", "over1", "q0", "right0", "q1", "won1"]
 
 
-def test_dart_score_follows_the_board():
-    pts = [[0, 0], [1.5, 0], [0, -3], [0, -5], [0, -8.5], [0, -10], [3, 0], [0, 5], [5, 0]]
-    out = _node(f"{_lift('dartScore')}process.stdout.write(JSON.stringify({json.dumps(pts)}.map(([x, y]) => dartScore(x, y))))")
-    # bull, outer bull, 20 single, 20 treble, 20 double, off the board, 6 single, 3 treble, 6 treble
-    assert out == [50, 25, 20, 60, 40, 0, 6, 9, 18]
+def _darts(js):
+    names = ["dartAt", "dartAim", "x01Dart", "checkoutRoute", "aiTarget", "clockDart", "visitCall", "dgSwayAmp", "dgGone"]
+    return _node("".join(_lift(n) for n in names) + js)
+
+
+def test_dart_lands_in_the_right_bed():
+    pts = [[0, 0], [0, -10], [0, -50], [0, -103], [0, -166], [0, -175], [134, 0], [0, 103], [-103, 0]]
+    out = _darts(f"process.stdout.write(JSON.stringify({json.dumps(pts)}.map(([x, y]) => dartAt(x, y).label)))")
+    # bull, outer bull, 20, treble 20, double 20, off the board, 6, treble 3, treble 11
+    assert out == ["BULL", "25", "20", "T20", "D20", "MISS", "6", "T3", "T11"]
+
+
+def test_dart_aim_hits_the_bed_it_names():
+    beds = ["T20", "D16", "BULL", "25", "7", "T19", "D1", "D20", "12"]
+    out = _darts(f"process.stdout.write(JSON.stringify({json.dumps(beds)}.map((b) => {{ const a = dartAim(b); return dartAt(a.x, a.y).label; }})))")
+    assert out == beds
+
+
+def test_x01_is_double_out_and_busts_back_to_the_visit_start():
+    js = ("const h = (x, y) => dartAt(x, y); const D16 = dartAim('D16'), T20 = dartAim('T20'), S16 = dartAim('16');"
+          "process.stdout.write(JSON.stringify(["
+          "x01Dart(32, 92, h(D16.x, D16.y)),"   # checkout on a double: won
+          "x01Dart(32, 92, h(S16.x, S16.y)),"   # 16 leaves 16: fine
+          "x01Dart(16, 76, h(S16.x, S16.y)),"   # zero on a single: bust
+          "x01Dart(40, 100, h(T20.x, T20.y)),"  # below zero: bust
+          "x01Dart(61, 121, h(T20.x, T20.y))]))")  # leaves 1: bust
+    assert _darts(js) == [
+        {"left": 0, "bust": False, "won": True},
+        {"left": 16, "bust": False, "won": False},
+        {"left": 76, "bust": True, "won": False},
+        {"left": 100, "bust": True, "won": False},
+        {"left": 121, "bust": True, "won": False},
+    ]
+
+
+def test_checkout_routes_end_on_a_double():
+    js = ("process.stdout.write(JSON.stringify([[170,3],[40,1],[41,3],[100,2],[159,3],[169,3],[171,3],[1,3],[50,1],[99,3],[60,1]]"
+          ".map(([l, d]) => checkoutRoute(l, d))))")
+    out = _darts(js)
+    assert out[0] == ["T20", "T20", "BULL"]
+    assert out[1] == ["D20"]
+    assert out[2] == ["1", "D20"]  # the favourite double first
+    assert out[3] == ["T20", "D20"]
+    assert out[4] is None and out[5] is None and out[6] is None and out[7] is None  # no out
+    assert out[8] == ["BULL"]
+    assert out[10] is None  # 60 can't go out in one dart
+    # every route adds up and finishes on a double or the bull
+    vals = _darts("const L=[2,3,40,61,82,99,101,121,132,141,150,160,164,167,170];"
+                  "process.stdout.write(JSON.stringify(L.map((l) => { const r = checkoutRoute(l, 3);"
+                  "return [l, r.map((b) => { const a = dartAim(b); return dartAt(a.x, a.y).score; }).reduce((s, v) => s + v, 0),"
+                  "/^(D|BULL)/.test(r[r.length - 1])]; })))")
+    assert all(total == left and dbl for left, total, dbl in vals)
+
+
+def test_colleague_aims_for_the_out_or_sets_one_up():
+    js = "process.stdout.write(JSON.stringify([[501,3],[100,3],[32,1],[45,3],[61,1],[3,1]].map(([l, d]) => aiTarget(l, d))))"
+    assert _darts(js) == ["T20", "T20", "D16", "5", "T20", "1"]
+
+
+def test_around_the_clock_and_the_caller():
+    js = ("process.stdout.write(JSON.stringify(["
+          "clockDart(1, {n:1}), clockDart(1, {n:2}), clockDart(20, {n:20}), clockDart(25, {n:25}), clockDart(25, {n:20}),"
+          "visitCall(180, false), visitCall(100, false), visitCall(140, false), visitCall(126, false), visitCall(45, false), visitCall(60, true),"
+          "dgSwayAmp(0), dgSwayAmp(1000), dgSwayAmp(2400) > dgSwayAmp(1000)]))")
+    assert _darts(js) == [2, 1, 25, 0, 25, "ONE HUNDRED AND EIGHTY!", "TON!", "140!", "TON 26", "45", "NO SCORE", 16, 3, True]
+
+
+def test_darts_opponent_is_only_called_away_by_a_real_run():
+    ws = [None, {"state": "working"}, {"state": "queued"}, {"state": "hurt"},
+          {"state": "resting", "poi": {"tag": "sofa"}}, {"state": "resting", "poi": {"tag": "darts"}}]
+    out = _darts(f"process.stdout.write(JSON.stringify({json.dumps(ws)}.map(dgGone)))")
+    assert out == ["has left the office", "got called away to a run", "got called away to a run", "had to go",
+                   "wandered off", None]
 
 
 def test_runs_today_counts_since_midnight_and_flags_truncation():
@@ -392,7 +460,7 @@ def test_hover_hint_names_what_a_click_does():
     assert out == ["click: dossier · drag to a desk to run", "click: cancel queued run · or drag off the floor", "click: dossier",
                    "click: dossier", "click: print a test page", "click: check badge reader",
                    "click: re-check sign-in", "click: inspect the frozen call", "click: test the video call",
-                   "click: pet the cat", "click: throw a dart", "click: swap game and call players", "click: Ceefax",
+                   "click: pet the cat", "click: play darts", "click: swap game and call players", "click: Ceefax",
                    "click: open the Assistant board", None]
 
 
@@ -1439,3 +1507,14 @@ def test_rack_readout_names_real_network_faults_and_self_test_sweeps():
     assert r["sweep"] == [[True, False, False], [False, True, False], [False, False, True]]
     assert r["hold"] == {"on": True, "col": "#7ee0b5"}
     assert r["over"] is None and r["before"] is None
+
+
+def test_impostor_switches_exactly_one_distinct_summary():
+    js = _lift("impostorCards") + """
+    const notes = ['one','two','three','four'].map(title => ({title,summary:title+' clue'}));
+    const duplicates = [notes[0], {...notes[0], title:'alias'}, {...notes[0], summary:'other'}];
+    const cards = impostorCards([...duplicates,...notes]);
+    console.log(JSON.stringify([impostorCards(duplicates),cards.map(c=>[c.file.title,c.source.title,c.clue])]));
+    """
+    assert _node(js) == [[], [["one", "one", "one clue"], ["two", "two", "two clue"],
+                             ["three", "four", "four clue"]]]

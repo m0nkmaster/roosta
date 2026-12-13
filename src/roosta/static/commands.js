@@ -35,8 +35,7 @@
   function dismiss() {
     generation++; clearTimeout(pollTimer); busy = false;
     dialog.close();
-    const target = origin?.isConnected ? origin : document.querySelector('[data-command-button]');
-    target?.focus();
+    if (origin?.isConnected) origin.focus();
   }
   function makeDialog() {
     dialog = el('dialog', '', 'command-dialog card');
@@ -241,12 +240,6 @@
       (text, path) => startChat(text, {contextPath: path, send: false}), {task: true, context: true});
   }
   function ready() {
-    const tools = document.querySelector('.workspace-tools');
-    if (tools && !tools.querySelector('[data-command-button]')) {
-      const button = el('button', 'Commands /', 'btn btn-sm btn-ghost-secondary'); button.type = 'button';
-      button.dataset.commandButton = ''; button.setAttribute('aria-haspopup', 'dialog'); button.setAttribute('aria-label', 'Open commands');
-      button.onclick = () => open('', button); tools.prepend(button);
-    }
     document.addEventListener('keydown', event => {
       if (event.key !== '/' || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || editable(event.target) || document.querySelector('dialog[open]')) return;
       event.preventDefault(); open('', event.target);

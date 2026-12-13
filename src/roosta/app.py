@@ -245,6 +245,13 @@ class NoCacheHtmlMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         path = request.url.path
         if path == "/" or path.startswith(("/runner", "/assistant", "/pulse", "/constellation", "/document", "/workspace", "/office", "/settings", "/changelog", "/pages")):
+            # The top document holds the call. Frame navigation loads the regular dashboard pages.
+            if (request.method == "GET" and request.headers.get("sec-fetch-dest") == "document"
+                    and response.status_code == 200 and response.headers.get("content-type", "").startswith("text/html")
+                    and voice.config()):
+                canonical = response.headers.get("Content-Location")
+                response = FileResponse(paths.STATIC_DIR / "voice.html",
+                                        headers={"Content-Location": canonical} if canonical else None)
             response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
             response.headers["Pragma"] = "no-cache"
         elif path.startswith("/static/") and path.endswith((".css", ".js")):
@@ -521,7 +528,9 @@ async def api_ai_chat_choice(item_id: str):
         accounts = [{"id": c["id"], "label": c.get("label"), "provider": c["provider"],
                      "service": ai_connections.PROVIDERS[c["provider"]]["label"],
                      "connected": bool(c.get("connected"))} for c in data["connections"]]
-        return ai_settings_result({"choice": chat_router.sessions.choice(item_id), "accounts": accounts,
+        choice = chat_router.sessions.choice(item_id)
+        return ai_settings_result({"choice": choice, "accounts": accounts,
+                                   "recent_models": chat_router.sessions.recent_models(choice["connection"]),
                                    "default": data.get("default"), "default_choice": data.get("model_choice", {})})
     except ValueError as exc:
         return ai_settings_result({"error": str(exc)}, 400)
@@ -553,6 +562,7 @@ async def api_ai_set_chat_choice(body: dict):
         if body.get("previous") != sessions.choice(item):
             return ai_settings_result({"error": "The chat selection changed. Review it and try again."}, 409)
         sessions.configure(item, connection, model, effort)
+        sessions.remember_model(connection, selected["provider"], model)
         return ai_settings_result({"choice": sessions.choice(item)})
     except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
         return ai_settings_result({"error": str(exc)}, 400)
@@ -1599,11 +1609,6 @@ async def api_bamboozle():
 @app.get("/changelog")
 async def changelog_page():
     return FileResponse(pages.page_file("changelog"))
-
-
-@app.get("/voice")
-async def voice_page():
-    return FileResponse(paths.STATIC_DIR / "voice.html")
 
 
 @app.get("/settings")

@@ -91,7 +91,7 @@ test("Find tracks only current matches, restores focus and disposes each bar", a
   page.emit("before-input-event", { preventDefault: () => { prevented = true; } }, { type: "keyDown", key: "Escape" });
   assert.ok(prevented);
   assert.equal(focused, 1);
-  for (const [target, event] of [[page, "did-navigate"], [win, "hide"], [win, "closed"]]) {
+  for (const [target, event] of [[page, "did-frame-navigate"], [win, "hide"], [win, "closed"]]) {
     showFind(win, Bar);
     target.emit(event);
     assert.equal(page.listenerCount("found-in-page"), 0);
