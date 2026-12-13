@@ -141,14 +141,6 @@ function missingWorkspace(workspaceDir) {
   return error;
 }
 
-function migrationSources(workspaceDir) {
-  return fs.readdirSync(workspaceDir, { withFileTypes: true })
-    .filter((entry) => entry.name.startsWith(".") && entry.name !== ".roosta" && entry.isDirectory())
-    .map((entry) => path.join(workspaceDir, entry.name))
-    .filter((directory) => ["tasks.yaml", "connectors.yaml", "skills.lock.json"].every((name) =>
-      fs.lstatSync(path.join(directory, name), { throwIfNoEntry: false })?.isFile()));
-}
-
 class RunnerSupervisor extends EventEmitter {
   constructor({ workspaceDir, logFile, baseUrl = "http://127.0.0.1:7667", roosta = findRoosta(), bundled = false,
     confirmWorkspace = async () => false }) {
@@ -205,7 +197,7 @@ class RunnerSupervisor extends EventEmitter {
     if (!this.roosta) throw missingRoosta();
     await this.prepareWorkspace();
     if (!fs.statSync(this.workspaceDir, { throwIfNoEntry: false })?.isDirectory()
-        || !fs.statSync(path.join(this.workspaceDir, ".roosta"), { throwIfNoEntry: false })?.isDirectory()) {
+        || !fs.statSync(path.join(this.workspaceDir, ".office"), { throwIfNoEntry: false })?.isDirectory()) {
       throw missingWorkspace(this.workspaceDir);
     }
     return this._launch();
@@ -213,33 +205,19 @@ class RunnerSupervisor extends EventEmitter {
 
   async prepareWorkspace() {
     if (this.bundled) {
-      const destination = path.join(this.workspaceDir, ".roosta");
+      const destination = path.join(this.workspaceDir, ".office");
       if (fs.lstatSync(destination, { throwIfNoEntry: false })) {
         if (fs.statSync(destination, { throwIfNoEntry: false })?.isDirectory()) return;
-        throw new Error("The .roosta setup path must be a directory. Move the conflicting file and choose Retry.");
+        throw new Error("The .office setup path must be a directory. Move the conflicting file and choose Retry.");
       }
       const occupied = fs.existsSync(this.workspaceDir) && fs.readdirSync(this.workspaceDir).length > 0;
       const args = ["init", "--skip-checks", "--no-git"];
       if (occupied) {
-        const sources = migrationSources(this.workspaceDir);
-        if (sources.length > 1) throw new Error("Multiple compatible workspace setups were found. Keep one setup in this folder and retry.");
-        const source = sources[0];
-        if (!await this.confirmWorkspace({ workspaceDir: this.workspaceDir, migrate: Boolean(source) })) {
+        if (!await this.confirmWorkspace({ workspaceDir: this.workspaceDir })) {
           throw new Error("Workspace setup cancelled. Choose Retry to set up this folder when you are ready.");
         }
-        if (fs.lstatSync(destination, { throwIfNoEntry: false })
-            || (source && !migrationSources(this.workspaceDir).includes(source))) {
+        if (fs.lstatSync(destination, { throwIfNoEntry: false })) {
           throw new Error("The workspace changed during setup. Choose Retry to check it again.");
-        }
-        if (source) {
-          fs.renameSync(source, destination);
-          try {
-            // Keep existing skills and documents pointing at the migrated configuration.
-            fs.symlinkSync(".roosta", source, "dir");
-          } catch (error) {
-            fs.renameSync(destination, source);
-            throw error;
-          }
         }
         args.push("--adopt");
       }
@@ -367,7 +345,7 @@ class RunnerSupervisor extends EventEmitter {
     await this._run(uv, ["tool", "install", "--upgrade", "roosta"], onLine);
     this.roosta = findRoosta();
     if (!this.roosta) throw missingRoosta();
-    if (!fs.existsSync(path.join(this.workspaceDir, ".roosta"))) {
+    if (!fs.existsSync(path.join(this.workspaceDir, ".office"))) {
       onLine("Creating your workspace...");
       await this._run(this.roosta, ["init", this.workspaceDir], onLine);
     }

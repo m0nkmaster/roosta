@@ -151,7 +151,7 @@ Flat, descriptive, one purpose each: `projects/`, `notes/`, `drafts/`, `analysis
 
 ## The Assistant
 
-Roosta's app is one interface onto this workspace, not a requirement. Its config is `.roosta/`: `tasks.yaml` (the schedule), `connectors.yaml` (tool sign-in checks and write denials), `pages/` (custom pages), `office-cast.yaml` (how Office workers look). Runtime state lives in the gitignored `.roosta/state/`. Ask the `page-builder` skill for a new page and the `connectors` skill to connect a tool.
+Roosta's app is one interface onto this workspace, not a requirement. Its config is `.office/`: `tasks.yaml` (the schedule), `connectors.yaml` (tool sign-in checks and write denials), `pages/` (custom pages), `office-cast.yaml` (how Office workers look). Runtime state lives in the gitignored `.office/state/`. Ask the `page-builder` skill for a new page and the `connectors` skill to connect a tool.
 
 ## Things to ask
 

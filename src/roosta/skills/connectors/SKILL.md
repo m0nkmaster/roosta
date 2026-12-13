@@ -1,6 +1,6 @@
 ---
 name: connectors
-description: Connect a tool (Teams, Slack, Jira, Confluence, Google Workspace, Outlook, Notion, GitHub, Snowflake and others) to this Roosta workspace - install its CLI or MCP server with the user's approval, add a sign-in check and write denials to .roosta/connectors.yaml, and record how to use it in TOOLS.md. Use when the user asks to connect, add, set up or fix a tool, when a task needs a tool that is missing, or when a connector shows as signed out.
+description: Connect a tool (Teams, Slack, Jira, Confluence, Google Workspace, Outlook, Notion, GitHub, Snowflake and others) to this Roosta workspace - install its CLI or MCP server with the user's approval, add a sign-in check and write denials to .office/connectors.yaml, and record how to use it in TOOLS.md. Use when the user asks to connect, add, set up or fix a tool, when a task needs a tool that is missing, or when a connector shows as signed out.
 ---
 
 # Connectors
@@ -8,7 +8,7 @@ description: Connect a tool (Teams, Slack, Jira, Confluence, Google Workspace, O
 A connector is everything Roosta needs to use one tool safely:
 
 1. **Access** - a CLI or MCP server the agent can call.
-2. **A sign-in check** - a cheap read-only command in `.roosta/connectors.yaml`. A task that lists the connector in `requires:` runs it just before starting, and waits as `blocked` (showing the `login` command) instead of spending a model run that would fail.
+2. **A sign-in check** - a cheap read-only command in `.office/connectors.yaml`. A task that lists the connector in `requires:` runs it just before starting, and waits as `blocked` (showing the `login` command) instead of spending a model run that would fail.
 3. **Write denials** - the tool's write commands, listed under `deny`, so no unattended run can use them. Writes only happen through the approval card and the `sender` skill.
 4. **Know-how** - a `TOOLS.md` entry: what the tool is for here, how to reach it, the check, and its quirks.
 
@@ -20,7 +20,7 @@ The catalogue in `references/` has a file per known tool. Use it as the starting
 2. **Check what is already there**: `command -v <cli>`, `.mcp.json`, `claude mcp list`. Prefer what the user already has.
 3. **Install only with approval.** Show the exact install command and where it comes from, and wait for a yes. One install per approval.
 4. **Sign in.** Interactive sign-in is the user's to do: give them the command and wait. Never handle passwords or tokens yourself, and never print them.
-5. **Add the connector** to `.roosta/connectors.yaml`:
+5. **Add the connector** to `.office/connectors.yaml`:
 
    ```yaml
    connectors:
@@ -36,7 +36,7 @@ The catalogue in `references/` has a file per known tool. Use it as the starting
    With JSON output, `expect` and `reject` read fields instead of the exit code (`expect: {authenticated: true}`, dotted paths allowed). Changes apply without a restart.
 6. **Run the check** yourself and confirm it passes.
 7. **Write the `TOOLS.md` entry**: one paragraph with purpose, route, check and known quirks.
-8. **Wire the tasks** that need it with `requires: [<id>]` in `.roosta/tasks.yaml`, and suggest a watcher skill if the user wants the tool on their board.
+8. **Wire the tasks** that need it with `requires: [<id>]` in `.office/tasks.yaml`, and suggest a watcher skill if the user wants the tool on their board.
 
 ## Read versus write
 

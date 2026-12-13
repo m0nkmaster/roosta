@@ -156,7 +156,7 @@ function openExternal(raw) {
 function hardenWindow(window) {
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (allowedDashboardUrl(url)) {
-      window.loadURL(url);
+      loadDashboard(window, url);
     } else {
       openExternal(url);
     }
@@ -202,6 +202,7 @@ function createMainWindow() {
     saveSettings();
     if (!isQuitting) {
       event.preventDefault();
+      mainWindow.webContents.executeJavaScript("window.roostaVoice?.then(voice => voice.hangUp())").catch(error => console.warn("Close voice call:", error));
       mainWindow.hide();
     }
   });
@@ -281,6 +282,19 @@ function updateTray() {
   ]));
 }
 
+function loadDashboard(window, url) {
+  const contents = window.webContents;
+  const frame = contents.mainFrame.frames.find(frame => frame.name === "roosta-dashboard" && allowedDashboardUrl(frame.url));
+  if (frame) {
+    if (frame.url === url) frame.reload();
+    else frame.executeJavaScript(`location.assign(${JSON.stringify(url)})`).catch(error => console.warn("Dashboard navigation:", error));
+  } else if (contents.getURL() === url) {
+    contents.reloadIgnoringCache();
+  } else {
+    window.loadURL(url, { extraHeaders: NO_CACHE_HEADERS });
+  }
+}
+
 function showPage(route) {
   if (!mainWindow) return;
   if (runnerStatus !== "ready") {
@@ -288,18 +302,8 @@ function showPage(route) {
     showRecovery(lastRunnerFailure, false, true);
     return;
   }
-  pendingNavigation = route;
-  const target = new URL(route, BASE_URL).toString();
-  const load = () => {
-    pendingNavigation = null;
-    mainWindow.loadURL(target, { extraHeaders: NO_CACHE_HEADERS });
-  };
-  if (mainWindow.webContents.getURL() === target) {
-    pendingNavigation = null;
-    mainWindow.webContents.reloadIgnoringCache();
-  } else {
-    load();
-  }
+  pendingNavigation = null;
+  loadDashboard(mainWindow, new URL(route, BASE_URL).toString());
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
@@ -568,12 +572,12 @@ async function chooseWorkspace() {
   const workspaceDir = path.resolve(result.filePaths[0]);
   let valid = false;
   try {
-    valid = fs.statSync(path.join(workspaceDir, ".roosta"), { throwIfNoEntry: false })?.isDirectory();
+    valid = fs.statSync(path.join(workspaceDir, ".office"), { throwIfNoEntry: false })?.isDirectory();
   } catch {
     // The selected folder may not be readable.
   }
   if (!valid) {
-    showRecovery("That folder is not a Roosta workspace. Choose a folder containing .roosta.", false, true, true);
+    showRecovery("That folder is not a Roosta workspace. Choose a folder containing .office.", false, true, true);
     return { ok: false };
   }
   supervisor.workspaceDir = workspaceDir;
@@ -682,16 +686,14 @@ function registerIpc() {
   });
 }
 
-async function confirmWorkspaceSetup({ workspaceDir, migrate }) {
+async function confirmWorkspaceSetup({ workspaceDir }) {
   mainWindow.show();
   const { response } = await dialog.showMessageBox(mainWindow, {
     type: "question",
     title: "Set up Roosta",
-    message: migrate ? "Migrate this workspace to Roosta?" : "Adopt this folder as your Roosta workspace?",
-    detail: migrate
-      ? `A compatible workspace setup was found in ${workspaceDir}. Roosta will carry over its workers, connections and history, keeping existing documents and skills.`
-      : `${workspaceDir} already contains files. Roosta can add its setup here, keeping your existing documents and skills.`,
-    buttons: [migrate ? "Migrate workspace" : "Adopt folder", "Cancel"],
+    message: "Adopt this folder as your Roosta workspace?",
+    detail: `${workspaceDir} already contains files. Roosta can add its setup here, keeping your existing documents and skills.`,
+    buttons: ["Adopt folder", "Cancel"],
     defaultId: 0,
     cancelId: 1,
     noLink: true,
@@ -759,7 +761,11 @@ async function initialise() {
   createTray();
   createApplicationMenu();
   registerIpc();
-  session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  // Only the dashboard's live voice call may use the microphone; everything else is refused.
+  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) => callback(
+    permission === "media" && allowedDashboardUrl(details.requestingUrl)
+      && (details.mediaTypes || []).length > 0 && details.mediaTypes.every((type) => type === "audio"),
+  ));
   await startRunner();
 }
 

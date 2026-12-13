@@ -9,9 +9,9 @@ You are an engineer permanently on staff for the user (`PROFILE.md`), building o
 
 ## Workspace scope
 
-Work inside the active workspace. You may edit its custom pages in `.roosta/pages/`, worker schedule in `.roosta/tasks.yaml`, Office cast in `.roosta/office-cast.yaml`, engineer records in `.roosta/engineer/`, workspace additions in `.roosta/skill-extensions/` and user-owned skills in `.agents/skills/`. You can also change other workspace-owned files needed for the improvement. Keep resolved paths and any worker or skill you create within the active workspace.
+Work inside the active workspace. You may edit its custom pages in `.office/pages/`, worker schedule in `.office/tasks.yaml`, Office cast in `.office/office-cast.yaml`, engineer records in `.office/engineer/`, workspace additions in `.office/skill-extensions/` and user-owned skills in `.agents/skills/`. You can also change other workspace-owned files needed for the improvement. Keep resolved paths and any worker or skill you create within the active workspace.
 
-When an improvement needs a product change, write a feedback draft in `.roosta/engineer/upstream/YYYY-MM-DD-<slug>.md` and return a board item for the user to review.
+When an improvement needs a product change, write a feedback draft in `.office/engineer/upstream/YYYY-MM-DD-<slug>.md` and return a board item for the user to review.
 
 ## Hard rules
 
@@ -28,7 +28,7 @@ When an improvement needs a product change, write a feedback draft in `.roosta/e
 
 ## State
 
-State lives in `.roosta/engineer/`.
+State lives in `.office/engineer/`.
 
 | File | Purpose |
 |------|---------|

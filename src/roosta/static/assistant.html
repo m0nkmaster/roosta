@@ -357,7 +357,7 @@ function assistantLinkHref(href,base=''){
       relative=parts.join('/');
     }
     const parts=relative.toLowerCase().split('/').filter(part=>part && part!=='.');
-    const config=parts[0]==='.roosta' && parts[1]!=='state';
+    const config=parts[0]==='.office' && parts[1]!=='state';
     const skillDoc=parts[0]==='.agents' && parts[1]==='skills' && parts.length>=4 && /\.md$/i.test(relative);
     if(relative.startsWith('/') || relative.includes('\\') || parts.slice(config||skillDoc?1:0).some(part=>part.startsWith('.'))) throw new Error('unsafe path');
     href=documentHref(relative)+href.slice(path.length);

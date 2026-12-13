@@ -796,6 +796,27 @@ function clickCopier(now) {
         );
     }
 }
+const hitRack = (p) => p.x >= RACK.x - 1 && p.x <= RACK.x + 47 && p.y >= RACK.y - 1 && p.y <= RACK.y + 47;
+// Clicking the rack reads its front panel. During a real network fault it names who is down and opens the first
+// patient's card (where the real error is); otherwise it runs a world-only self-test sweep that fixes nothing.
+function clickRack(now) {
+    const r = rackReadout(workers.values(), counts.working);
+    if (r.down.length) {
+        floatText(RACK.x + 23, RACK.y - 6, r.text, "#ff6b6b");
+        select(r.down[0].id, true);
+    } else {
+        if (now - rackTest < RACK_TEST_MS) return;
+        rackTest = now;
+        pips(3);
+        floatText(RACK.x + 23, RACK.y - 6, "*beep beep* self-test OK", "#7ee0b5");
+    }
+    const near = cheerer({ x: RACK.x + 23, y: RACK.y + 40 }, workers.values(), 180);
+    if (near && now >= near.quipUntil) {
+        near.lookDir = dirTo(near, RACK.x + 23, RACK.y + 20);
+        near.lookUntil = now + 2200;
+        say(near, pick(r.down.length ? QUIPS.rackPokeDown : QUIPS.rackPoke, Math.random()), now);
+    }
+}
 function clickCall(now) {
     const act = fixtureAction("call", tasks, DEMO);
     callFlashUntil = now + 900;
@@ -872,7 +893,7 @@ function hintFor(kind, st, demo, canCancel = true) {
     return (
         {
             cat: "click: pet the cat",
-            darts: "click: throw a dart",
+            darts: "click: play darts",
             console: "click: swap game and call players",
             arcade: "click: insert a coin",
             pong: "click: call the rally",
@@ -940,17 +961,24 @@ const fixtures = [
     ["tree", hitTree, clickTree],
     ["call", hitCall, clickCall],
     ["copier", hitCopier, clickCopier],
+    ["rack", hitRack, clickRack],
     ["door", hitDoor, clickDoor],
-    ["darts", hitDartboard, throwDart],
+    ["darts", hitDartboard, (now) => openDarts(now)],
     ["console", hitConsole, swapConsole],
-    ["arcade", hitArcade, (now, cabinet) => insertCoin(cabinet, now)],
+    ["arcade", hitArcade, (now, cabinet) => {
+        insertCoin(cabinet, now);
+        openArcade();
+    }],
     ["pong", hitPong, clickPong],
     ["foos", hitFoos, clickFoos],
     ["coffee", hitCoffee, brewCoffee],
     ["fridge", hitFridge, openFridge],
     ["fire", hitFire, pokeFire],
     ["clock", hitClock, () => strikeClock()],
-    ["tv", hitTV, () => openCeefax(!ceefax.open)],
+    ["tv", hitTV, () => {
+        if (dg.open) closeDarts();
+        openCeefax(!ceefax.open);
+    }],
     ["board", hitBoard, () => { location.href = "/assistant"; }],
 ];
 function pointerTarget(p) {
@@ -967,7 +995,7 @@ function hoverTarget(p, { kind, worker }) {
     if (worker) return worker.id;
     if (kind === "cat" || kind === "egg" || kind === "frame") return kind;
     if (hitUserDesk(p)) return "userDesk";
-    if (["post", "call", "copier", "door"].includes(kind)) return kind;
+    if (["post", "call", "copier", "door", "rack"].includes(kind)) return kind;
     return hitConsole(p) ? "console" : null;
 }
 view.addEventListener("mousemove", (e) => {
@@ -1126,7 +1154,8 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "n" || e.key === "N") toggleNames();
     else if (e.key === "m" || e.key === "M") toggleSound();
     else if (e.key === "Escape") {
-        if (ceefax.open) openCeefax(false);
+        if (dg.open) closeDarts();
+        else if (ceefax.open) openCeefax(false);
         else select(null);
     }
 });

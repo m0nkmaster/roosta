@@ -18,7 +18,7 @@ from pathlib import Path
 from roosta import __version__, skills
 
 DEFAULT_PORT = 7667  # R-O-O-S on a phone keypad
-GITIGNORE_LINES = (".roosta/state/", ".env", ".env.*", "__pycache__/", ".DS_Store")
+GITIGNORE_LINES = (".office/state/", ".env", ".env.*", "__pycache__/", ".DS_Store")
 
 
 # --- init ---
@@ -148,12 +148,12 @@ def init(target: Path, adopt: bool = False, check: bool = True, initialise_git: 
                 print(f"  - {problem}", file=output)
             return 1
     occupied = target.exists() and any(target.iterdir())
-    if occupied and not adopt and not (target / ".roosta").exists():
+    if occupied and not adopt and not (target / ".office").exists():
         print(f"{target} already has files. Use `roosta init --adopt {target}` to convert it in place.", file=output)
         return 1
     target.mkdir(parents=True, exist_ok=True)
     created = copy_skeleton(paths.SKELETON_DIR, target)
-    if not os.path.lexists(target / ".roosta/operating-model.md"):
+    if not os.path.lexists(target / ".office/operating-model.md"):
         skills.install_pointer(target)
     ensure_gitignore(target)
     notes = ensure_links(target)
@@ -185,7 +185,7 @@ def init(target: Path, adopt: bool = False, check: bool = True, initialise_git: 
 
 def start(workspace: Path, port: int) -> int:
     workspace = workspace.expanduser().resolve()
-    if not (workspace / ".roosta").is_dir():
+    if not (workspace / ".office").is_dir():
         print(f"{workspace} is not a Roosta workspace. Run `roosta init {workspace}` first.")
         return 1
     # paths reads this at import, so it must be set before the app loads.
@@ -310,7 +310,7 @@ def service_install(workspace: Path, port: int, *, output=None) -> int:
     executable = shutil.which("roosta") or sys.argv[0]
     system = platform.system()
     if system == "Darwin":
-        log_dir = workspace / ".roosta" / "state"
+        log_dir = workspace / ".office" / "state"
         log_dir.mkdir(parents=True, exist_ok=True)
         path = launchd_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -466,7 +466,7 @@ def main(argv: list[str] | None = None) -> int:
         # A worker runs inside ROOSTA_WORKSPACE; the saved config can name another workspace.
         running = os.environ.get("ROOSTA_WORKSPACE", "").strip()
         root = Path(args.workspace or running or default_workspace()).expanduser().resolve()
-        store = UsageStore(root / ".roosta" / "state" / "cache" / "product-usage.jsonl")
+        store = UsageStore(root / ".office" / "state" / "cache" / "product-usage.jsonl")
         print(json.dumps(store.summary(args.days), indent=2))
         return 0
     if args.command == "skills":
@@ -476,7 +476,7 @@ def main(argv: list[str] | None = None) -> int:
             print(paths.CORE_SKILLS_DIR)
             return 0
         workspace = Path(args.workspace).expanduser().resolve()
-        if not (workspace / ".roosta").is_dir():
+        if not (workspace / ".office").is_dir():
             print("Choose a Roosta workspace with --workspace.")
             return 1
         try:

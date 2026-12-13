@@ -1,4 +1,4 @@
-"""Worker configuration: the task data model, `.roosta/tasks.yaml` loading and in-place edits."""
+"""Worker configuration: the task data model, `.office/tasks.yaml` loading and in-place edits."""
 
 from __future__ import annotations
 
@@ -130,7 +130,7 @@ def workspace_skills(workspace: Path) -> list[str]:
     names: set[str] = set()
     for root in (workspace / ".agents" / "skills", workspace / ".claude" / "skills",
                  workspace / ".cursor" / "skills", paths.CORE_SKILLS_DIR,
-                 workspace / ".roosta/skill-forks"):
+                 workspace / ".office/skill-forks"):
         try:
             entries = list(root.iterdir())
         except OSError:

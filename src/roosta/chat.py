@@ -1,7 +1,7 @@
 # roosta/chat.py
 """Per-item AI conversations on an AI connection, with a send-approval backstop."""
 from __future__ import annotations
-import asyncio, hashlib, json, re, uuid
+import asyncio, hashlib, json, logging, re, uuid
 from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -297,6 +297,9 @@ class SessionMap:
 
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
+        self._recent_file = JsonFile(self._path.with_name("recent-chat-models.json"), dict)
+        self._recent = {key: [model for model in models if isinstance(model, str)]
+                        for key, models in self._recent_file.read().items() if isinstance(models, list)}
         self._records: dict[str, dict] = {}
         data = JsonFile(self._path, dict).read(strict=True)
         for key, value in data.items():
@@ -360,6 +363,21 @@ class SessionMap:
 
     def model(self, item_id: str) -> str:
         return self._records.get(item_id, {}).get("model", "")
+
+    def recent_models(self, connection: str) -> list[str]:
+        return self._recent.get(connection, [])
+
+    def remember_model(self, connection: str, provider: str, model: str) -> None:
+        if provider == "anthropic":
+            model = model.partition("@")[0]
+        recent = self.recent_models(connection)
+        if not model or recent[:1] == [model]:
+            return
+        self._recent[connection] = [model, *(old for old in recent if old != model)]
+        try:
+            self._recent_file.write(self._recent)
+        except OSError:
+            logging.getLogger(__name__).warning("Could not persist recent chat models", exc_info=True)
 
     def choice(self, item_id: str) -> dict:
         record = self._records.get(item_id, {})
@@ -1356,7 +1374,13 @@ class ChatRouter:
             except Exception as exc:
                 yield turn_error(exc)
                 return
-            connection_run.on_dispatch = on_dispatch
+
+            def record_dispatch():
+                if on_dispatch:
+                    on_dispatch()
+                self._sessions.remember_model(connection_id, provider, connection_run.model)
+
+            connection_run.on_dispatch = record_dispatch
             assembled = round_text = visible_text = completed_text = ""
             discarded_control = False
             visible, hold = VisibleReplyFilter(), ToolRoundHold()

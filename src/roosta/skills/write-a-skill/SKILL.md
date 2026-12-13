@@ -5,7 +5,7 @@ description: Create or revise an agent skill in this workspace - a folder under 
 
 # Writing a skill
 
-For an installed skill, write workspace-specific additions in `.roosta/skill-extensions/<name>.md`. Use a full fork only when the user explicitly wants to maintain a replacement. Never edit the package.
+For an installed skill, write workspace-specific additions in `.office/skill-extensions/<name>.md`. Use a full fork only when the user explicitly wants to maintain a replacement. Never edit the package.
 
 A custom skill is a folder under `.agents/skills/<name>/` that teaches an agent one job. Claude Code, Codex, Cursor and pi all discover it there (`.claude/skills` points to the same folder).
 
@@ -49,8 +49,8 @@ description: <what it does>. Use when <the situations and phrases that should tr
 - **The description is the trigger.** Agents choose skills from it alone, so name the task, the domain words and the phrases a user would say. Say what it is distinct from when a sibling skill is close.
 - **Route, don't dump.** Keep the decision tree and key concepts in `SKILL.md`; put catalogues, examples and long procedures in `references/` and link them with relative paths.
 - **Portable.** Relative paths only. A skill may link to other skills but never depends on a workspace project file; secrets stay in `.env`, never in the skill.
-- **Schedules live in `.roosta/tasks.yaml`**, never in the skill: say what one run does, not when it runs.
-- **Scheduled skills** end with one `<task-output>` JSON line (`summary`, `status`, `details`) and return board cards in `details.items` using the shape in the `assistant` skill's board contract. Each one also needs a task in `.roosta/tasks.yaml` and an Office look in `.roosta/office-cast.yaml` (named worker, body to match the name, hair and props to fit the job): follow [references/scheduled-worker.md](references/scheduled-worker.md).
+- **Schedules live in `.office/tasks.yaml`**, never in the skill: say what one run does, not when it runs.
+- **Scheduled skills** end with one `<task-output>` JSON line (`summary`, `status`, `details`) and return board cards in `details.items` using the shape in the `assistant` skill's board contract. Each one also needs a task in `.office/tasks.yaml` and an Office look in `.office/office-cast.yaml` (named worker, body to match the name, hair and props to fit the job): follow [references/scheduled-worker.md](references/scheduled-worker.md).
 - Write in the language `PROFILE.md` names: plain, direct, no filler.
 
 ## 4. Check it

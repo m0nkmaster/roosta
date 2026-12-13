@@ -269,11 +269,79 @@ def test_bamboozle_one_wrong_answer_and_you_are_out():
     assert _node(js) == ["q0", "right0", "right0", "q1", "over1", "q0", "right0", "q1", "won1"]
 
 
-def test_dart_score_follows_the_board():
-    pts = [[0, 0], [1.5, 0], [0, -3], [0, -5], [0, -8.5], [0, -10], [3, 0], [0, 5], [5, 0]]
-    out = _node(f"{_lift('dartScore')}process.stdout.write(JSON.stringify({json.dumps(pts)}.map(([x, y]) => dartScore(x, y))))")
-    # bull, outer bull, 20 single, 20 treble, 20 double, off the board, 6 single, 3 treble, 6 treble
-    assert out == [50, 25, 20, 60, 40, 0, 6, 9, 18]
+def _darts(js):
+    names = ["dartAt", "dartAim", "x01Dart", "checkoutRoute", "aiTarget", "clockDart", "visitCall", "dgSwayAmp", "dgGone"]
+    return _node("".join(_lift(n) for n in names) + js)
+
+
+def test_dart_lands_in_the_right_bed():
+    pts = [[0, 0], [0, -10], [0, -50], [0, -103], [0, -166], [0, -175], [134, 0], [0, 103], [-103, 0]]
+    out = _darts(f"process.stdout.write(JSON.stringify({json.dumps(pts)}.map(([x, y]) => dartAt(x, y).label)))")
+    # bull, outer bull, 20, treble 20, double 20, off the board, 6, treble 3, treble 11
+    assert out == ["BULL", "25", "20", "T20", "D20", "MISS", "6", "T3", "T11"]
+
+
+def test_dart_aim_hits_the_bed_it_names():
+    beds = ["T20", "D16", "BULL", "25", "7", "T19", "D1", "D20", "12"]
+    out = _darts(f"process.stdout.write(JSON.stringify({json.dumps(beds)}.map((b) => {{ const a = dartAim(b); return dartAt(a.x, a.y).label; }})))")
+    assert out == beds
+
+
+def test_x01_is_double_out_and_busts_back_to_the_visit_start():
+    js = ("const h = (x, y) => dartAt(x, y); const D16 = dartAim('D16'), T20 = dartAim('T20'), S16 = dartAim('16');"
+          "process.stdout.write(JSON.stringify(["
+          "x01Dart(32, 92, h(D16.x, D16.y)),"   # checkout on a double: won
+          "x01Dart(32, 92, h(S16.x, S16.y)),"   # 16 leaves 16: fine
+          "x01Dart(16, 76, h(S16.x, S16.y)),"   # zero on a single: bust
+          "x01Dart(40, 100, h(T20.x, T20.y)),"  # below zero: bust
+          "x01Dart(61, 121, h(T20.x, T20.y))]))")  # leaves 1: bust
+    assert _darts(js) == [
+        {"left": 0, "bust": False, "won": True},
+        {"left": 16, "bust": False, "won": False},
+        {"left": 76, "bust": True, "won": False},
+        {"left": 100, "bust": True, "won": False},
+        {"left": 121, "bust": True, "won": False},
+    ]
+
+
+def test_checkout_routes_end_on_a_double():
+    js = ("process.stdout.write(JSON.stringify([[170,3],[40,1],[41,3],[100,2],[159,3],[169,3],[171,3],[1,3],[50,1],[99,3],[60,1]]"
+          ".map(([l, d]) => checkoutRoute(l, d))))")
+    out = _darts(js)
+    assert out[0] == ["T20", "T20", "BULL"]
+    assert out[1] == ["D20"]
+    assert out[2] == ["1", "D20"]  # the favourite double first
+    assert out[3] == ["T20", "D20"]
+    assert out[4] is None and out[5] is None and out[6] is None and out[7] is None  # no out
+    assert out[8] == ["BULL"]
+    assert out[10] is None  # 60 can't go out in one dart
+    # every route adds up and finishes on a double or the bull
+    vals = _darts("const L=[2,3,40,61,82,99,101,121,132,141,150,160,164,167,170];"
+                  "process.stdout.write(JSON.stringify(L.map((l) => { const r = checkoutRoute(l, 3);"
+                  "return [l, r.map((b) => { const a = dartAim(b); return dartAt(a.x, a.y).score; }).reduce((s, v) => s + v, 0),"
+                  "/^(D|BULL)/.test(r[r.length - 1])]; })))")
+    assert all(total == left and dbl for left, total, dbl in vals)
+
+
+def test_colleague_aims_for_the_out_or_sets_one_up():
+    js = "process.stdout.write(JSON.stringify([[501,3],[100,3],[32,1],[45,3],[61,1],[3,1]].map(([l, d]) => aiTarget(l, d))))"
+    assert _darts(js) == ["T20", "T20", "D16", "5", "T20", "1"]
+
+
+def test_around_the_clock_and_the_caller():
+    js = ("process.stdout.write(JSON.stringify(["
+          "clockDart(1, {n:1}), clockDart(1, {n:2}), clockDart(20, {n:20}), clockDart(25, {n:25}), clockDart(25, {n:20}),"
+          "visitCall(180, false), visitCall(100, false), visitCall(140, false), visitCall(126, false), visitCall(45, false), visitCall(60, true),"
+          "dgSwayAmp(0), dgSwayAmp(1000), dgSwayAmp(2400) > dgSwayAmp(1000)]))")
+    assert _darts(js) == [2, 1, 25, 0, 25, "ONE HUNDRED AND EIGHTY!", "TON!", "140!", "TON 26", "45", "NO SCORE", 16, 3, True]
+
+
+def test_darts_opponent_is_only_called_away_by_a_real_run():
+    ws = [None, {"state": "working"}, {"state": "queued"}, {"state": "hurt"},
+          {"state": "resting", "poi": {"tag": "sofa"}}, {"state": "resting", "poi": {"tag": "darts"}}]
+    out = _darts(f"process.stdout.write(JSON.stringify({json.dumps(ws)}.map(dgGone)))")
+    assert out == ["has left the office", "got called away to a run", "got called away to a run", "had to go",
+                   "wandered off", None]
 
 
 def test_runs_today_counts_since_midnight_and_flags_truncation():
@@ -392,7 +460,7 @@ def test_hover_hint_names_what_a_click_does():
     assert out == ["click: dossier · drag to a desk to run", "click: cancel queued run · or drag off the floor", "click: dossier",
                    "click: dossier", "click: print a test page", "click: check badge reader",
                    "click: re-check sign-in", "click: inspect the frozen call", "click: test the video call",
-                   "click: pet the cat", "click: throw a dart", "click: swap game and call players", "click: Ceefax",
+                   "click: pet the cat", "click: play darts", "click: swap game and call players", "click: Ceefax",
                    "click: open the Assistant board", None]
 
 
@@ -413,15 +481,32 @@ def test_hurt_workers_hurry_on_long_trips_and_limp_near_the_bay():
 
 def test_weather_is_seeded_by_date_and_wetter_in_winter():
     hash_js = _const("hash")
-    odds = _const("RAIN_ODDS")
+    odds = _const("RAIN_ODDS") + _const("SNOW_ODDS")
     js = (f"{hash_js}{odds}{_lift('weatherFor')}const n = (mo) => {{ let r = 0, k = 0;"
           "for (let y = 2024; y < 2030; y++) for (let d = 1; d <= 28; d++) for (let h = 0; h < 24; h += 3) { k++; if (weatherFor(y, mo, d, h) === 'rain') r++; } return r / k; };"
           "process.stdout.write(JSON.stringify([weatherFor(2026, 10, 9, 9), weatherFor(2026, 10, 9, 10), weatherFor(2026, 10, 9, 11),"
           "new Set(Array.from({length: 400}, (_, i) => weatherFor(2026, i % 12, 1 + i % 28, i % 24))).size, n(10), n(6)]))")
     a, b, c, kinds, nov, jul = _node(js)
     assert a == b == c  # stable within a three-hour block
-    assert kinds == 3
+    assert kinds in (3, 4)
     assert nov > jul and 0.3 < nov < 0.65
+
+
+def test_snow_days_are_rare_wintry_and_lie_once_fallen():
+    js = (f"{_const('hash')}{_const('RAIN_ODDS')}{_const('SNOW_ODDS')}{_lift('weatherFor')}"
+          "let lieKey = '', lieVal = false;" + _lift('snowLying') +
+          "const days = (mo) => { let n = 0, k = 0; for (let y = 2000; y < 2040; y++) for (let d = 1; d <= 28; d++) {"
+          " k++; for (let h = 0; h < 24; h += 3) if (weatherFor(y, mo, d, h) === 'snow') { n++; break; } } return n / k; };"
+          "let lie = null; for (let y = 2000; y < 2040 && !lie; y++) for (let d = 1; d <= 28 && !lie; d++) {"
+          " const hs = [0, 3, 6, 9, 12, 15, 18, 21].map((h) => weatherFor(y, 0, d, h)); const first = hs.indexOf('snow');"
+          " if (first > 0) lie = [snowLying(y, 0, d, first * 3 - 1), snowLying(y, 0, d, first * 3), snowLying(y, 0, d, 23), hs.slice(first + 1).every((w) => w !== 'rain')]; }"
+          "process.stdout.write(JSON.stringify({jan: days(0), dec: days(11), jul: days(6), may: days(4), lie}))")
+    r = _node(js)
+    assert r["jul"] == 0 and r["may"] == 0  # never out of season
+    assert 0.02 < r["jan"] < 0.12 and 0 < r["dec"] < r["jan"]  # a few days a winter, not every week
+    before, at, late, no_rain = r["lie"]
+    assert not before and at and late  # it lies from the first fall to the end of the day
+    assert no_rain  # a snow day doesn't flip back to rain
 
 
 def test_dragging_a_worker_arms_run_on_the_ops_floor_or_cancel_off_it():
@@ -826,6 +911,35 @@ def test_seasons_follow_the_uk_calendar_with_easter_computed_per_year():
     assert out["p"] == [1, 4, 6, 0, 0]
     assert out["f"] == [1, 0.35, 0, 1, 0.3, 1, 0]
     assert out["c"] == ["christmas", "xmasafter", "xmasafter", None, "pride"]
+
+
+def test_christmas_jumper_day_is_the_second_friday_of_december_and_swaps_the_shirt():
+    # the second Friday of December for 2026-2029, then the first and third Fridays, a Thursday and a November Friday
+    days = [[2026, 11, 11], [2027, 11, 10], [2028, 11, 8], [2029, 11, 14], [2026, 11, 4], [2026, 11, 18],
+            [2026, 11, 10], [2026, 10, 13]]
+    js = (f"{_lift('jumperDay')}{_lift('layersOf')}{_const('HAIR_BEHIND')}"
+          f"const j={json.dumps(days)}.map(([y,m,d])=>jumperDay(m,d,new Date(Date.UTC(y,m,d)).getUTCDay()));"
+          "const base={body:'f',tone:'Tan',hair:'bob/Chestnut',shirt:'Fern'};"
+          "const l=[layersOf(base),layersOf({...base,jumper:'White',cardigan:'Red'}),layersOf({...base,body:'m',jumper:'Red'})];"
+          "process.stdout.write(JSON.stringify({j,l}))")
+    out = _node(js)
+    assert out["j"] == [True, True, True, True, False, False, False, False]
+    plain, cardi, man = out["l"]
+    assert "shirt-f/Fern" in plain and not any(p.startswith(("jumper", "cardigan")) for p in plain)
+    # the jumper takes the shirt's place and the cardigan sits straight over it, under the head
+    i = cardi.index("jumper-f/White")
+    assert cardi[i + 1] == "cardigan-f/Red" and cardi[i + 2] == "head-f/Tan" and "shirt-f/Fern" not in cardi
+    assert "jumper/Red" in man and not any(p.startswith("cardigan") for p in man)
+
+
+def test_every_jumper_outfit_has_vendored_sheets():
+    out = _node(f"{_const('JUMPERS')}process.stdout.write(JSON.stringify(JUMPERS))")
+    for look in out:
+        for kind in ("jumper", "cardigan"):
+            if kind in look:
+                for f in ("", "-f"):
+                    for anim in ("Idle", "Sitting", "Walk"):
+                        assert (STATIC / "vendor" / "lpc" / f"{kind}{f}" / look[kind] / f"{anim}.png").is_file()
 
 
 def test_friday_the_13th_only_when_no_bigger_theme_and_the_black_cat_crosses_ahead():
@@ -1282,6 +1396,34 @@ def test_no_point_of_interest_is_hidden_in_a_comment():
     assert len(re.findall(r'^poi\("phone",', _source(), re.M)) >= 2
 
 
+def test_side_sofa_sitters_leave_a_seat_between_them():
+    js = (f"{_lift('elbowRoom')}"
+          "const bench = (taken) => taken.map((t, i) => ({bench: 'L', seat: i, taken: t}));"
+          "const free = (pois, id) => pois.filter((p) => !p.taken && elbowRoom(p, pois, id)).map((p) => p.seat);"
+          "const other = {bench: 'R', seat: 1, taken: 'z'};"
+          "process.stdout.write(JSON.stringify({"
+          " empty: free(bench([null, null, null]), 'w'),"
+          " end: free(bench(['a', null, null]), 'w'),"
+          " middle: free(bench([null, 'a', null]), 'w'),"
+          " self: free(bench([null, 'w', null]), 'w'),"
+          " otherBench: free([...bench([null, null, null]), other], 'w'),"
+          " plain: elbowRoom({tag: 'tv'}, bench(['a', 'b', 'c']), 'w')}))")
+    r = _node(js)
+    assert r["empty"] == [0, 1, 2]
+    # someone at one end: only the far end is decent, never the seat beside them
+    assert r["end"] == [2]
+    # someone alone in the middle has the sofa to themselves
+    assert r["middle"] == []
+    # a sitter's own seat doesn't crowd them, and another sofa doesn't count
+    assert r["self"] == [0, 2]
+    assert r["otherBench"] == [0, 1, 2]
+    assert r["plain"] is True
+    # both side sofas use it, and choosePoi honours it
+    src = _source()
+    assert src.count('bench: "L"') == 1 and src.count('bench: "R"') == 1
+    assert "elbowRoom(p, POIS, w.id)" in src
+
+
 def test_sound_is_off_unless_turned_on_and_the_last_bell_rings_longest():
     js = (f"{_const('soundPref')}{_lift('bellVoices')}"
           "process.stdout.write(JSON.stringify({prefs: [null, '', 'off', '1', 'true', 'on'].map(soundPref),"
@@ -1336,3 +1478,43 @@ def test_network_fault_lights_the_rack_only_for_real_network_errors():
     assert r["flash"] == ["#ff4d4d", "#6a2226"]
     assert r["still"] == ["#ff4d4d", "#ff4d4d"]
     assert r["amber"] is None
+
+
+def test_rack_readout_names_real_network_faults_and_self_test_sweeps():
+    js = (f"{_lift('cleanError')}{_const('NET_FAULT')}{_lift('netFault')}{_lift('rackReadout')}"
+          f"{_const('RACK_TEST_MS')}{_lift('rackTestLed')}"
+          "const nickOf = (t) => String((t && (t.nickname || t.id)) || '');"
+          "const whoOf = (w) => nickOf(w.task) || w.id;"
+          "const net = \"Couldn't reach the AI provider; check this computer's internet connection\";"
+          "const mk = (id, state, err) => ({id, state, task: {id, nickname: id.toUpperCase(), last_error: err}});"
+          "const ws = [mk('a', 'hurt', net), mk('b', 'hurt', 'presumed hung'), mk('c', 'resting', net),"
+          " mk('d', 'hurt', net), mk('e', 'hurt', net), mk('f', 'hurt', net)];"
+          "const out = (x) => ({text: x.text, down: x.down.map(w => w.id)});"
+          "process.stdout.write(JSON.stringify({two: out(rackReadout(ws.slice(0, 4), 3)),"
+          " many: rackReadout(ws, 0).text, busy1: rackReadout(ws.slice(1, 3), 1).text,"
+          " quiet: rackReadout([], 0).text, busy: rackReadout([], 6).text,"
+          " sweep: [0, 160, 760].map(t => [0, 1, 5].map(s => rackTestLed(t, s).on)),"
+          " hold: rackTestLed(1000, 4), over: rackTestLed(1500, 0), before: rackTestLed(-5, 0)}))")
+    r = _node(js)
+    # only patients really down with a network fault are named; a hang or an off-shift worker isn't
+    assert r["two"] == {"text": "link down: A, D", "down": ["a", "d"]}
+    assert r["many"] == "link down: A, D, E +1"
+    # with no fault it reads the real desk count, never "the internet is fine"
+    assert r["busy1"] == "server rack · 1 desk busy"
+    assert r["busy"] == "server rack · 6 desks busy"
+    assert r["quiet"] == "server rack · quiet"
+    # the self-test sweeps an amber light down the slots, then holds green, then hands back to normal blinking
+    assert r["sweep"] == [[True, False, False], [False, True, False], [False, False, True]]
+    assert r["hold"] == {"on": True, "col": "#7ee0b5"}
+    assert r["over"] is None and r["before"] is None
+
+
+def test_impostor_switches_exactly_one_distinct_summary():
+    js = _lift("impostorCards") + """
+    const notes = ['one','two','three','four'].map(title => ({title,summary:title+' clue'}));
+    const duplicates = [notes[0], {...notes[0], title:'alias'}, {...notes[0], summary:'other'}];
+    const cards = impostorCards([...duplicates,...notes]);
+    console.log(JSON.stringify([impostorCards(duplicates),cards.map(c=>[c.file.title,c.source.title,c.clue])]));
+    """
+    assert _node(js) == [[], [["one", "one", "one clue"], ["two", "two", "two clue"],
+                             ["three", "four", "four clue"]]]

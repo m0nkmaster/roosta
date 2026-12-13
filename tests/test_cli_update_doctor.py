@@ -120,7 +120,7 @@ def test_failed_update(upgrade, monkeypatch, capsys, problem):
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
     root = tmp_path / "workspace"
-    ws = root / ".roosta"
+    ws = root / ".office"
     ws.mkdir(parents=True)
     (ws / "tasks.yaml").write_text("tasks: []")
     (ws / "connectors.yaml").write_text("connectors: []")
@@ -171,7 +171,7 @@ def test_doctor_saved_then_cwd(workspace, monkeypatch, capsys):
 
 
 def test_malformed_worker_connectors_accounts(workspace, capsys):
-    cfg = workspace / ".roosta"
+    cfg = workspace / ".office"
     (cfg / "tasks.yaml").write_text("tasks:\n- {id: SECRET, skill: absent}\n- {id: SECRET, skill: setup, dir: absent}")
     (cfg / "connectors.yaml").write_text("connectors:\n- {id: bad_SECRET, check: run-SECRET}")
     (cfg / "state").mkdir()
@@ -188,7 +188,7 @@ def test_malformed_worker_connectors_accounts(workspace, capsys):
 
 
 def test_doctor_account_and_lock_drift(workspace, capsys):
-    cfg = workspace / ".roosta"
+    cfg = workspace / ".office"
     skills.manage("fork", "setup", workspace, paths.CORE_SKILLS_DIR)
     state = cfg / "state"
     state.mkdir(exist_ok=True)
@@ -202,7 +202,7 @@ def test_doctor_account_and_lock_drift(workspace, capsys):
 
 
 def test_doctor_refuses_linked_config(workspace, capsys):
-    tasks = workspace / ".roosta/tasks.yaml"
+    tasks = workspace / ".office/tasks.yaml"
     tasks.unlink()
     tasks.symlink_to(workspace.parent / "auth.json")
     assert cli.main(["doctor", "--offline"]) == 1
@@ -250,7 +250,7 @@ def test_workspace_manager_is_never_run(workspace, monkeypatch):
 
 
 def test_doctor_worker_without_an_ai_connection_fails(workspace, capsys):
-    (workspace / ".roosta/tasks.yaml").write_text("tasks: [{id: writer, skill: setup}]")
+    (workspace / ".office/tasks.yaml").write_text("tasks: [{id: writer, skill: setup}]")
     assert cli.main(["doctor", "--offline"]) == 1
     assert "Add an AI connection in Settings" in capsys.readouterr().out
 
@@ -317,12 +317,12 @@ def test_doctor_online_without_package_metadata(workspace, monkeypatch, capsys):
 
 @pytest.mark.parametrize("field,value", [("idle_timeout", ".nan"), ("max_timeout", ".inf"), ("idle_timeout", "-.inf")])
 def test_doctor_rejects_nonfinite_yaml_timeouts(workspace, field, value, capsys):
-    (workspace / ".roosta/tasks.yaml").write_text(f"tasks: [{{id: writer, skill: setup, {field}: {value}}}]")
+    (workspace / ".office/tasks.yaml").write_text(f"tasks: [{{id: writer, skill: setup, {field}: {value}}}]")
     assert cli.main(["doctor", "--offline"]) == 1
     assert f"Correct {field}" in capsys.readouterr().out
 
 
 def test_doctor_warns_that_retired_push_flags_grant_nothing(workspace, capsys):
-    (workspace / ".roosta/tasks.yaml").write_text("tasks: [{id: writer, skill: setup, allow_git_push: true}]")
+    (workspace / ".office/tasks.yaml").write_text("tasks: [{id: writer, skill: setup, allow_git_push: true}]")
     cli.main(["doctor", "--offline"])
     assert "allow_git_push and push_on_schedule are ignored" in capsys.readouterr().out

@@ -47,7 +47,7 @@ Download the DMG for your Mac from [GitHub Releases](https://github.com/m0nkmast
 
 Releases are **self-signed and not notarised by Apple**. If macOS blocks a download you trust, go to **System Settings → Privacy & Security → Open Anyway** for Roosta and confirm.
 
-On first launch, Roosta uses your configured workspace or creates `~/workspace`. If it finds an existing folder of documents or a compatible older setup there, it asks before adopting or migrating it. To update, quit Roosta and replace the app in Applications with the new copy. Your workspace lives outside the app.
+On first launch, Roosta uses your configured workspace or creates `~/workspace`. It asks before adopting a non-empty folder. When upgrading an existing workspace, quit the app and stop its runner, add `.office/state/` to the workspace’s `.gitignore`, then manually rename `.roosta/` to `.office/`. If both directories exist, stop and inspect them rather than merging. Update any workspace-local scripts or skills that reference the old path. There is no automatic migration. To update, quit Roosta and replace the app in Applications with the new copy. Your workspace lives outside the app.
 
 ### Set up your office
 
@@ -96,7 +96,7 @@ including worker 1:1s and document chats. Close or snooze inbox items without lo
 conversation. Archiving a chat hides it rather than deleting it: use Undo or restore it
 from **Settings → Recently closed chats**. A new message brings it back too.
 
-- **Commands:** open Commands in the header, or press `/` outside a text field, to
+- Press `/` outside a text field to
   start a chat, run a worker, refresh the board or a project, or open a page or document.
   A project refresh writes a derived overview without rewriting your authored notes.
 - **Use a skill once:** type `/` at the start of a chat message, choose a skill and
@@ -170,7 +170,7 @@ Your office's knowledge lives in a local folder of Markdown files: your profile,
   CONTEXT.md TOOLS.md  # your domain and your tools
   projects/ notes/ drafts/ analysis/ templates/
   .agents/skills/      # your custom skills (.claude/skills points here)
-  .roosta/
+  .office/
     skill-extensions/  # additive instructions for installed skills
     skill-forks/       # explicitly pinned skill trees
     tasks.yaml         # the schedule

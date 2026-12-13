@@ -921,6 +921,14 @@ function rackLed(fault, since, s, k, reduced, now) {
     if (k === 2) return { on: true, col: reduced || Math.floor(now / 450) % 2 === 0 ? "#ff4d4d" : "#6a2226" };
     return null;
 }
+// Clicking a healthy rack runs a world-only self-test (since = ms since the click): an amber light sweeps down the
+// six slots, then every light holds green before the normal blinking resumes. Returns null outside the test.
+const RACK_TEST_MS = 1500;
+function rackTestLed(since, s) {
+    if (since < 0 || since >= RACK_TEST_MS) return null;
+    if (since < 900) return { on: s === Math.floor(since / 150), col: "#ffd166" };
+    return { on: true, col: "#7ee0b5" };
+}
 function drawRack(x, y, idx, now) {
     ctx.fillStyle = "#4a4860";
     ctx.fillRect(x, y, 22, 5);
@@ -945,7 +953,7 @@ function drawRack(x, y, idx, now) {
                 hash(idx + ":" + s + ":" + k + ":" + Math.floor(now / (rate * (1 + k * 0.6) + s * 13))) >
                 (busy ? 0.3 : 0.75);
             let col = k === 2 && (counts.hurt || counts.locked) ? "#ff4d4d" : k === 1 ? "#ffd166" : "#7ee0b5";
-            const r = rackLed(!!netOut, now - rackReboot, s, k, REDUCED, now);
+            const r = rackLed(!!netOut, now - rackReboot, s, k, REDUCED, now) || (!netOut && rackTestLed(now - rackTest, s));
             if (r) {
                 on = r.on;
                 col = r.col;
@@ -957,6 +965,11 @@ function drawRack(x, y, idx, now) {
     ctx.fillStyle = "#0b0a10";
     ctx.fillRect(x + 1, y + 44, 3, 2);
     ctx.fillRect(x + 18, y + 44, 3, 2);
+    if (idx === 1 && hovered === "rack") {
+        ctx.strokeStyle = netOut ? "#ff6b6bcc" : "#ffffffaa";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x - 24.5, y - 0.5, 47, 47);
+    }
 }
 const arcadePlayer = (a) => {
     const p = POIS.find((q) => q.arcade === a);

@@ -25,7 +25,7 @@ from roosta.chat import ConversationHistoryStore, extract_marker, is_general_cha
 from roosta.chat_items import GENERAL_CHAT_ITEM, HIRE_CHAT_PREFIX
 
 log = logging.getLogger(__name__)
-STATE = ".roosta/state/ai-connections/telegram.json"
+STATE = ".office/state/ai-connections/telegram.json"
 SERVICE = "Roosta Telegram"
 CHECKPOINT_LIMIT = 64 * 1024  # Includes up to 4096 JSON-escaped Telegram characters.
 OFFSET_EXPIRY = 2 * 86400
@@ -159,7 +159,7 @@ def command(action, workspace: Path, user: int | None):
     workspace = workspace.expanduser().resolve()
     try:
         path = skills.local(workspace, STATE)
-        if not (workspace / ".roosta").is_dir():
+        if not (workspace / ".office").is_dir():
             print("Choose an initialised Roosta workspace with --workspace.")
             return 1
         if action == "status":
@@ -186,7 +186,7 @@ def command(action, workspace: Path, user: int | None):
                     if claimed and ("pending" not in record or "switch_failed" not in record):
                         raise ValueError("Incomplete Telegram checkpoint")
                     if record.get("pending") is not None:
-                        history = ConversationHistoryStore(".roosta/state/assistant/chat-history.json", workspace=workspace)
+                        history = ConversationHistoryStore(".office/state/assistant/chat-history.json", workspace=workspace)
                         asyncio.run(State.load(path).recover(history, path))
                     store = ai_connections._keyring()
                     key = account(workspace, user)

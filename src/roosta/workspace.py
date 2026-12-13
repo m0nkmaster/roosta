@@ -322,8 +322,8 @@ def markdown_path(raw) -> str | None:
         or any(part.lower() == "private" for part in path.parts)
     ):
         return None
-    if path.parts[0].lower() == ".roosta":
-        if path.parts[:2] != (".roosta", "engineer") or not is_workspace_config(path.parts):
+    if path.parts[0].lower() == ".office":
+        if path.parts[:2] != (".office", "engineer") or not is_workspace_config(path.parts):
             return None
     return path.as_posix()
 
@@ -333,11 +333,11 @@ SOURCE_SUFFIXES = {".html", ".txt", ".json", ".yaml", ".yml", ".csv"}
 
 
 def is_workspace_config(parts: tuple[str, ...]) -> bool:
-    """A file in the user's `.roosta/` config, never its runtime `state/` or a nested dotfile."""
+    """A file in the user's `.office/` config, never its runtime `state/` or a nested dotfile."""
     lowered = [part.lower() for part in parts]
     return (
         len(lowered) >= 2
-        and lowered[0] == ".roosta"
+        and lowered[0] == ".office"
         and lowered[1] != "state"
         and not any(part.startswith(".") for part in lowered[1:])
     )
@@ -357,7 +357,7 @@ def _resolve_workspace_file(raw_path, root: Path | None, allowed) -> Path:
         raise ValueError("invalid document path")
     workspace = (root or paths.WORKSPACE).resolve()
     # SECURITY-REVIEW: the path comes from a request. It must pass `allowed` both as given and
-    # once resolved, so a symlink cannot reach `.roosta/state`, `private/`, a dotfile or another type.
+    # once resolved, so a symlink cannot reach `.office/state`, `private/`, a dotfile or another type.
     target = (workspace / path).resolve()
     try:
         relative = target.relative_to(workspace)
@@ -376,7 +376,7 @@ def resolve_workspace_markdown(raw_path: str, root: Path | None = None) -> Path:
 
 
 def resolve_workspace_text(raw_path: str, root: Path | None = None) -> Path:
-    """Resolve a workspace Markdown document, an allowlisted plain-text file, or `.roosta/` config."""
+    """Resolve a workspace Markdown document, an allowlisted plain-text file, or `.office/` config."""
     return _resolve_workspace_file(raw_path, root, lambda p: p.suffix.lower() in SOURCE_SUFFIXES | {".md"}
                                    and _viewable_parts(p.parts))
 

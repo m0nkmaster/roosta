@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="frame-src 'self'">
+<title>Roosta</title>
+<link rel="icon" href="/static/favicon.png">
+<style>html,body,iframe{width:100%;height:100%;margin:0;border:0;display:block}</style>
+</head><body>
+<iframe name="roosta-dashboard" title="Roosta dashboard" allowfullscreen></iframe>
+<script>
+  const dashboard = document.querySelector('iframe');
+  window.roostaVoice = navigator.mediaDevices && window.BroadcastChannel && import('/static/voice.js');
+  dashboard.addEventListener('load', () => {
+    const page = dashboard.contentWindow;
+    if (!dashboard.contentDocument || page.location.origin !== location.origin) return;
+    const syncAddress = () => {
+      if (location.href !== page.location.href) history.replaceState(null, '', page.location.href);
+    };
+    const syncTitle = () => { document.title = page.document.title || 'Roosta'; };
+    syncAddress();
+    syncTitle();
+    page.navigation?.addEventListener('currententrychange', syncAddress);
+    page.addEventListener('hashchange', syncAddress);
+    const title = page.document.querySelector('title');
+    if (title) new MutationObserver(syncTitle).observe(title, {childList: true, subtree: true, characterData: true});
+    page.document.addEventListener('click', event => {
+      const link = event.target.closest?.('a[href]');
+      if (!link) return;
+      if (link.origin === location.origin && ['_top', '_parent'].includes(link.target)) link.target = '_self';
+      if (!link.target && link.origin !== location.origin) link.target = '_top';
+    }, true);
+    if (document.activeElement === document.body) dashboard.focus();
+  });
+  if (location.pathname === '/static/voice.html') location.replace('/assistant');
+  else dashboard.src = location.href;
+</script>
+</body></html>

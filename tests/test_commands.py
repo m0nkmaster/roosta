@@ -54,7 +54,7 @@ def test_catalogue_explicit_sources_and_normal_precedence(catalogue):
     assert 'PAUSE/sender' in selected['voice'] and 'Do not create a schedule' in selected['voice']
     assert skills.find_skill_files('research', workspace, workspace, core)[0] == local
     assert any(s['name'] == 'user-only' for s in rows)
-    assert not (workspace / '.roosta/tasks.yaml').exists()
+    assert not (workspace / '.office/tasks.yaml').exists()
 
 
 def test_core_and_fork_owners_stay_canonical(catalogue):
@@ -254,7 +254,7 @@ def test_invocation_api_validation_duplicate_activation_and_origin(catalogue, mo
             assert item['id'] == body['item_id']
             assert item['invoked_skill']['path'] == choice['path']
             assert 'External writes must pause for approval' in item['voice']
-            assert not (workspace / '.roosta/tasks.yaml').exists()
+            assert not (workspace / '.office/tasks.yaml').exists()
             # Inline skills are a one-turn route in an existing chat, not a new conversation.
             existing_body = {**body, 'item_id': existing, 'message': 'Use our earlier context'}
             responses = await asyncio.gather(*(client.post('/api/board/chat', json=existing_body) for _ in range(2)))

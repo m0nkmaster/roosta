@@ -21,7 +21,7 @@ shell is in `desktop/`. Change this checkout, not a user's workspace.
 - Preserve resolved-symlink validation, attachment limits, Markdown sanitisation
   and sender-action validation. Workspace paths and model output are untrusted.
 - A worker is a skill on a schedule: UI says **worker** and names its skill;
-  code/API/YAML say **task**. Schedules belong only in `.roosta/tasks.yaml`.
+  code/API/YAML say **task**. Schedules belong only in `.office/tasks.yaml`.
   Display statuses as `idle`, `queued`, `running`, `success`, `error`, `blocked`,
   `auth failed`, `interrupted`; `kind` describes what ran, not its verdict.
 - Chats use stable item IDs, not project IDs. Closing a card or losing its feed
@@ -44,7 +44,7 @@ Update the owning reference when behaviour changes. [Development](docs/developme
 contains the code map, validation details and review approach; [README.md](README.md)
 covers use. Track work in [GitHub Issues](https://github.com/m0nkmaster/roosta/issues).
 The roosta-engineer's feedback/delivery log belongs in the maintainer's workspace
-`.roosta/engineer/`, never this repo.
+`.office/engineer/`, never this repo.
 
 ## Checks
 

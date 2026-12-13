@@ -81,7 +81,7 @@ def telegram_date(monkeypatch):
 
 
 def test_cli_binding_secret_and_runner_lock(tmp_path, monkeypatch, capsys, telegram_date):
-    (tmp_path / ".roosta").mkdir()
+    (tmp_path / ".office").mkdir()
     keyring = Mock()
     keyring.get_password.side_effect = [None, "123:fixture"]
     monkeypatch.setattr(tg.ai_connections, "_keyring", lambda: keyring)
@@ -110,7 +110,7 @@ def test_cli_binding_secret_and_runner_lock(tmp_path, monkeypatch, capsys, teleg
 
 
 def test_configure_preserves_existing_credential(tmp_path, monkeypatch, telegram_date, capsys):
-    (tmp_path / ".roosta").mkdir()
+    (tmp_path / ".office").mkdir()
     key = tg.account(tmp_path, 42)
     store = Mock()
     store.get_password.return_value = "123:original"
@@ -129,7 +129,7 @@ def test_configure_preserves_existing_credential(tmp_path, monkeypatch, telegram
 
 @pytest.mark.parametrize("stored", [False, True])
 def test_configure_rolls_back_interrupted_credential_write(tmp_path, monkeypatch, telegram_date, stored):
-    (tmp_path / ".roosta").mkdir()
+    (tmp_path / ".office").mkdir()
     tokens = {}
     path = tmp_path / tg.STATE
 
@@ -151,7 +151,7 @@ def test_configure_rolls_back_interrupted_credential_write(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("stop_at", ["getMe", "before_install", "installed", "rollback"])
 def test_disconnect_after_abrupt_configure_exit(tmp_path, monkeypatch, stop_at):
-    (tmp_path / ".roosta").mkdir()
+    (tmp_path / ".office").mkdir()
     check = """
 import os, signal, sys
 from pathlib import Path
@@ -239,7 +239,7 @@ def test_cli_disconnect_recovers_new_using_target_ai_setup(tmp_path, target_read
     caller.mkdir()
     account_id = "a" * 32
     ready = target if target_ready else caller
-    paths.write_json(ready / ".roosta/state/ai-connections.json", {
+    paths.write_json(ready / ".office/state/ai-connections.json", {
         "default": account_id,
         "connections": [{"id": account_id, "provider": "cursor", "connected": True}],
     })
@@ -260,7 +260,7 @@ with patch("keyring.get_keyring", return_value=store):
     subprocess.run([sys.executable, "-c", check], cwd=caller, check=True,
                    env={**os.environ, "ROOSTA_WORKSPACE": str(caller), "PATH": str(caller)})
     assert not (target / tg.STATE).exists()
-    history = chat.ConversationHistoryStore(target / ".roosta/state/assistant/chat-history.json")
+    history = chat.ConversationHistoryStore(target / ".office/state/assistant/chat-history.json")
     assert [row["text"] for row in history.read(proposed)] == ([tg.NEW_CHAT] if target_ready else [])
 
 
@@ -281,7 +281,7 @@ def test_disconnect_preserves_pending_message_if_history_needs_repair(tmp_path, 
     state.pending = {"item": item, "text": "recover me", "message_id": 109}
     path = tmp_path / tg.STATE
     paths.write_json(path, asdict(state))
-    transcript = tmp_path / ".roosta/state/assistant/chat-history.json"
+    transcript = tmp_path / ".office/state/assistant/chat-history.json"
     transcript.parent.mkdir()
     transcript.write_text("{")
     assert tg.command("disconnect", tmp_path, None) == 1
@@ -303,7 +303,7 @@ def test_startup_preserves_claim_when_history_parent_becomes_linked(tmp_path, se
     path = workspace / tg.STATE
     paths.write_json(path, asdict(state))
     checkpoint = path.read_bytes()
-    history = workspace / ".roosta/state/assistant/chat-history.json"
+    history = workspace / ".office/state/assistant/chat-history.json"
     outside = tmp_path / "outside"
     outside.mkdir()
     transcript = outside / history.name
@@ -566,7 +566,7 @@ def test_mismatched_pending_claim_blocks_recovery(tmp_path, binding, other_item,
     state = tg.State(42, 1, 10, 1, selected, {"item": target, "text": "hello", "message_id": pending_id},
                      last_private_update=9, last_private_message=109)
     paths.write_json(path, asdict(state))
-    transcript = tmp_path / ".roosta/state/assistant/chat-history.json"
+    transcript = tmp_path / ".office/state/assistant/chat-history.json"
     history = chat.ConversationHistoryStore(transcript)
     history.append(target, "user", "hello", telegram_message_key=state.message_key)
     checkpoint, original = path.read_bytes(), transcript.read_bytes()
@@ -601,7 +601,7 @@ def test_damaged_claim_blocks_restart_and_disconnect(tmp_path, binding, monkeypa
         del record[damage]
     path = tmp_path / tg.STATE
     paths.write_json(path, record)
-    transcript = tmp_path / ".roosta/state/assistant/chat-history.json"
+    transcript = tmp_path / ".office/state/assistant/chat-history.json"
     history = chat.ConversationHistoryStore(transcript)
     history.append(state.item, "user", "existing conversation")
     checkpoint, original = path.read_bytes(), transcript.read_bytes()
@@ -1512,7 +1512,7 @@ def test_bot_api_transport_redacts_token_and_preserves_other_http_logs(caplog):
 
 def test_disconnect_after_workspace_move(tmp_path, monkeypatch, capsys, telegram_date):
     original, moved = tmp_path / "original", tmp_path / "moved"
-    (original / ".roosta").mkdir(parents=True)
+    (original / ".office").mkdir(parents=True)
     entries = {}
     store = Mock()
     store.set_password.side_effect = lambda service, key, token: entries.update({(service, key): token})
@@ -1531,7 +1531,7 @@ def test_disconnect_after_workspace_move(tmp_path, monkeypatch, capsys, telegram
 
 @pytest.mark.parametrize("skew", [86400, -86400])
 def test_first_message_after_configure_passes_date_cutoff(tmp_path, monkeypatch, telegram_date, skew):
-    (tmp_path / ".roosta").mkdir()
+    (tmp_path / ".office").mkdir()
     clock = Mock()
     clock.time.return_value = 100 + skew
     clock.monotonic.return_value = 37.25

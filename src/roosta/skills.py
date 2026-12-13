@@ -13,9 +13,9 @@ from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
 
 IGNORED = {".DS_Store", "__pycache__"}
-FORKS = ".roosta/skill-forks"
-EXTENSIONS = ".roosta/skill-extensions"
-ARCHIVE = ".roosta/skill-archive"
+FORKS = ".office/skill-forks"
+EXTENSIONS = ".office/skill-extensions"
+ARCHIVE = ".office/skill-archive"
 BASE = ".roosta-fork-base"
 
 
@@ -104,7 +104,7 @@ def names(root: Path) -> list[str]:
 
 def legacy_records(workspace: Path) -> dict:
     try:
-        lock = local(workspace, ".roosta/skills.lock.json")
+        lock = local(workspace, ".office/skills.lock.json")
         data = json.loads(read_small(lock))
     except (ValueError, OSError, RuntimeError):
         return {}
@@ -128,7 +128,7 @@ def archive(source: Path, workspace: Path, group: str) -> Path:
 @contextmanager
 def ownership_lock(workspace: Path, name: str, *, wait: bool):
     """OS locks are released on close, including when a process crashes."""
-    path = local(workspace, f".roosta/state/{name}.lock")
+    path = local(workspace, f".office/state/{name}.lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as stream:
         if os.name == "nt":
@@ -157,20 +157,20 @@ POINTER = ("# Roosta operating model\n\n"
 
 
 def refresh_pointer(workspace: Path) -> None:
-    target = local(workspace, ".roosta/operating-model.md")
+    target = local(workspace, ".office/operating-model.md")
     if target.exists():
         old = read_small(target).replace(b"\r\n", b"\n")
         if old == POINTER.encode():
             return
         if hashlib.sha256(old).hexdigest() not in LEGACY_MODELS:
-            raise ValueError("Review customised .roosta/operating-model.md; use roosta skills instructions.")
+            raise ValueError("Review customised .office/operating-model.md; use roosta skills instructions.")
         archive(target, workspace, "model")
     install_pointer(workspace)
 
 
 def install_pointer(workspace: Path) -> None:
     """Publish fresh standalone instructions only where no operating model exists."""
-    target = local(workspace, ".roosta/operating-model.md")
+    target = local(workspace, ".office/operating-model.md")
     # A crash between the archive and publication leaves the backup and is retried at startup.
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as stream:
         tmp = Path(stream.name)
@@ -215,7 +215,7 @@ def migrate(core: Path, workspace: Path) -> list[str]:
         except (OSError, ValueError, RuntimeError) as exc:
             changes.append(str(exc))
         # Decisions belong to forks present before migration. A restored legacy tree is a new fork.
-        for decision in owned_entries(workspace, ".roosta/skill-decisions", changes):
+        for decision in owned_entries(workspace, ".office/skill-decisions", changes):
             name = decision.name
             if not valid_name(name):
                 continue
@@ -264,7 +264,7 @@ def _manage(action: str, name: str, workspace: Path, core: Path) -> Path:
                 group = "forks" if (core / name / "SKILL.md").is_file() else "retired"
                 return archive(fork, workspace, group)
         except BlockingIOError:
-            pending = local(workspace, Path(".roosta/skill-decisions") / name)
+            pending = local(workspace, Path(".office/skill-decisions") / name)
             pending.parent.mkdir(exist_ok=True)
             pending.touch()
             return pending
@@ -286,7 +286,7 @@ def _manage(action: str, name: str, workspace: Path, core: Path) -> Path:
         shutil.copytree(core / name, copy, ignore=shutil.ignore_patterns(*IGNORED))
         (copy / BASE).write_text(tree_hash(core / name), encoding="ascii")
         # A previous interrupted archive must never apply to a newly created fork.
-        local(workspace, Path(".roosta/skill-decisions") / name).unlink(missing_ok=True)
+        local(workspace, Path(".office/skill-decisions") / name).unlink(missing_ok=True)
         copy.rename(fork)
     return fork
 
@@ -301,7 +301,7 @@ def fork_status(name: str, core: Path, workspace: Path, records: dict) -> str:
     if not local(folder, "SKILL.md").is_file():
         raise ValueError(f"Missing SKILL.md in {folder}")
     tree_files(folder)
-    if local(workspace, Path(".roosta/skill-decisions") / name).exists():
+    if local(workspace, Path(".office/skill-decisions") / name).exists():
         return "will be archived on restart"
     if not (core / name / "SKILL.md").is_file():
         return "retired from core"
@@ -359,9 +359,9 @@ def status(core: Path, workspace: Path) -> dict:
                 if group != "retired" or entry.name in installed:
                     review.setdefault(entry.name, []).append(str(entry.relative_to(workspace)))
     try:
-        pointer = local(workspace, ".roosta/operating-model.md")
+        pointer = local(workspace, ".office/operating-model.md")
         if pointer.exists() and read_small(pointer) != POINTER.encode():
-            problems.append("Review .roosta/operating-model.md and move local preferences into AGENTS.md.")
+            problems.append("Review .office/operating-model.md and move local preferences into AGENTS.md.")
     except (ValueError, OSError, RuntimeError) as exc:
         problems.append(str(exc))
     return {"core": sorted(installed - forks.keys()), "forks": forks, "extensions": sorted(extensions),

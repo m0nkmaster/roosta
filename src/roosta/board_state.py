@@ -1,7 +1,7 @@
 """The board's own memory: closed, parked, first-seen and merged cards, plus reminders.
 
 Kept apart from chats, so the board works whether or not an AI connection can run.
-Each store is one JSON file in the gitignored `.roosta/state/assistant/` folder. Reads
+Each store is one JSON file in the gitignored `.office/state/assistant/` folder. Reads
 tolerate a missing or damaged file; writes are atomic.
 """
 

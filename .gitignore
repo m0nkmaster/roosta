@@ -6,6 +6,7 @@ dist/
 *.egg-info/
 # Runtime state if the runner or tests ever use the repo as a workspace
 /.roosta/
+/.office/
 cache/
 desktop/node_modules/
 desktop/dist/

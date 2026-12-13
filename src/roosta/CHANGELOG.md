@@ -2,6 +2,16 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.28.0 - 2026-12-13
+
+- Play five After Hours games in the Office and review suggestions as unsent Assistant drafts.
+- Keep voice calls connected while navigating the dashboard. The chat model picker shows recent models first for each account. Use `/` outside a text field to open commands.
+
+## 0.27.0 - 2026-12-13
+
+- Live voice calls are available from the header with a user-configured Azure Realtime deployment. The Office also gains winter outfits, snow and an interactive server rack.
+- Workspace settings and state now live in `.office/`. Stop the app and runner, ignore `.office/state/` in your workspace Git configuration, then manually rename `.roosta/` to `.office/` before restarting. No automatic migration.
+
 ## 0.26.4 - 2026-12-08
 
 - Chat shows the last reported background tool when available and how long a reply has gone without a progress update.

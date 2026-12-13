@@ -4,7 +4,7 @@ Use the independent cursors and gap rules in `checkpoints.md`. Never infer that 
 
 ## AI conversations (the baseline, always available)
 
-The bundled helper reads genuine interactive sessions from OpenCode, Cursor, Claude Code and the Assistant's `.roosta/state/assistant/chat-history.json`, while excluding subagents, scheduled Roosta runs (matched by `BG_PHRASES` in `sessions.py`) and trivial sessions:
+The bundled helper reads genuine interactive sessions from OpenCode, Cursor, Claude Code and the Assistant's `.office/state/assistant/chat-history.json`, while excluding subagents, scheduled Roosta runs (matched by `BG_PHRASES` in `sessions.py`) and trivial sessions:
 
 ```bash
 # Run from the workspace.
@@ -22,7 +22,7 @@ Assistant history uses each conversation’s latest message timestamp, falling b
 
 ## Connected chat and email
 
-Learn from whatever chat or email connectors the workspace has (`.roosta/connectors.yaml`, `TOOLS.md`). Skip this section entirely when there are none: AI conversations alone are a complete pass.
+Learn from whatever chat or email connectors the workspace has (`.office/connectors.yaml`, `TOOLS.md`). Skip this section entirely when there are none: AI conversations alone are a complete pass.
 
 For each connected source:
 

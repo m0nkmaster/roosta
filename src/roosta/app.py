@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 
+import httpx
 import uvicorn
 from fastapi.encoders import jsonable_encoder
 from fastapi import FastAPI, Request, Depends, HTTPException, Query
@@ -26,7 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from roosta import attachments, commands, document_editor, teams, telegram, telegram_commands, updates
+from roosta import attachments, commands, document_editor, teams, telegram, telegram_commands, updates, voice
 from roosta import connectors as connectors_mod
 from roosta import cli, paths, profile, skills
 from roosta import __version__
@@ -244,6 +245,13 @@ class NoCacheHtmlMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         path = request.url.path
         if path == "/" or path.startswith(("/runner", "/assistant", "/pulse", "/constellation", "/document", "/workspace", "/office", "/settings", "/changelog", "/pages")):
+            # The top document holds the call. Frame navigation loads the regular dashboard pages.
+            if (request.method == "GET" and request.headers.get("sec-fetch-dest") == "document"
+                    and response.status_code == 200 and response.headers.get("content-type", "").startswith("text/html")
+                    and voice.config()):
+                canonical = response.headers.get("Content-Location")
+                response = FileResponse(paths.STATIC_DIR / "voice.html",
+                                        headers={"Content-Location": canonical} if canonical else None)
             response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
             response.headers["Pragma"] = "no-cache"
         elif path.startswith("/static/") and path.endswith((".css", ".js")):
@@ -372,7 +380,7 @@ async def api_settings_workspace_set(body: dict):
     git = body.get("git", True) is not False
     message = ""
     if action == "select":
-        if not (target / ".roosta").is_dir():
+        if not (target / ".office").is_dir():
             return ai_settings_result(
                 {"error": f"{target} is not a Roosta workspace. Create or adopt it instead."}, 400)
         cli.remember_workspace(target)
@@ -520,7 +528,9 @@ async def api_ai_chat_choice(item_id: str):
         accounts = [{"id": c["id"], "label": c.get("label"), "provider": c["provider"],
                      "service": ai_connections.PROVIDERS[c["provider"]]["label"],
                      "connected": bool(c.get("connected"))} for c in data["connections"]]
-        return ai_settings_result({"choice": chat_router.sessions.choice(item_id), "accounts": accounts,
+        choice = chat_router.sessions.choice(item_id)
+        return ai_settings_result({"choice": choice, "accounts": accounts,
+                                   "recent_models": chat_router.sessions.recent_models(choice["connection"]),
                                    "default": data.get("default"), "default_choice": data.get("model_choice", {})})
     except ValueError as exc:
         return ai_settings_result({"error": str(exc)}, 400)
@@ -552,6 +562,7 @@ async def api_ai_set_chat_choice(body: dict):
         if body.get("previous") != sessions.choice(item):
             return ai_settings_result({"error": "The chat selection changed. Review it and try again."}, 409)
         sessions.configure(item, connection, model, effort)
+        sessions.remember_model(connection, selected["provider"], model)
         return ai_settings_result({"choice": sessions.choice(item)})
     except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
         return ai_settings_result({"error": str(exc)}, 400)
@@ -946,7 +957,7 @@ async def api_workspace_files(glob: str = "**/*.md"):
 
 @app.get("/api/pages/{name}/data/{file}")
 async def api_page_data(name: str, file: str):
-    """JSON a scheduled skill wrote for a page, from .roosta/state/pages/<name>/<file>."""
+    """JSON a scheduled skill wrote for a page, from .office/state/pages/<name>/<file>."""
     if not pages.PAGE_NAME.fullmatch(name) or not file.endswith(".json"):
         return JSONResponse({"error": "not found"}, status_code=404)
     target = pages.contained(pages.PAGE_DATA_DIR / name, file)
@@ -1696,6 +1707,23 @@ async def api_pulse():
             for item in active_items if item.get("project_ref") or item.get("documents")
         ],
     ))
+
+
+@app.get("/api/voice")
+async def api_voice():
+    return {"available": voice.config() is not None}
+
+
+@app.post("/api/voice/session", dependencies=[Depends(local_ai_settings)])
+async def api_voice_session():
+    """Short-lived Realtime credentials for the header's live voice call."""
+    try:
+        return JSONResponse(await voice.session(), headers={"Cache-Control": "no-store"})
+    except LookupError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        logging.getLogger(__name__).warning("voice session failed: %s", exc)
+        return JSONResponse({"error": "Couldn't start a voice session with Azure."}, status_code=502)
 
 
 @app.get("/api/projects/{slug}")

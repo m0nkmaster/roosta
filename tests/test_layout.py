@@ -176,7 +176,7 @@ def test_workspace_settings_explains_pinned_core_and_recovery(chrome, tmp_path):
 window.fetch = async () => ({ok: true, json: async () => ({
   managed_by: 'desktop', workspace: '/example/<b>notes</b>', version: '0.17.0',
   skills: {core: ['setup'], extensions: ['setup'], pending: [], problems: [], installed_path: '/installed/skills',
-           review: {actor: ['.roosta/skill-archive/review-claude/actor']},
+           review: {actor: ['.office/skill-archive/review-claude/actor']},
            forks: {actor: 'legacy copy, review against installed core', sender: 'core update available'}, archive: true}
 })});
 new MutationObserver((_, observer) => {
@@ -198,7 +198,7 @@ new MutationObserver((_, observer) => {
                      'Review customisations', 'skill-archive'):
         assert expected in copy["text"]
     assert "/installed/skills/setup/SKILL.md" in copy["ask"]
-    assert "review-claude/actor" in copy["ask"] and ".roosta/skill-forks/sender" in copy["ask"]
+    assert "review-claude/actor" in copy["ask"] and ".office/skill-forks/sender" in copy["ask"]
 
 
 @pytest.mark.parametrize('width', [1280, 390])

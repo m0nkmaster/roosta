@@ -16,12 +16,12 @@ def env(tmp_path, monkeypatch):
     home = tmp_path / 'home'
     home.mkdir()
     workspace = tmp_path / 'active'
-    (workspace / '.roosta').mkdir(parents=True)
+    (workspace / '.office').mkdir(parents=True)
     monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
     monkeypatch.setattr(cli, 'CONFIG_FILE', tmp_path / 'config' / 'roosta.json')
     monkeypatch.setattr(cli, 'preflight', lambda initialise_git: [])
     monkeypatch.setattr(paths, 'WORKSPACE', workspace)
-    monkeypatch.setattr(paths, 'ROOSTA_DIR', workspace / '.roosta')
+    monkeypatch.setattr(paths, 'ROOSTA_DIR', workspace / '.office')
     monkeypatch.setattr(paths, 'PORT', 7667)
     for name in ('ASSISTANT_DESKTOP', 'XPC_SERVICE_NAME', 'INVOCATION_ID'):
         monkeypatch.delenv(name, raising=False)
@@ -67,7 +67,7 @@ def test_get_reports_workspace_address_and_managers(env, client, monkeypatch):
 
 
 def test_settings_identifies_forks_separately_from_installed_core(env, client):
-    fork = env.workspace / ".roosta/skill-forks/actor"
+    fork = env.workspace / ".office/skill-forks/actor"
     fork.mkdir(parents=True)
     (fork / "SKILL.md").write_text("custom")
     report = client.get('/api/settings/workspace').json()['skills']
@@ -84,7 +84,7 @@ def test_settings_endpoints_are_local_only(env):
 
 def test_select_requires_an_absolute_existing_workspace(env, client):
     other = env.tmp / 'other'
-    (other / '.roosta').mkdir(parents=True)
+    (other / '.office').mkdir(parents=True)
     plain = env.tmp / 'plain'
     plain.mkdir()
     relative = client.post('/api/settings/workspace', json={'action': 'select', 'path': 'notes'})
@@ -109,7 +109,7 @@ def test_create_and_adopt_use_roosta_init(env, client):
     target = env.tmp / 'fresh'
     created = client.post('/api/settings/workspace', json={'action': 'create', 'path': str(target), 'git': False})
     assert created.status_code == 200, created.text
-    assert (target / '.roosta').is_dir() and not (target / '.git').exists()
+    assert (target / '.office').is_dir() and not (target / '.git').exists()
     assert 'workspace ready' in created.json()['message'] and created.json()['restart_required'] is True
     assert saved()['workspace'] == str(target.resolve())
 
@@ -118,9 +118,9 @@ def test_create_and_adopt_use_roosta_init(env, client):
     (full / 'mine.md').write_text('keep')
     refused = client.post('/api/settings/workspace', json={'action': 'create', 'path': str(full), 'git': False})
     assert refused.status_code == 400 and 'already has files' in refused.json()['error']
-    assert not (full / '.roosta').exists()
+    assert not (full / '.office').exists()
     adopted = client.post('/api/settings/workspace', json={'action': 'adopt', 'path': str(full), 'git': False})
-    assert adopted.status_code == 200 and (full / 'mine.md').read_text() == 'keep' and (full / '.roosta').is_dir()
+    assert adopted.status_code == 200 and (full / 'mine.md').read_text() == 'keep' and (full / '.office').is_dir()
     missing = client.post('/api/settings/workspace', json={'action': 'adopt', 'path': str(env.tmp / 'nope'), 'git': False})
     assert missing.status_code == 400
     assert client.post('/api/settings/workspace', json={'action': 'delete', 'path': str(full)}).status_code == 400
@@ -233,7 +233,7 @@ def test_folder_browser_lists_sorted_visible_subfolders(env, client):
     root = env.tmp / 'browse'
     for name in ('beta', 'Alpha', '.hidden', 'gamma'):
         (root / name).mkdir(parents=True)
-    (root / 'gamma' / '.roosta').mkdir()
+    (root / 'gamma' / '.office').mkdir()
     (root / 'file.md').write_text('x')
     (root / 'link').symlink_to(root / 'beta', target_is_directory=True)
     (root / 'broken').symlink_to(root / 'missing', target_is_directory=True)
@@ -262,7 +262,7 @@ def test_folder_browser_keeps_listing_when_a_child_marker_is_unreadable(env, cli
     original = Path.is_dir
 
     def is_dir(path):
-        if path == env.home / 'protected' / '.roosta':
+        if path == env.home / 'protected' / '.office':
             raise PermissionError
         return original(path)
 

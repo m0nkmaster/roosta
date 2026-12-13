@@ -56,7 +56,7 @@ def test_anthropic_and_automatic_routing_cannot_reach_pi(provider, model):
 @pytest.mark.parametrize("obsolete_cli", [False, True])
 def test_worker_invokes_serving_cli(accounts, tmp_path, monkeypatch, provider, obsolete_cli):
     workspace = tmp_path / "selected office"
-    (workspace / ".roosta").mkdir(parents=True)
+    (workspace / ".office").mkdir(parents=True)
     cwd = tmp_path / "worker project"
     cwd.mkdir()
     (cwd / "roosta.py").write_text("raise RuntimeError('wrong package')")
@@ -122,8 +122,8 @@ def test_claude_accounts_have_separate_auth_and_sessions(accounts, tmp_path):
 @pytest.mark.parametrize('profile', ['safe', 'unrestricted'])
 def test_claude_package_and_private_permissions(accounts, tmp_path, monkeypatch, profile):
     office = tmp_path / 'line\nbreak'
-    monkeypatch.setattr(connections, 'CONNECTIONS_DIR', office / '.roosta/accounts')
-    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', office / '.roosta/runtimes')
+    monkeypatch.setattr(connections, 'CONNECTIONS_DIR', office / '.office/accounts')
+    monkeypatch.setattr(ai_runtime, 'RUNTIME_ROOT', office / '.office/runtimes')
     account = accounts[0]('anthropic', auth='cli')
     package = tmp_path / 'checkout/src/roosta'
     package.mkdir(parents=True)
@@ -294,7 +294,7 @@ def test_pi_package_and_private_permissions(accounts, tmp_path, monkeypatch, pro
     (package / 'pi_guard.mjs').symlink_to(paths.APP_ROOT / 'pi_guard.mjs')
     monkeypatch.setattr(paths, 'APP_ROOT', package)
     workspace = checkout if editable else tmp_path / 'office'
-    runtime = workspace / '.roosta/runtimes*'
+    runtime = workspace / '.office/runtimes*'
     runtime.mkdir(parents=True)
     sibling = runtime.with_name('runtimes-local')
     sibling.mkdir()
@@ -321,7 +321,7 @@ for (const name of ['skills/setup/SKILL.md', 'skills/setup/references/starter-ta
 }
 for (const tool of ['read', 'edit', 'write']) {
   for (const root of [accounts, runtime, 'core/runtime']) assert(blocked(tool, root + '/data'));
-  assert.equal(blocked(tool, '.roosta/runtimes-local/data'), false);
+  assert.equal(blocked(tool, '.office/runtimes-local/data'), false);
   for (const target of [pkg, 'core/skills/setup/SKILL.md', 'new-file']) {
     assert.equal(blocked(tool, target), tool !== 'read' && editable === 'False');
   }
@@ -360,7 +360,7 @@ def test_pi_engineer_evidence_scan(tmp_path, layout):
 
     workspace = tmp_path / 'office'
     workspace.mkdir()
-    history = workspace / '.roosta/state/assistant/chat-history.json'
+    history = workspace / '.office/state/assistant/chat-history.json'
     history.parent.mkdir(parents=True)
     history.write_text(json.dumps({'chat:fixture': [
         {'role': 'user', 'text': 'Show the worker schedule'},
@@ -1849,7 +1849,7 @@ def onboarding_runtimes(accounts, setup_jobs, tmp_path, monkeypatch):
     monkeypatch.setattr(app.profile, 'load', lambda: app.profile.Profile())
     monkeypatch.setattr(app, 'chat_router', None)
     monkeypatch.setattr(app, 'read_task_list', lambda: [])
-    store = tmp_path / '.roosta/state/ai-connections.json'
+    store = tmp_path / '.office/state/ai-connections.json'
     monkeypatch.setattr(connections, 'CONNECTIONS_FILE', store)
     installed = set()
     monkeypatch.setattr(ai_runtime, 'find', lambda name: f'/mock/{name}' if name in installed else '')

@@ -61,7 +61,7 @@ test("packaged notifications keep the same bundle and signing identity", async (
   assert.equal(signature[signature.indexOf("--sign") + 1], "Assistant Local Notifications");
 });
 
-test("workspace setup asks for migration or adoption and treats Cancel as refusal", async () => {
+test("workspace setup asks for adoption and treats Cancel as refusal", async () => {
   const vm = require("node:vm");
   const main = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
   const promptSource = main.slice(main.indexOf("async function confirmWorkspaceSetup("), main.indexOf("async function initialise("));
@@ -78,11 +78,10 @@ test("workspace setup asks for migration or adoption and treats Cancel as refusa
       return { response };
     } },
   });
-  assert.equal(await confirm({ workspaceDir: "/workspace", migrate: true }), true);
-  assert.equal(dialogs[0].message, "Migrate this workspace to Roosta?");
-  assert.equal(dialogs[0].buttons[0], "Migrate workspace");
+  assert.equal(await confirm({ workspaceDir: "/workspace" }), true);
+  assert.equal(dialogs[0].buttons[0], "Adopt folder");
   response = 1;
-  assert.equal(await confirm({ workspaceDir: "/workspace", migrate: false }), false);
+  assert.equal(await confirm({ workspaceDir: "/workspace" }), false);
   assert.equal(dialogs[1].message, "Adopt this folder as your Roosta workspace?");
   assert.equal(dialogs[1].buttons[0], "Adopt folder");
   assert.equal(dialogs[1].buttons[dialogs[1].cancelId], "Cancel");
@@ -95,7 +94,7 @@ test("missing workspace recovery chooses and remembers an existing Roosta worksp
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "roosta-choose-workspace-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const workspace = path.join(directory, "workspace");
-  fs.mkdirSync(path.join(workspace, ".roosta"), { recursive: true });
+  fs.mkdirSync(path.join(workspace, ".office"), { recursive: true });
   let selected = directory;
   let recoveryMessage = "";
   let saved;
@@ -153,6 +152,26 @@ test("ordinary external navigation only opens HTTP and HTTPS", () => {
   assert.deepEqual(opened, ["https://example.org/", "http://example.org/"]);
 });
 
+test("dashboard destinations use the existing page frame when voice is configured", async () => {
+  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  const code = main.slice(main.indexOf("function loadDashboard("), main.indexOf("function showPage("));
+  const vm = require("node:vm");
+  const base = "http://127.0.0.1:7667";
+  const navigate = vm.runInNewContext(code + "\nloadDashboard", {
+    allowedDashboardUrl: url => new URL(url).origin === base, NO_CACHE_HEADERS: "", console,
+  });
+  const destinations = [];
+  const frame = { name: "roosta-dashboard", url: base + "/assistant", reload: () => destinations.push("reload"),
+    executeJavaScript: async code => vm.runInNewContext(code, {location: {assign: url => destinations.push(url)}}) };
+  const frames = [frame];
+  const window = { webContents: {mainFrame: {frames}, getURL: () => frame.url}, loadURL: url => destinations.push("window " + url) };
+  navigate(window, base + "/settings#updates");
+  navigate(window, frame.url);
+  frames.pop();
+  navigate(window, base + "/runner");
+  assert.deepEqual(destinations, [base + "/settings#updates", "reload", "window " + base + "/runner"]);
+});
+
 test("Keep editing cancels quit before stopping the runner until a close is accepted", async () => {
   const vm = require("node:vm");
   const { EventEmitter } = require("node:events");
@@ -161,12 +180,14 @@ test("Keep editing cancels quit before stopping the runner until a close is acce
   const quitCode = main.slice(main.indexOf('app.on("before-quit"'));
   const app = new EventEmitter();
   const scheduled = [];
-  let stopped = 0, quits = 0, hidden = 0, choice = 0, finishStop;
+  let stopped = 0, quits = 0, hidden = 0, callsEnded = 0, choice = 0, finishStop;
   const context = {
     app, path, __dirname, settings: {}, hardenWindow() {}, saveSettings() {}, clearInterval() {}, pollTimer: 1,
     setImmediate: callback => scheduled.push(callback),
     BrowserWindow: class extends EventEmitter {
-      webContents = new EventEmitter();
+      webContents = Object.assign(new EventEmitter(), {executeJavaScript: async code => {
+        await vm.runInNewContext(code, {window: {roostaVoice: Promise.resolve({hangUp: () => { callsEnded++; }})}});
+      }});
       loadFile() {}
       hide() { hidden++; }
     },
@@ -190,6 +211,8 @@ test("Keep editing cancels quit before stopping the runner until a close is acce
   assert.equal(prevented(win.webContents, "will-prevent-unload"), false);
   assert.equal(prevented(win, "close"), true);
   assert.equal(hidden, 1);
+  await Promise.resolve();
+  assert.equal(callsEnded, 1);
   assert.equal(stopped, 0);
   assert.equal(quits, 0);
 

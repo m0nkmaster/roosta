@@ -11,7 +11,7 @@ One pass = understand the user's world, judge what they need, emit a ranked, de-
 
 ## Hard rules
 
-- Reading is always free: the whole workspace and any connected tool. Write only `.roosta/state/assistant/seen.json`. Never send a message or change external state.
+- Reading is always free: the whole workspace and any connected tool. Write only `.office/state/assistant/seen.json`. Never send a message or change external state.
 - Never dump a process environment (`env`, `printenv`, `ps eww`); it exposes credentials.
 - Write in the language `PROFILE.md` names.
 
@@ -19,13 +19,13 @@ One pass = understand the user's world, judge what they need, emit a ranked, de-
 
 **Fast path (default):** sensors poll their sources on their own schedules. Start from their cache files, rank and re-verify only what you might include, then add one or two proactive cards from `PRIORITIES.md`. Do not re-run a sensor's full sweep. Target under a minute when nothing material changed.
 
-0. **The current board:** run `roosta snapshot board` and read `document.items` and deferred cards in `document.later`. Start your edits from your previous cards in `.roosta/state/cache/assistant.json` → `last_output.details.items`. The board adds setup cards, reminders and sensor feeds separately. On a first run, use the successful snapshot even when there is no cache. Empty active and deferred lists confirm you can start from zero. A failed snapshot and missing, partial or unreadable cache leave the board unknown. If you cannot recover the previous cards, return `status: "error"` with the read failure as the summary and omit `details.items`. See **Merge, don't rebuild**.
+0. **The current board:** run `roosta snapshot board` and read `document.items` and deferred cards in `document.later`. Start your edits from your previous cards in `.office/state/cache/assistant.json` → `last_output.details.items`. The board adds setup cards, reminders and sensor feeds separately. On a first run, use the successful snapshot even when there is no cache. Empty active and deferred lists confirm you can start from zero. A failed snapshot and missing, partial or unreadable cache leave the board unknown. If you cannot recover the previous cards, return `status: "error"` with the read failure as the summary and omit `details.items`. See **Merge, don't rebuild**.
 1. **The workspace:** `PROFILE.md`, `PRIORITIES.md`, and only the `projects/*/README.md` files tied to candidates you are considering.
 2. **Live spot-checks**, only for items you plan to include and only when a feed looks stale or ambiguous: one thread read, one ticket lookup, one calendar peek.
-3. **Every sensor's latest output:** `last_output.details.items` in each `.roosta/state/cache/*.json`. These are current candidates, not messages to resend. Re-verify them, preserve their ids, and include them while they still need the user. Never mint your own card for a chat thread a sensor owns; see [the board contract](references/board-contract.md).
-4. **`.roosta/state/assistant/seen.json`** (create if absent): episodes you surfaced before and roughly when.
-5. **`.roosta/state/assistant/handled.json`:** episodes the user resolved, as `{id: {result, at}}`. Do not re-surface one. A materially new development gets a new `id`. When a feed reuses one id every cycle, a close only suppresses it when its `at` is later than that feed's `last_run`.
-6. **`.roosta/state/assistant/snoozed.json`:** deliberate deferrals as `{id: {until, at}}`. Keep the episode id while deferred; include it only while the topic stays live (the board shows it in Later). At expiry, revalidate before resurfacing.
+3. **Every sensor's latest output:** `last_output.details.items` in each `.office/state/cache/*.json`. These are current candidates, not messages to resend. Re-verify them, preserve their ids, and include them while they still need the user. Never mint your own card for a chat thread a sensor owns; see [the board contract](references/board-contract.md).
+4. **`.office/state/assistant/seen.json`** (create if absent): episodes you surfaced before and roughly when.
+5. **`.office/state/assistant/handled.json`:** episodes the user resolved, as `{id: {result, at}}`. Do not re-surface one. A materially new development gets a new `id`. When a feed reuses one id every cycle, a close only suppresses it when its `at` is later than that feed's `last_run`.
+6. **`.office/state/assistant/snoozed.json`:** deliberate deferrals as `{id: {until, at}}`. Keep the episode id while deferred; include it only while the topic stays live (the board shows it in Later). At expiry, revalidate before resurfacing.
 
 ## Merge, don't rebuild
 
@@ -41,7 +41,7 @@ Drop only on evidence found this pass: a live check, a newer feed, a current `ha
 
 Skills mint ids independently, so two cards can cover one topic: the same thread seen by two watchers, a ticket and the chat about it. The board merges only on exact id, so you resolve these. Compare the whole board every pass and, for each cluster:
 
-- Keep one id: the card the user has already talked on (its id is a key in `.roosta/state/assistant/chat-history.json`), else the owning sensor's id, else the oldest.
+- Keep one id: the card the user has already talked on (its id is a key in `.office/state/assistant/chat-history.json`), else the owning sensor's id, else the oldest.
 - Emit the kept card **rewritten as the synthesis**: the sharpest title, every material fact, the union of useful links, one opening move.
 - Record `details.merges: {"<duplicate-id>": "<kept-id>"}`. The board saves it permanently, so the duplicate's skill keeps refining the kept card.
 

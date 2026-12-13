@@ -60,7 +60,7 @@ def test_snapshot_reads_only_local_runner(resource, monkeypatch, capsys):
 def test_usage_reads_the_running_workspace_over_saved_config(tmp_path, monkeypatch, capsys):
     def workspace_with_events(name, count):
         root = tmp_path / name
-        log = root / ".roosta" / "state" / "cache" / "product-usage.jsonl"
+        log = root / ".office" / "state" / "cache" / "product-usage.jsonl"
         log.parent.mkdir(parents=True)
         log.write_text("".join(
             json.dumps({"at": _now_iso(), "event": "item_opened", "properties": {}}) + "\n"
@@ -94,12 +94,12 @@ def test_init_creates_a_workspace_without_clobbering(tmp_path):
     target = tmp_path / "ws"
     assert cli.init(target, check=False) == 0
     for name in ("AGENTS.md", "PROFILE.md", "PRIORITIES.md", "CONTEXT.md", "TOOLS.md",
-                 ".roosta/tasks.yaml", ".roosta/connectors.yaml", "projects/README.md", ".mcp.json"):
+                 ".office/tasks.yaml", ".office/connectors.yaml", "projects/README.md", ".mcp.json"):
         assert (target / name).is_file(), name
     assert not (target / ".agents/skills/actor").exists()
     assert (target / "CLAUDE.md").resolve() == (target / "AGENTS.md").resolve()
     assert (target / ".claude" / "skills").resolve() == (target / ".agents" / "skills").resolve()
-    assert ".roosta/state/" in (target / ".gitignore").read_text().splitlines()
+    assert ".office/state/" in (target / ".gitignore").read_text().splitlines()
     assert (target / ".git").is_dir()
     import subprocess
     status = subprocess.run(["git", "status", "--porcelain"], cwd=target, capture_output=True, text=True)
@@ -118,13 +118,13 @@ def test_init_refuses_a_full_folder_unless_adopting(tmp_path):
     assert cli.init(tmp_path, check=False) == 1
     assert cli.init(tmp_path, adopt=True, check=False) == 0
     assert (tmp_path / "notes.md").read_text() == "existing"
-    assert (tmp_path / ".roosta" / "tasks.yaml").is_file()
+    assert (tmp_path / ".office" / "tasks.yaml").is_file()
 
 
 def test_core_upgrades_and_extensions_follow_installed_files(tmp_path, monkeypatch):
     core = make_core(tmp_path)
     workspace = tmp_path / "workspace"
-    ws = workspace / ".roosta"
+    ws = workspace / ".office"
     ws.mkdir(parents=True)
     monkeypatch.setattr(paths, "CORE_SKILLS_DIR", core)
     args = ["--workspace", str(workspace)]
@@ -158,7 +158,7 @@ def test_pi_discovers_only_skills_the_prompt_does_not_route(tmp_path, monkeypatc
     (forks / "pinned/SKILL.md").write_text("fork")
     (forks / "broken").mkdir()  # incomplete fork: routed as unavailable, never replaced by a copy
     if linked_forks:
-        (ws / ".roosta").mkdir(parents=True)
+        (ws / ".office").mkdir(parents=True)
         (ws / skills.FORKS).symlink_to(forks)
     for name in ("actor", "pinned", "broken", "custom"):
         (ws / ".agents/skills" / name).mkdir(parents=True)
@@ -181,9 +181,9 @@ def test_pi_discovers_only_skills_the_prompt_does_not_route(tmp_path, monkeypatc
 def test_unverifiable_legacy_trees_survive_including_claude(tmp_path, lock):
     core = make_core(tmp_path)
     ws = tmp_path / "ws"
-    (ws / ".roosta").mkdir(parents=True)
+    (ws / ".office").mkdir(parents=True)
     if lock:
-        (ws / ".roosta/skills.lock.json").write_text(lock)
+        (ws / ".office/skills.lock.json").write_text(lock)
     for group in (".agents", ".claude"):
         skill = ws / group / "skills/actor"
         shutil.copytree(core / "actor", skill)
@@ -192,7 +192,7 @@ def test_unverifiable_legacy_trees_survive_including_claude(tmp_path, lock):
     assert migrate_at_startup(core, ws) == []
     assert (ws / skills.FORKS / "actor/helper.py").read_text() == ".agents"
     assert (ws / skills.ARCHIVE / "review-claude/actor/helper.py").read_text() == ".claude"
-    assert skills.status(core, ws)["review"] == {"actor": [".roosta/skill-archive/review-claude/actor"]}
+    assert skills.status(core, ws)["review"] == {"actor": [".office/skill-archive/review-claude/actor"]}
 
 
 def test_clean_missing_and_retired_legacy_skills(tmp_path):
@@ -204,8 +204,8 @@ def test_clean_missing_and_retired_legacy_skills(tmp_path):
     retired = old.with_name("retired")
     shutil.copytree(shipped, retired)
     records = {name: {"hash": skills.tree_hash(old)} for name in ("actor", "missing", "retired")}
-    (ws / ".roosta").mkdir()
-    (ws / ".roosta/skills.lock.json").write_text(json.dumps({"skills": records}))
+    (ws / ".office").mkdir()
+    (ws / ".office/skills.lock.json").write_text(json.dumps({"skills": records}))
     (shipped / "SKILL.md").write_text("latest")
     shutil.copytree(shipped, core / "missing")
     migrate_at_startup(core, ws)
@@ -215,7 +215,7 @@ def test_clean_missing_and_retired_legacy_skills(tmp_path):
     assert not old.exists() and not old.with_name("missing").exists()
 
 
-@pytest.mark.parametrize("link", [".agents", ".roosta", ".agents/skills/actor/helper.py"])
+@pytest.mark.parametrize("link", [".agents", ".office", ".agents/skills/actor/helper.py"])
 def test_migration_refuses_symlinks_before_touching_their_targets(tmp_path, link):
     core = make_core(tmp_path)
     ws = tmp_path / "ws"
@@ -226,7 +226,7 @@ def test_migration_refuses_symlinks_before_touching_their_targets(tmp_path, link
     source.symlink_to(outside, target_is_directory=True)
     if link.endswith("helper.py"):
         (source.parent / "SKILL.md").write_text("legacy")
-    if link == ".roosta":  # No trustworthy location for workspace runtime metadata.
+    if link == ".office":  # No trustworthy location for workspace runtime metadata.
         with pytest.raises(ValueError, match="linked"):
             migrate_at_startup(core, ws)
     else:
@@ -254,7 +254,7 @@ def test_fresh_init_starts_with_ai_connection_before_workspace_setup(tmp_path):
     """A fresh workspace can connect AI before starting the AI-led interview."""
     ws = tmp_path / "ws"
     assert cli.init(ws, check=False) == 0
-    (ws / ".roosta" / "tasks.yaml").write_text("tasks: []\n")   # no model runs in CI
+    (ws / ".office" / "tasks.yaml").write_text("tasks: []\n")   # no model runs in CI
     port = free_port()
     env = {**os.environ, "HOME": str(tmp_path / "home"), "PATH": str(tmp_path / "empty-bin")}
     proc = subprocess.Popen(
@@ -299,7 +299,7 @@ def test_init_without_git_does_not_invoke_developer_tools(tmp_path, monkeypatch)
         raise AssertionError("desktop init must not invoke Git")
     monkeypatch.setattr(cli.subprocess, "run", unexpected)
     assert cli.init(tmp_path / "desktop", check=False, initialise_git=False) == 0
-    assert (tmp_path / "desktop" / ".roosta" / "tasks.yaml").exists()
+    assert (tmp_path / "desktop" / ".office" / "tasks.yaml").exists()
 
 
 def test_core_skills_have_a_single_source():
@@ -315,7 +315,7 @@ def test_core_skills_have_a_single_source():
 
 def test_start_binds_workspace_and_port_before_loading_paths(tmp_path):
     workspace = tmp_path / "selected"
-    (workspace / ".roosta").mkdir(parents=True)
+    (workspace / ".office").mkdir(parents=True)
     check = """
 import sys
 from pathlib import Path
@@ -342,8 +342,8 @@ def test_clean_primary_and_unknown_secondary_follow_upgrades(tmp_path):
     old = ws / ".claude/skills/actor"
     shutil.copytree(agents, old)
     (old / "SKILL.md").write_text("possibly stale Windows copy")
-    (ws / ".roosta").mkdir()
-    (ws / ".roosta/skills.lock.json").write_text(json.dumps({"skills": {"actor": {"hash": skills.tree_hash(agents)}}}))
+    (ws / ".office").mkdir()
+    (ws / ".office/skills.lock.json").write_text(json.dumps({"skills": {"actor": {"hash": skills.tree_hash(agents)}}}))
     (core / "actor/SKILL.md").write_text("next release")
     migrate_at_startup(core, ws)
     report = skills.status(core, ws)
@@ -356,9 +356,9 @@ def test_clean_primary_and_unknown_secondary_follow_upgrades(tmp_path):
 def test_pointer_refresh_preserves_owner_files(tmp_path, monkeypatch):
     core = make_core(tmp_path)
     ws = tmp_path / "workspace"
-    pointer = ws / ".roosta/operating-model.md"
+    pointer = ws / ".office/operating-model.md"
     pointer.parent.mkdir(parents=True)
-    (ws / "AGENTS.md").write_text("Read .roosta/operating-model.md. My own rules.")
+    (ws / "AGENTS.md").write_text("Read .office/operating-model.md. My own rules.")
     legacy = "# Previously shipped model\n"
     import hashlib
     monkeypatch.setattr(skills, "LEGACY_MODELS", {hashlib.sha256(legacy.encode()).hexdigest()})
@@ -441,7 +441,7 @@ def test_manual_sync_and_adopt_leave_running_legacy_worker_files_in_place(tmp_pa
     helper.parent.mkdir(parents=True)
     helper.write_text("worker still needs this")
     (helper.parent / "SKILL.md").write_text("old worker")
-    config = ws / ".roosta"
+    config = ws / ".office"
     config.mkdir()
     model = config / "operating-model.md"
     model.write_text("existing operating model")
@@ -460,7 +460,7 @@ def test_orphan_archive_decision_does_not_apply_to_restored_legacy_tree(tmp_path
     (original / "local.md").write_text("original")
     archived = skills.manage("use-core", "actor", ws, core)
     # Crash after archiving, before removing the old decision.
-    decision = ws / ".roosta/skill-decisions/actor"
+    decision = ws / ".office/skill-decisions/actor"
     decision.parent.mkdir()
     decision.touch()
     restored = ws / ".agents/skills/actor"
@@ -476,7 +476,7 @@ def test_orphan_archive_decision_does_not_apply_to_restored_legacy_tree(tmp_path
 def test_pointer_symlink_loop_only_blocks_pointer_migration(tmp_path):
     core = make_core(tmp_path)
     ws = tmp_path / "ws"
-    pointer = ws / ".roosta/operating-model.md"
+    pointer = ws / ".office/operating-model.md"
     pointer.parent.mkdir(parents=True)
     pointer.symlink_to(pointer.name)
     migrate_at_startup(core, ws)

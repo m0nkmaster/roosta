@@ -24,7 +24,7 @@ def put(root, path, content='# A document\nSome context.'):
 def test_catalogue_searches_documents_without_hidden_or_runtime_content(tmp_path):
     put(tmp_path, 'projects/example/README.md', '# Example project\nSearchable details.')
     put(tmp_path, 'notes/brief.md')
-    for path in ['private/secret.md', '.git/history.md', '.roosta/state/test.md',
+    for path in ['private/secret.md', '.git/history.md', '.office/state/test.md',
                  'code/repo.md', 'notes/.secret.md', 'cache/cached.md']:
         put(tmp_path, path)
     put(tmp_path, 'notes/plain.txt')

@@ -3,7 +3,7 @@
 [Agent guide](../../AGENTS.md). Read before changing scheduling, task configuration, connector checks or activity.
 Code lives in `src/roosta/scheduler.py` (the runner loop and harness runs), `task_config.py` (the task model and
 `tasks.yaml` loading and edits), `connectors.py` and `app.py` (routes); runtime paths such as `cache/`
-are relative to the workspace's `.roosta/state/`. See [harnesses](harnesses.md) for CLI details.
+are relative to the workspace's `.office/state/`. See [harnesses](harnesses.md) for CLI details.
 
 ## Scheduling and execution
 
@@ -12,7 +12,7 @@ does not require Git or trigger macOS developer-tool installation. CLI init reta
 Git setup by default and stops on a failed Git init or add; `--no-git` only skips repository creation and its initial commit.
 
 `roosta init` installs empty `tasks.yaml` and `connectors.yaml` from the packaged skeleton's
-`.roosta/` directory. Setup then adds the chosen workers and connectors. Keep repository runtime
+`.office/` directory. Setup then adds the chosen workers and connectors. Keep repository runtime
 ignore rules root-anchored so these starter files ship in wheels. Rerunning init restores missing
 files without replacing existing configuration.
 
@@ -121,7 +121,7 @@ supervises its own runner). Tests monkeypatch `cli.CONFIG_FILE`, `Path.home`, `p
 
 ## Connectors and external writes
 
-The runner knows no specific tool. `.roosta/connectors.yaml` lists connectors, re-read whenever it
+The runner knows no specific tool. `.office/connectors.yaml` lists connectors, re-read whenever it
 changes. Each may declare a read-only `check` command (no shell), how to read it (`expect`/`reject`
 dotted JSON paths, else the exit code), the user's `login` command, and `deny` - write-command
 prefixes enforced by the default profile. Unrestricted runs omit Roosta's connector denials. Named connections retain their
@@ -177,7 +177,7 @@ launch a private review session. A runner restart requires a fresh review.
 
 ## Adding a task
 
-Add to the workspace's `.roosta/tasks.yaml`:
+Add to the workspace's `.office/tasks.yaml`:
 ```yaml
   - id: my-task
     skill: skill-name       # installed, forked or custom skill name

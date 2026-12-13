@@ -1,8 +1,8 @@
 """Where Roosta reads and writes.
 
 The app (code, static pages, policy templates) lives in this package and is never edited in
-place. Everything a user owns lives in their workspace: tracked config in `.roosta/`, runtime
-state in the gitignored `.roosta/state/`. The workspace comes from `ROOSTA_WORKSPACE`, set by
+place. Everything a user owns lives in their workspace: tracked config in `.office/`, runtime
+state in the gitignored `.office/state/`. The workspace comes from `ROOSTA_WORKSPACE`, set by
 `roosta start`, else the current directory.
 """
 
@@ -26,7 +26,7 @@ def workspace_root() -> Path:
 
 
 WORKSPACE = workspace_root()
-ROOSTA_DIR = WORKSPACE / ".roosta"
+ROOSTA_DIR = WORKSPACE / ".office"
 STATE_DIR = ROOSTA_DIR / "state"
 CACHE_DIR = STATE_DIR / "cache"
 ASSISTANT_DIR = STATE_DIR / "assistant"

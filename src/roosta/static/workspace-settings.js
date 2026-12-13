@@ -98,14 +98,14 @@
     for (const [name, locations] of Object.entries(s.review)) lines.push(`Review ${esc(name)} copies in ${locations.map(code).join(', ')}.`);
     if (s.pending.length) lines.push(`Review unmigrated paths: ${s.pending.map(code).join(', ')}.`);
     lines.push(...s.problems.map(esc));
-    if (s.archive) lines.push('Recovery copies: ' + code('.roosta/skill-archive/') + '.');
+    if (s.archive) lines.push('Recovery copies: ' + code('.office/skill-archive/') + '.');
     const names = [...new Set([...Object.keys(s.forks), ...Object.keys(s.review)])];
     const review = names.length || s.pending.length || s.problems.length;
     let action = '';
     if (review) {
       const ask = [`Review my skill customisations with the installed review procedure at ${s.installed_path}/setup/SKILL.md (Reviewing workspace forks), even if setup itself is pinned.`,
         `Installed core: Roosta ${state.version} in ${s.installed_path}.`,
-        ...names.map(name => [name, s.forks[name] && `active fork .roosta/skill-forks/${name} (${s.forks[name]})`,
+        ...names.map(name => [name, s.forks[name] && `active fork .office/skill-forks/${name} (${s.forks[name]})`,
           ...(s.review[name] || [])].filter(Boolean).join(' · ')),
         ...s.pending, ...s.problems,
         'Compare local additions, scripts and references. Show what can follow installed core through an extension. Ask before applying changes.'].join('\n');

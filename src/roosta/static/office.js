@@ -53,7 +53,8 @@ function shiftBell(now) {
 }
 function simulate(dt, now) {
     sensorLights(dt, now);
-    wetPrints(dt, clock().wx === "rain");
+    const wxNow = clock();
+    wetPrints(dt, wxNow.wx === "rain" || wxNow.lie);
     const night = isNight();
     talkStep(now);
     for (const w of workers.values()) {
@@ -94,11 +95,11 @@ function frame(raf) {
         dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     if (clock().h !== bgHour) {
-        if (seasonNow() !== SEASON) {
+        if (seasonNow() !== SEASON || (SEASON === "christmas" && jumperNow() !== JUMPER)) {
             saveState();
             location.reload();
             return;
-        } // a new season's decor needs a fresh layout
+        } // a new season's decor (or jumper day's outfits) needs a fresh layout
         buildBackground();
     }
     simulate(dt, now);
@@ -109,7 +110,7 @@ function frame(raf) {
 }
 (async () => {
     try {
-        // The workspace casts its own workers in .roosta/office-cast.yaml; those looks win.
+        // The workspace casts its own workers in .office/office-cast.yaml; those looks win.
         Object.assign(
             CAST,
             await fetch("/api/office/cast")
@@ -149,6 +150,11 @@ function frame(raf) {
         const want = params.get("worker") || selected;
         selected = null;
         if (want && workers.has(want)) select(want);
+        // ?darts opens the full-size dartboard (for checks); ?darts=301|501|clock|count goes straight into that game
+        if (params.has("darts")) {
+            openDarts(tnow());
+            if (["301", "501", "clock", "count"].includes(params.get("darts"))) startDarts(params.get("darts"));
+        }
         if (params.has("tv")) openCeefax(true); // ?tv opens the lounge TV page (for checks); ?tv=quiz jumps to Bamboozle once it loads
         if (params.get("tv") === "quiz")
             loadQuiz().then(() => {

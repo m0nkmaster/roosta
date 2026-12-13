@@ -22,7 +22,7 @@ const params = new URLSearchParams(location.search);
 const DEMO = params.has("demo");
 const HOUR_OVERRIDE = params.has("hour") ? Number(params.get("hour")) : null;
 const DAY_OVERRIDE = params.has("day") ? ((Number(params.get("day")) % 7) + 7) % 7 : null; // ?day=0..6 (0 = Sunday)
-const WEATHER_OVERRIDE = ["clear", "cloudy", "rain"].includes(params.get("weather")) ? params.get("weather") : null; // ?weather=clear|cloudy|rain
+const WEATHER_OVERRIDE = ["clear", "cloudy", "rain", "snow"].includes(params.get("weather")) ? params.get("weather") : null; // ?weather=clear|cloudy|rain|snow
 const SEASON_OVERRIDE = [
     "valentine",
     "easter",
@@ -81,6 +81,15 @@ const esc = (s) =>
 const TONES = ["Peach", "Porcelain", "Tan", "Honey", "Brown", "Coffee"];
 const HAIRS = ["buzzcut", "natural", "curly-short", "cowlick", "parted", "flattop"].map((h) => h + "/Black"); // unnamed workers
 const SHIRTS = ["Fern", "Charcoal", "Amber", "Blue", "Amethyst", "Coral", "Cyan", "Apple", "Brown"];
+// Christmas jumper day outfits: an LPC longsleeve in a festive colour, sometimes with a cardigan over it
+const JUMPERS = [
+    { jumper: "Red" },
+    { jumper: "Forest" },
+    { jumper: "Wine" },
+    { jumper: "White", cardigan: "Red" },
+    { jumper: "White", cardigan: "Forest" },
+    { jumper: "Red", cardigan: "Forest" },
+];
 const ANIMS = ["Walk", "Idle", "Sitting"];
 // Long styles that spill behind the shoulders ship a second sheet drawn under the body.
 const HAIR_BEHIND = new Set(["curly/Blonde", "curly/Red", "page/Blonde", "page/Raven"]);
@@ -125,7 +134,8 @@ function layersOf(look) {
         "body" + f + "/" + look.tone,
         "legs" + f + (look.legs ? "/" + look.legs : ""),
         "feet" + f + (look.legs ? "/" + look.legs : ""),
-        "shirt" + f + "/" + look.shirt,
+        look.jumper ? "jumper" + f + "/" + look.jumper : "shirt" + f + "/" + look.shirt,
+        look.cardigan && "cardigan" + f + "/" + look.cardigan,
         head + "/" + look.tone,
         look.beard && "hair/" + look.beard,
         "hair/" + look.hair,
@@ -220,6 +230,12 @@ async function preload() {
                     layersOf({ body, tone, shirt, hair }).forEach((p) => need.add(p));
     for (const tone of TONES) need.add("head-old/" + tone);
     for (const c of Object.values(CAST)) layersOf({ shirt: SHIRTS[0], ...c }).forEach((p) => need.add(p));
+    if (JUMPER)
+        for (const f of ["", "-f"])
+            for (const j of JUMPERS) {
+                need.add("jumper" + f + "/" + j.jumper);
+                if (j.cardigan) need.add("cardigan" + f + "/" + j.cardigan);
+            }
     for (const p of need) jobs.push(loadSet(p).then((s) => (A.sets[p] = s)));
     for (const [k, p] of Object.entries(IMGS)) jobs.push(img(p).then((i) => (A.img[k] = i)));
     jobs.push(document.fonts.load('12px "Pixelify Sans"'), document.fonts.load('12px "Press Start 2P"'));
@@ -457,8 +473,11 @@ function lookOf(t) {
                 .trim()
                 .toLowerCase()
         ];
-    if (cast) return { shirt, ...cast };
-    return { body: "m", tone: pick(TONES, hash(t.id + "tone")), hair: pick(HAIRS, hash(t.id + "hair")), shirt };
+    const look = cast
+        ? { shirt, ...cast }
+        : { body: "m", tone: pick(TONES, hash(t.id + "tone")), hair: pick(HAIRS, hash(t.id + "hair")), shirt };
+    // on Christmas jumper day everyone swaps the role's T-shirt for a jumper (a cast look's own outfit stays)
+    return JUMPER && !(cast && cast.shirt) ? { ...look, ...pick(JUMPERS, hash(t.id + "jumper")) } : look;
 }
 const levelOf = (n) => Math.max(1, Math.floor(Math.sqrt(n || 0)));
 // new starters wear a NEW tag for their first runs; crossing the line is a real event
@@ -568,6 +587,16 @@ function seasonNow() {
     const d = new Date();
     return seasonFor(d.getFullYear(), d.getMonth(), d.getDate());
 }
+// Christmas jumper day: the second Friday of December (the one Friday from the 8th to the 14th)
+function jumperDay(mo, d, dow) {
+    return mo === 11 && dow === 5 && d >= 8 && d <= 14;
+}
+// ?season=christmas&day=5 previews it; otherwise the real date (with ?day= standing in for the weekday)
+function jumperNow() {
+    if (SEASON_OVERRIDE) return SEASON_OVERRIDE === "christmas" && DAY_OVERRIDE === 5;
+    const d = new Date();
+    return jumperDay(d.getMonth(), d.getDate(), DAY_OVERRIDE ?? d.getDay());
+}
 // presents pile up under the tree through December and are gone once they're opened on the 25th
 function presentsFor(mo, d) {
     if (mo === 11) return d >= 25 ? 0 : Math.min(6, 1 + Math.floor(d / 4));
@@ -596,7 +625,8 @@ function eggSpots(seed, pool, n) {
         .map((e) => e.p);
 }
 const SEASON = seasonNow(),
-    XMAS = SEASON === "christmas" || SEASON === "newyear";
+    XMAS = SEASON === "christmas" || SEASON === "newyear",
+    JUMPER = SEASON === "christmas" && jumperNow();
 const TODAY = new Date(),
     TODAY_KEY = `${TODAY.getFullYear()}-${TODAY.getMonth() + 1}-${TODAY.getDate()}`;
 // ?season= out of season plays a typical day of it (fireworks on the 5th, New Year's Eve, a mid-December pile of presents)
@@ -608,7 +638,7 @@ const [SMO, SD] = {
     valentine: [1, 14],
     pride: [5, 15],
 }[SEASON_OVERRIDE] || [TODAY.getMonth(), TODAY.getDate()];
-const SEASON_CHAT = SEASON ? "s_" + seasonChat(SEASON, SMO, SD) : null;
+const SEASON_CHAT = JUMPER ? "s_jumper" : SEASON ? "s_" + seasonChat(SEASON, SMO, SD) : null;
 
 // ================================================================ level layout
 // Two rows of rooms. Top (back wall with windows): office | meeting room | kitchen.
@@ -1053,6 +1083,12 @@ if (SEASON === "easter") {
 
 // points of interest for off-shift roaming
 const POIS = [];
+// Side-sofa etiquette: its seats are 22px apart, so neighbours would sit in each other's laps. A seat
+// whose neighbour on the same bench is taken by someone else stays free: two at the ends, or one alone.
+function elbowRoom(p, pois, id) {
+    const near = (q) => q.bench === p.bench && q.taken && q.taken !== id && Math.abs(q.seat - p.seat) === 1;
+    return !p.bench || !pois.some(near);
+}
 const poi = (tag, x, y, face, opt = {}) => POIS.push({ tag, x, y, face, pose: null, ...opt, taken: null });
 // ops floor
 poi("window", 30, 98, "up");
@@ -1131,12 +1167,16 @@ for (let i = 0; i < 3; i++)
 for (let i = 0; i < 3; i++)
     poi("sofa", SOFA_L.x + 15, SOFA_L.y + 30 + i * 22, "right", {
         pose: "sit",
+        bench: "L",
+        seat: i,
         sort: SOFA_L.y + 83 + i,
         approach: { x: SOFA_L.x + 38, y: SOFA_L.y + 30 + i * 22 },
     });
 for (let i = 0; i < 3; i++)
     poi("sofa", SOFA_R.x + 14, SOFA_R.y + 30 + i * 22, "left", {
         pose: "sit",
+        bench: "R",
+        seat: i,
         sort: SOFA_R.y + 83 + i,
         approach: { x: SOFA_R.x - 9, y: SOFA_R.y + 30 + i * 22 },
     });
@@ -1574,17 +1614,32 @@ function clock() {
         t: h + m / 60,
         day: DAY_OVERRIDE ?? d.getDay(),
         wx: WEATHER_OVERRIDE ?? weatherFor(d.getFullYear(), d.getMonth(), d.getDate(), h),
+        lie: WEATHER_OVERRIDE ? WEATHER_OVERRIDE === "snow" : snowLying(d.getFullYear(), d.getMonth(), d.getDate(), h),
         ...sunTimes(d),
     };
 }
 // Ambient weather, not a live feed: seeded per date and three-hour block, as wet as London tends to be that month.
 // shortcut: invented, not forecast; take a real feed if the dashboard ever grows a weather endpoint.
 const RAIN_ODDS = [0.5, 0.42, 0.4, 0.38, 0.38, 0.35, 0.33, 0.36, 0.38, 0.46, 0.5, 0.5];
+// A rare London snow day, a few a winter at most: on one, the day's wet spells fall as snow.
+const SNOW_ODDS = [0.07, 0.07, 0.02, 0, 0, 0, 0, 0, 0, 0, 0.01, 0.04];
 function weatherFor(y, mo, d, h) {
     const day = hash(`wx${y}-${mo}-${d}`),
-        blk = hash(`wx${y}-${mo}-${d}-${Math.floor(h / 3)}`);
-    const p = RAIN_ODDS[mo] * (0.5 + day); // a wet day stays wet, a dry one stays mostly dry
-    return blk < p ? "rain" : blk < p + 0.3 ? "cloudy" : "clear";
+        blk = hash(`wx${y}-${mo}-${d}-${Math.floor(h / 3)}`),
+        snowy = hash(`sn${y}-${mo}-${d}`) < SNOW_ODDS[mo];
+    const p = snowy ? 0.55 : RAIN_ODDS[mo] * (0.5 + day); // a wet day stays wet, a dry one stays mostly dry
+    return blk < p ? (snowy ? "snow" : "rain") : blk < p + 0.3 ? "cloudy" : "clear";
+}
+// Once it has snowed today it lies for the rest of the day (London snow rarely survives the night).
+let lieKey = "",
+    lieVal = false;
+function snowLying(y, mo, d, h) {
+    const key = `${y}-${mo}-${d}-${Math.floor(h / 3)}`;
+    if (key === lieKey) return lieVal;
+    lieKey = key;
+    lieVal = false;
+    for (let b = 0; b <= Math.floor(h / 3) && !lieVal; b++) lieVal = weatherFor(y, mo, d, b * 3) === "snow";
+    return lieVal;
 }
 // Local sunrise/sunset in clock hours, so a November 18:00 is dark and a June 20:00 is light.
 // shortcut: fixed at London (51.5N, 0E), good to ~10 min; take the viewer's position if the user ever travels with it.
@@ -1631,7 +1686,7 @@ function indoorDarkness(T) {
 function lampStrength(T) {
     const d = darkness(T);
     if (d > 0) return clamp(d / 0.22, 0, 1);
-    return T.wx === "rain" ? 0.55 : T.wx === "cloudy" ? 0.3 : 0;
+    return T.wx === "rain" ? 0.55 : T.wx === "snow" ? 0.45 : T.wx === "cloudy" ? 0.3 : 0;
 }
 // The lounge fire: lit through the day in the cold months (October and April only when it's grey),
 // down to embers in the evening and out overnight. 0 = cold grate, 1 = embers, 2 = burning (tests/test_office.py).

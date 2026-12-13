@@ -1,4 +1,4 @@
-"""Connectors: tool sign-in checks and write denials, declared in `.roosta/connectors.yaml`.
+"""Connectors: tool sign-in checks and write denials, declared in `.office/connectors.yaml`.
 
 The runner knows no specific tool. A connector may name a read-only `check` command and how to
 read its result; a task that lists it in `requires: [<id>]` runs that check just before it starts

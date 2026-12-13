@@ -7,6 +7,7 @@
     <link rel="icon" href="/static/favicon.png" type="image/png">
     <link rel="stylesheet" href="/static/vendor/tabler/tabler.min.css">
     <link rel="stylesheet" href="/static/shell.css">
+    <link rel="stylesheet" href="/static/office-arcade.css">
 <script src="/static/theme.js"></script>
 <script src="/static/nav-count.js" defer></script>
     <style>
@@ -129,6 +130,29 @@
         .ceefax .bz-say { font-size:1.333em; letter-spacing:.08em; margin:0 0 .6em; } .ceefax .bz .bz-go { color:#ff0; }
         .ceefax .bz-flash { animation:bz-flash .5s steps(1) infinite; } @keyframes bz-flash { 50% { visibility:hidden; } }
         @media (prefers-reduced-motion: reduce) { .ceefax .bz-flash { animation:none; } }
+        /* the dartboard, full size: a pixel board (288px, upscaled nearest-neighbour) beside a chalk scoreboard */
+        .darts { position:absolute; z-index:7; left:50%; top:50%; transform:translate(-50%,-50%); width:min(84%, 1000px); aspect-ratio:16/10; box-sizing:border-box;
+            container-type:inline-size; display:grid; grid-template-columns:10fr 6fr; overflow:hidden; background:#1d2a1b; border:6px solid #3b2615; border-radius:8px; box-shadow:0 10px 40px #000a; }
+        .darts[hidden] { display:none; }
+        .darts canvas { width:100%; height:100%; min-height:0; object-fit:contain; image-rendering:pixelated; cursor:crosshair; touch-action:none; display:block; }
+        .darts #darts-side { min-height:0; overflow:hidden; display:flex; flex-direction:column; gap:.2em; padding:1.4em 1.3em 1em; background:#26332b; border-left:6px solid #3b2615;
+            color:#efeee6; font:1.45cqw/1.45 "Pixelify Sans", monospace; box-shadow:inset 0 0 30px #0006; }
+        .darts h3 { font:1.6cqw/1.4 "Press Start 2P", monospace; color:#ffd166; margin:0 0 .6em; } .darts h3 i { font-style:normal; color:#7ee0b5; font-size:.75em; }
+        .darts p { margin:0 0 .7em; } .darts .dg-hi, .darts .dg-msg { color:#ffd166; } .darts .dg-help { opacity:.7; font-size:.9em; } .darts .dg-rec { opacity:.7; }
+        .darts .dg-modes { display:grid; gap:.45em; margin:.2em 0 1em; }
+        .darts .dg-modes button { all:unset; cursor:pointer; padding:.35em .7em; border:2px dashed #efeee699; border-radius:3px; }
+        .darts .dg-modes button:hover { background:#ffffff14; } .darts .dg-modes button:focus-visible { outline:2px solid #ffd166; }
+        .darts .dg-modes i { font-style:normal; color:#7ee0b5; margin-left:.4em; }
+        .darts .dg-cols { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:.6em; margin-bottom:.6em; }
+        .darts .dg-col { padding:.4em .6em; border:2px dashed transparent; border-radius:3px; min-width:0; } .darts .dg-col.on { border-color:#ffd166; }
+        .darts .dg-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; opacity:.85; }
+        .darts .dg-big { font:3.4cqw/1.3 "Press Start 2P", monospace; margin:.15em 0; }
+        .darts .dg-slots { display:flex; gap:.4em; } .darts .dg-slots span { flex:1; min-height:1.45em; text-align:center; border-bottom:1px solid #efeee666; }
+        .darts .dg-out { color:#7ee0b5; min-height:1.45em; margin:.3em 0; font-size:.9em; }
+        .darts .dg-hist { list-style:none; margin:0; padding:0; min-height:5.8em; } .darts .dg-hist li { opacity:.55; text-decoration:line-through; }
+        .darts .dg-hist li:last-child { opacity:.9; text-decoration:none; } .darts .dg-avg { opacity:.7; font-size:.9em; }
+        .darts .dg-close { all:unset; position:absolute; top:.5em; right:.7em; cursor:pointer; font:1.4cqw "Press Start 2P", monospace; color:#efeee6; opacity:.75; }
+        .darts .dg-close:hover, .darts .dg-close:focus-visible { opacity:1; outline:none; color:#ffd166; }
     </style>
 </head>
 <body>
@@ -145,6 +169,7 @@
                 <span title="Office time: day and night follow it"><span class="subheader">Time</span><b id="hud-clock">--:--</b></span>
             </div>
             <div class="btn-list">
+                <button class="btn btn-sm btn-primary" id="arcade-btn" type="button" aria-haspopup="dialog">After Hours</button>
                 <button class="btn btn-sm" id="names-btn" type="button" aria-pressed="false" title="Show every name tag (N)">Names</button>
                 <button class="btn btn-sm" id="sound-btn" type="button" aria-pressed="false" title="Sound effects, off unless you turn them on (M)">Sound</button>
             </div>
@@ -157,6 +182,7 @@
                     <div class="loading" id="loading"><div>Loading the office…</div><div class="progress progress-sm"><div class="progress-bar" id="load-bar" style="width:0"></div></div></div>
                     <div class="dossier card" id="dossier" hidden></div>
                     <div class="ceefax" id="ceefax" role="dialog" aria-label="Lounge TV: Ceefax news" hidden></div>
+                    <div class="darts" id="darts" role="dialog" aria-label="Darts" hidden><canvas id="darts-board" aria-label="Dartboard: point to aim, hold to steady, let go to throw"></canvas><div id="darts-side"></div><button class="dg-close" type="button" aria-label="Close darts">X</button></div>
                 </div>
             </div>
             <div class="card-footer ticker-row"><span class="subheader">Recent</span><div class="ticker"><div class="run" id="ticker">warming up…</div></div></div>
@@ -175,27 +201,33 @@
             </div>
             <div class="card-body"><div class="roster" id="roster" aria-label="Crew roster"></div></div>
             <div class="card-footer keys">
-                <span><kbd>N</kbd> names</span><span><kbd>M</kbd> sound (clock, presents)</span><span><kbd>Esc</kbd> close</span><span><b>Workers</b> click for their card · drag onto the ops floor to run · drag off it to leave the queue</span>
+                <span><kbd>N</kbd> names</span><span><kbd>M</kbd> sound (clock, presents, rack, darts)</span><span><kbd>Esc</kbd> close</span><span><b>Workers</b> click for their card · drag onto the ops floor to run · drag off it to leave the queue</span>
                 <span class="toys" aria-label="Things to click in the office"><b>Click to play</b>
-                    <span><i>Ops floor</i> copier · front door · pigeonholes · employee-of-the-week frame<span data-xmas hidden> · Christmas tree · presents</span></span>
+                    <span><i>Ops floor</i> copier · server rack · front door · pigeonholes · employee-of-the-week frame<span data-xmas hidden> · Christmas tree · presents</span></span>
                     <span><i>Meeting room</i> call screen · whiteboard (opens the Assistant board)</span>
                     <span><i>Kitchen</i> coffee machine · fridge</span>
                     <span><i>Lounge</i> fireplace · grandfather clock · TV (Ceefax)</span>
-                    <span><i>Games room</i> arcades · dartboard · console TV · table tennis · foosball</span>
+                    <span><i>Games room</i> arcades · dartboard (301, 501, Around the Clock) · console TV · table tennis · foosball</span>
                     <span><i>Anywhere</i> the cat</span>
                 </span>
                 <span class="credit">Art: <a class="text-link" href="https://github.com/ElizaWy/LPC">LPC Revised</a> (OGA-BY 3.0)</span>
             </div>
         </section>
     </main>
+    <dialog id="after-hours" aria-labelledby="game-name">
+        <header><button type="button">‹ Games</button><h2 id="game-name" tabindex="-1"></h2><button type="button" aria-label="Close games">×</button></header>
+        <section></section>
+    </dialog>
 
     <script src="/static/office-world.js"></script>
     <script src="/static/office-people.js"></script>
     <script src="/static/office-games.js"></script>
+    <script src="/static/office-darts.js"></script>
     <script src="/static/office-ambient.js"></script>
     <script src="/static/office-render.js"></script>
     <script src="/static/office-ui.js"></script>
     <script src="/static/office-data.js"></script>
+    <script src="/static/office-arcade.js"></script>
     <script src="/static/office.js"></script>
 </body>
 </html>

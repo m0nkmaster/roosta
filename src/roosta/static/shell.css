@@ -397,6 +397,17 @@ body {
     color: var(--console-tertiary);
 }
 .workspace-settings:hover, .workspace-settings[aria-current="page"] { color: var(--console-text); }
+.workspace-voice {
+    display: flex;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--console-tertiary);
+}
+.workspace-voice:hover { color: var(--console-text); }
+.workspace-voice[data-state="connecting"] { color: var(--console-text); opacity: .6; }
+.workspace-voice[data-state="live"] { color: var(--signal-violet); }
+.workspace-voice-status { color: var(--console-tertiary); font-size: .72rem; white-space: nowrap; }
 .workspace-version {
     color: var(--console-tertiary);
     font: .72rem ui-monospace, SFMono-Regular, Menlo, monospace;

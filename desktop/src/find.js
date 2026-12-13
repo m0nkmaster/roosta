@@ -38,7 +38,7 @@ function showFind(window, WebContentsView) {
     window.off("resize", resize);
     window.off("hide", close);
     window.off("closed", close);
-    page.off("did-navigate", close);
+    page.off("did-frame-navigate", close);
     page.off("before-input-event", escape);
     page.off("found-in-page", result);
     if (!page.isDestroyed()) page.stopFindInPage("clearSelection");
@@ -67,7 +67,7 @@ function showFind(window, WebContentsView) {
   window.on("resize", resize);
   window.on("hide", close);
   window.on("closed", close);
-  page.on("did-navigate", close);
+  page.on("did-frame-navigate", close);
   page.on("before-input-event", escape);
   page.on("found-in-page", result);
   bar.on("will-navigate", event => event.preventDefault());

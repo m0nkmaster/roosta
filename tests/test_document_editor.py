@@ -43,7 +43,7 @@ def test_raw_round_trip_and_permissions(doc, client):
     assert put(client, doc.name, revision).status_code == 409
 
 
-@pytest.mark.parametrize('name', ['../notes.md', '/tmp/notes.md', 'private/notes.md', '.roosta/doc.md',
+@pytest.mark.parametrize('name', ['../notes.md', '/tmp/notes.md', 'private/notes.md', '.office/doc.md',
                                   'code/notes.md', 'note.txt', 'link.md', 'folder/notes.md', 'hard.md'])
 def test_path_policy_for_read_and_save(tmp_path, name, client, monkeypatch):
     root = tmp_path / 'workspace'

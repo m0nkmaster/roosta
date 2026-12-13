@@ -60,11 +60,11 @@ def list_folders(directory: Path) -> dict:
     for name in names[:FOLDER_LIST_LIMIT]:
         child = directory / name
         try:
-            workspace = (child / ".roosta").is_dir()
+            workspace = (child / ".office").is_dir()
         except OSError:
             workspace = False
         folders.append({"name": name, "path": str(child), "workspace": workspace})
     return {"path": str(directory), "parent": str(directory.parent) if directory.parent != directory else None,
-            "home": str(Path.home()), "is_workspace": (directory / ".roosta").is_dir(),
+            "home": str(Path.home()), "is_workspace": (directory / ".office").is_dir(),
             "is_empty": not any(True for _ in os.scandir(directory)),
             "folders": folders, "truncated": len(names) > FOLDER_LIST_LIMIT}

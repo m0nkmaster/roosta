@@ -557,15 +557,6 @@ function drawFoos(now) {
     });
 }
 // The user's own darts: click the board to throw. World-only - never touches the runner.
-function dartScore(dx, dy) {
-    const SEGS = [20, 1, 18, 4, 13, 6, 10, 15, 2, 17, 3, 19, 7, 16, 8, 11, 14, 9, 12, 5],
-        d = Math.hypot(dx, dy);
-    if (d <= 1) return 50;
-    if (d <= 2) return 25;
-    if (d > 9) return 0;
-    const a = ((Math.atan2(dx, -dy) * 180) / Math.PI + 369) % 360; // clockwise from the top, 20 centred
-    return SEGS[Math.floor(a / 18) % 20] * (d > 8 ? 2 : d > 4 && d <= 6 ? 3 : 1);
-}
 const playerDarts = { n: 0, total: 0, at: -1e9, best: 0, d: [0, 1, 2].map(() => ({ x: 0, y: 0, t: 0 })) };
 try {
     const best = sessionStorage.getItem("office.dartsBest") ?? sessionStorage.getItem("office.robBest");
@@ -574,60 +565,18 @@ try {
     /* storage blocked: best lasts until reload */
 }
 const hitDartboard = (p) => Math.hypot(p.x - DARTS.x, p.y - DARTS.y) < 14;
-function throwDart(now) {
-    if (playerDarts.n === 3) {
-        playerDarts.n = 0;
-        playerDarts.total = 0;
+// A visit at the full-size board (office-darts.js) beats the user's chalked best: the scoreboard says so.
+function chalkBest(t) {
+    if (t <= playerDarts.best) return;
+    if (playerDarts.best) {
+        floatText(SCORE.x + 19, SCORE.y - 26, "NEW BEST!", "#ffd166");
+        starBurst(SCORE.x + 19, SCORE.y + 15);
     }
-    const g = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random()) * 4.2;
-    const dx = g(),
-        dy = g(),
-        s = dartScore(dx, dy),
-        dart = playerDarts.d[playerDarts.n++];
-    dart.x = Math.round(DARTS.x + clamp(dx, -13, 13));
-    dart.y = Math.round(DARTS.y + clamp(dy, -13, 13));
-    dart.t = 0; // flight clock starts on the next frame
-    playerDarts.total += s;
-    playerDarts.at = now;
-    floatText(
-        DARTS.x + (playerDarts.n - 2) * 32,
-        DARTS.y - 18,
-        s ? String(s) : "miss",
-        s >= 50 || (s > 20 && s % 3 === 0) ? "#ffd166" : s ? "#f4f6f8" : "#ff8a8a",
-    );
-    if (playerDarts.n < 3) return;
-    const t = playerDarts.total,
-        fan = [...workers.values()].find((w) => w.act === "darts" && !w.path.length);
-    const line =
-        t >= 180
-            ? "ONE HUNDRED AND EIGHTY!"
-            : t >= 100
-              ? `ton-plus, ${USER_NAME}!`
-              : t >= 60
-                ? "tidy arrows"
-                : t
-                  ? `unlucky, ${USER_NAME}`
-                  : "mind the wallpaper!";
-    const ch = dartsChallenge.by && workers.get(dartsChallenge.by),
-        live = ch && ch.act === "darts" && !ch.path.length && now < dartsChallenge.until;
-    if (live) settleChallenge(ch, t, now);
-    else if (fan) {
-        say(fan, line, now);
-        fan.emote = t >= 100 ? "star" : "q";
-        fan.emoteUntil = now + 1800;
-    } else floatText(DARTS.x, DARTS.y - 30, USER_NAME + ": " + t, "#7ee0b5");
-    if (t > playerDarts.best) {
-        // chalked on the scoreboard
-        if (playerDarts.best) {
-            floatText(SCORE.x + 19, SCORE.y - 26, "NEW BEST!", "#ffd166");
-            starBurst(SCORE.x + 19, SCORE.y + 15);
-        }
-        playerDarts.best = t;
-        try {
-            sessionStorage.setItem("office.dartsBest", String(t));
-        } catch {
-            /* ignore */
-        }
+    playerDarts.best = t;
+    try {
+        sessionStorage.setItem("office.dartsBest", String(t));
+    } catch {
+        /* ignore */
     }
 }
 // A colleague who has settled in at the board throws down a challenge: beat the user's chalked best (or 60 before
@@ -638,7 +587,7 @@ function challengeVerdict(total, target) {
 }
 function dartsStep(now) {
     if (dartsChallenge.by && now >= dartsChallenge.until) dartsChallenge.by = null;
-    if (dartsChallenge.by || !booted) return; // never during ?warp or away catch-up
+    if (dartsChallenge.by || !booted || dg.phase === "play") return; // never during ?warp, catch-up or a game
     for (const w of workers.values()) {
         if (
             w.act !== "darts" ||
@@ -1499,6 +1448,24 @@ function rattle() {
         s.start(a.currentTime + i * 0.09);
     }
 }
+// the server rack's self-test: short square-wave pips, the last one higher (all clear)
+function pips(n) {
+    const a = audio();
+    if (!a) return;
+    for (let i = 0; i < n; i++) {
+        const o = a.createOscillator(),
+            g = a.createGain(),
+            t0 = a.currentTime + i * 0.16;
+        o.type = "square";
+        o.frequency.value = i === n - 1 ? 1320 : 880;
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(0.025, t0 + 0.005);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.09);
+        o.connect(g).connect(a.destination);
+        o.start(t0);
+        o.stop(t0 + 0.1);
+    }
+}
 function setSound(on) {
     soundOn = on;
     try {
@@ -2054,13 +2021,15 @@ function drawSky(now) {
         dark = darkness(T),
         night = dark > 0.4,
         wet = T.wx === "rain",
+        snow = T.wx === "snow",
+        fall = wet || snow,
         grey = T.wx !== "clear",
         dusk = grey ? 0 : golden(T);
     const g = ctx.createLinearGradient(0, 8, 0, 74);
     g.addColorStop(0, top);
     g.addColorStop(1, bot2);
     const secs = now / 1000;
-    fireworkStep(secs, dark > 0.3 && !wet && SEASON ? fireworksFor(SEASON, SMO, SD, T.t) : 0);
+    fireworkStep(secs, dark > 0.3 && !fall && SEASON ? fireworksFor(SEASON, SMO, SD, T.t) : 0);
     for (const wx of WINDOWS) {
         ctx.save();
         ctx.beginPath();
@@ -2070,11 +2039,11 @@ function drawSky(now) {
         ctx.fillRect(wx + 2, 8, 28, 66);
         if (grey) {
             ctx.fillStyle = night ? "#1a1c26" : "#8b95a3";
-            ctx.globalAlpha = wet ? 0.7 : 0.45;
+            ctx.globalAlpha = fall ? 0.7 : 0.45;
             ctx.fillRect(wx + 2, 8, 28, 66);
             ctx.globalAlpha = 1;
         }
-        if (dark > 0.25 && !wet)
+        if (dark > 0.25 && !fall)
             for (let i = 0; i < 12; i++) {
                 const sx = wx + 3 + Math.floor(hash(wx + "s" + i) * 26),
                     sy = 10 + Math.floor(hash(wx + "t" + i) * 42);
@@ -2106,7 +2075,7 @@ function drawSky(now) {
                     s = hash("s" + i) > 0.6 ? 2 : 1;
                 if (cxp + 14 * s < wx || cxp > wx + 32) continue;
                 ctx.globalAlpha = 0.85 * (1 - dark * 1.6);
-                ctx.fillStyle = grey ? (wet ? "#a9b2bd" : "#d3d9e0") : dusk ? "#ffd8c0" : "#ffffff";
+                ctx.fillStyle = grey ? (fall ? "#a9b2bd" : "#d3d9e0") : dusk ? "#ffd8c0" : "#ffffff";
                 const cx2 = Math.round(cxp);
                 ctx.fillRect(cx2, cyp + 2 * s, 12 * s, 3 * s);
                 ctx.fillRect(cx2 + 2 * s, cyp, 6 * s, 3 * s);
@@ -2116,7 +2085,7 @@ function drawSky(now) {
                 ctx.globalAlpha = 1;
             }
         // birds by day
-        if (dark < 0.2 && !wet)
+        if (dark < 0.2 && !fall)
             for (let i = 0; i < 3; i++) {
                 const span = W + 200,
                     bxp = Math.round(((hash("b" + i) * span + secs * (10 + i * 3)) % span) - 100),
@@ -2193,16 +2162,46 @@ function drawSky(now) {
                         ctx.fillStyle = "#ffd166";
                         ctx.fillRect(bxp + 1 + (k % 2) * 2, 74 - bh + 2 + Math.floor(k / 2) * 4, 1, 1);
                     }
-            if (wet) {
+            if (fall) {
                 ctx.fillStyle = night ? "#20223a" : "#9aa6b6";
-                ctx.globalAlpha = 0.5;
+                ctx.globalAlpha = snow ? 0.35 : 0.5;
                 ctx.fillRect(bxp, 74 - bh, bw, bh);
                 ctx.globalAlpha = 1;
             } // haze
+            if (T.lie) {
+                // snow settled on the flat roofs
+                ctx.fillStyle = night ? "#9ea6c0" : "#f4f8ff";
+                ctx.fillRect(bxp, 74 - bh - 1, bw, 2);
+            }
             if (i === 3 && bh > 18) {
                 ctx.fillStyle = Math.floor(secs) % 2 ? "#ff4d4d" : "#5a1a1a";
                 ctx.fillRect(bxp + 1, 73 - bh, 1, 1);
             }
+        }
+        if (snow) {
+            // flakes drifting down behind the glass, swaying as they fall; big near ones, small far ones
+            ctx.fillStyle = night ? "#c8cee6" : "#ffffff";
+            const fs = REDUCED ? 0 : secs; // reduced motion: the flakes hang still
+            for (let i = 0; i < 18; i++) {
+                const near = i % 3 === 0,
+                    fy = 8 + ((hash(wx + "f" + i) * 72 + fs * (near ? 14 : 7) * (0.8 + hash(i + "g") * 0.4)) % 72) - 4,
+                    fx = wx + 2 + ((Math.floor(hash(wx + "k" + i) * 28) + Math.round(Math.sin(fs * 0.9 + i * 1.7) * 2) + 28) % 28);
+                ctx.globalAlpha = near ? 0.95 : 0.6;
+                ctx.fillRect(fx, Math.round(fy), near ? 2 : 1, near ? 2 : 1);
+            }
+            ctx.globalAlpha = 1;
+        }
+        if (T.lie) {
+            // a drift banked up along the sill outside, lumpy and seeded per window
+            ctx.fillStyle = night ? "#aab2cc" : "#f4f8ff";
+            ctx.fillRect(wx + 2, 72, 28, 2);
+            for (let i = 0; i < 7; i++) {
+                const hx = wx + 2 + i * 4,
+                    hh = 1 + Math.floor(hash(wx + "sd" + i) * 2);
+                ctx.fillRect(hx, 72 - hh, 4, hh);
+            }
+            ctx.fillStyle = night ? "#7e86a4" : "#cfd8ea";
+            ctx.fillRect(wx + 2, 73, 28, 1);
         }
         if (wet) {
             // falling streaks behind the glass, then a few drops running down it
@@ -2232,7 +2231,8 @@ function render(now, counts) {
     drawSky(now);
     ctx.drawImage(bg, 0, 0);
     drawDynamicProps(now, counts);
-    drawWetFloor(ctx, clock().wx === "rain");
+    const T0 = clock();
+    drawWetFloor(ctx, T0.wx === "rain" || T0.lie, T0.lie);
     // y-sorted world
     const items = [];
     for (const p of PROPS)
@@ -2319,7 +2319,7 @@ function sensorLights(dt, now) {
         roomLit[k] = REDUCED ? want : want ? Math.min(1, roomLit[k] + dt * 4) : Math.max(0, roomLit[k] - dt / 3);
     }
 }
-// Rainy days: anyone who crosses the welcome mat picks up wet shoes and leaves a few fading prints on the floor.
+// Rainy days and snow days: anyone who crosses the welcome mat picks up wet shoes and leaves a few fading prints on the floor.
 // Ambient only - a pool of PRINT_MAX prints is reused, so the hot path never allocates.
 const PRINT_STEPS = 14,
     PRINT_GAP = 7,
@@ -2354,13 +2354,18 @@ function wetPrints(dt, wet) {
         p.life = PRINT_LIFE;
     }
 }
-function drawWetFloor(c, wet) {
+function drawWetFloor(c, wet, slush) {
     if (wet) {
-        // the mat darkens and goes blotchy while it's raining
+        // the mat darkens and goes blotchy while it's raining, or once snow is lying outside
         c.fillStyle = "rgba(24,16,30,.32)";
         c.fillRect(DOOR.x - 1, WALL + 2, 34, 7);
         c.fillStyle = "rgba(24,16,30,.25)";
         for (let i = 0; i < 6; i++) c.fillRect(DOOR.x + 2 + i * 5, WALL + 3 + (i % 3) * 2, 2, 1);
+    }
+    if (slush) {
+        // clumps of snow knocked off boots, not yet melted
+        c.fillStyle = "#e8eef8";
+        for (let i = 0; i < 5; i++) c.fillRect(DOOR.x + 4 + i * 6, WALL + 4 + ((i * 2) % 4), 2, 1);
     }
     for (const p of prints) {
         if (p.life <= 0) continue;
@@ -2766,6 +2771,15 @@ function present(now) {
             border: "#e8964a",
             dodge: quipRects,
         });
+    if (hovered === "rack") {
+        const down = !!netOut;
+        label(rackReadout(workers.values(), counts.working).text, RACK.x + 23, RACK.y - 2, {
+            size: 6,
+            color: down ? "#ff6b6b" : "#7ee0b5",
+            border: down ? "#ff6b6b" : "#7ee0b5",
+            dodge: quipRects,
+        });
+    }
     if (hovered === "door")
         label("front door · badge ok", DOOR.x + 20, DOOR.y - 4, {
             size: 6,
