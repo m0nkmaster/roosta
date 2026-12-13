@@ -1,14 +1,14 @@
 # AI harnesses
 
 [Agent guide](../../AGENTS.md). Read before changing CLI invocation, model selection, permissions or sessions.
-Paths such as `cache/` are under the workspace's `.roosta/state/`; Python modules are in `src/roosta/`.
+Paths such as `cache/` are under the workspace's `.office/state/`; Python modules are in `src/roosta/`.
 
 ## Named AI connections
 
 `ai_backend.py` owns dispatch for named connections. `ai_settings.py` lists runtime options and
 models, validates model choices and runs Settings' install, test and sign-in jobs.
 `ai_connections.py` stores only metadata in
-`.roosta/state/ai-connections.json`; API keys go through `keyring` to an allowlisted native OS backend.
+`.office/state/ai-connections.json`; API keys go through `keyring` to an allowlisted native OS backend.
 A missing or locked credential store fails closed. `ai_runtime.py` downloads the latest published standalone
 Pi and unmodified Claude Code binaries into versioned workspace cache directories. Install/update
 resolves Pi's GitHub latest-release asset digest or Claude's latest channel and release manifest,

@@ -287,7 +287,8 @@ function choosePoi(w) {
             !(p.tag === "meeting" && counts.locked) &&
             (p.tag !== "fire" || fireNow() === 2) &&
             (p.tag !== "post" || postLeft().some((x) => x.i !== OWN_SLOT)) &&
-            (p.tag !== "peek" || (deskBusy(p.desk) && p.desk.owner !== w.id)),
+            (p.tag !== "peek" || (deskBusy(p.desk) && p.desk.owner !== w.id)) &&
+            elbowRoom(p, POIS, w.id),
     );
     const weights = free.map((p) => {
         const rm = roomAt(p.x, p.y),
@@ -881,6 +882,8 @@ const QUIPS = {
     rackGo: ["is the internet down?", "I'll check the router", "who unplugged the internet?", "off and on again, then"],
     rackFix: ["off and on again…", "fingers crossed", "give it a minute", "all the blinky lights, no internet"],
     rackBack: ["oh - never mind", "huh, false start", "panic over?"],
+    rackPoke: ["don't touch the servers!", "is it meant to beep?", "all the blinky lights", "careful, that's load-bearing"],
+    rackPokeDown: ["yep, still no internet", "it's not us, it's the internet", "poking it won't help"],
     night: ["night owl", "quiet shift", "one more page"],
     errand: ["coffee run!", "kettle's on", "they need a brew"],
     serve: ["brought you a coffee", "here, fuel", "hang in there"],
@@ -906,6 +909,14 @@ const QUIPS = {
         "proper November, this",
         "it's chucking it down",
         "glad I'm not out in that",
+    ],
+    snow: [
+        "it's snowing!",
+        "is it settling?",
+        "snowball fight at lunch?",
+        "will the trains run?",
+        "two inches and the country stops",
+        "proper snow, look",
     ],
     monday: [
         "is it Friday yet?",
@@ -1020,12 +1031,23 @@ Object.assign(QUIPS, {
     s_christmas: [
         "Secret Santa sorted?",
         "mince pie?",
-        "Christmas jumper day!",
+        "who's doing the quiz?",
         "is it Wham! again?",
         "who's on call over Christmas?",
         "office party Friday?",
         "tinsel on the copier",
         "pigs in blankets",
+    ],
+    // Christmas jumper day (the second Friday of December): everyone's in one
+    s_jumper: [
+        "nice jumper!",
+        "my nan knitted it",
+        "does it light up?",
+        "is that a reindeer?",
+        "it's itchy, but festive",
+        "Christmas jumper day!",
+        "mince pie?",
+        "matching jumpers, eh?",
     ],
     s_xmasafter: [
         "what did Santa bring?",
@@ -1625,8 +1647,8 @@ function idle(w, dt, now, night) {
                 const mood =
                     SEASON_CHAT && Math.random() < 0.35
                         ? SEASON_CHAT
-                        : T.wx === "rain" && Math.random() < 0.3
-                          ? "rain"
+                        : (T.wx === "rain" || T.wx === "snow") && Math.random() < (T.wx === "snow" ? 0.5 : 0.3)
+                          ? T.wx
                           : duskNow && Math.random() < 0.4
                             ? "dusk"
                             : (ph === "lunch" || ph === "morning" || ph === "afternoon") && Math.random() < 0.45
@@ -1937,9 +1959,21 @@ function netOutage(ws) {
         if (w.state === "hurt" && w.task && netFault(w.task.last_error)) hit.push(w.id + "@" + (w.task.last_run || ""));
     return hit.sort().join(",");
 }
+// What the rack's front panel reads on hover or click: who is down with a real network fault, else how many desks
+// are really busy (the rack's blink rate already follows that). It never claims anything the runner didn't report.
+function rackReadout(ws, busy) {
+    const down = [];
+    for (const w of ws) if (w.state === "hurt" && w.task && netFault(w.task.last_error)) down.push(w);
+    if (down.length) {
+        const names = down.slice(0, 3).map(whoOf).join(", ");
+        return { down, text: `link down: ${names}${down.length > 3 ? ` +${down.length - 3}` : ""}` };
+    }
+    return { down, text: busy ? `server rack · ${busy} desk${busy === 1 ? "" : "s"} busy` : "server rack · quiet" };
+}
 let netOut = "",
     rackFor = "",
-    rackReboot = 0;
+    rackReboot = 0,
+    rackTest = -1e9;
 function rackCheck(now) {
     netOut = netOutage(workers.values());
     if (!netOut || rackFor === netOut || RACK_SPOT.taken) return;

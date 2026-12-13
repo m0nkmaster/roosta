@@ -1587,8 +1587,8 @@ def test_normalise_documents_allows_only_relative_workspace_markdown():
         {"label": "Escape", "path": "../outside.md"},
         {"label": "Absolute", "path": "/tmp/outside.md"},
         {"label": "Not Markdown", "path": "drafts/data.json"},
-        {"label": "Roosta internals", "path": ".roosta/tasks.md"},
-        {"label": "Case variant", "path": ".Roosta/EVOLUTION.md"},
+        {"label": "Roosta internals", "path": ".office/tasks.md"},
+        {"label": "Case variant", "path": ".Office/EVOLUTION.md"},
     ])
     assert documents == [{
         "label": "Open draft",
@@ -1610,7 +1610,7 @@ def test_resolve_workspace_markdown_rejects_escape_and_reads_existing_doc(tmp_pa
 
 
 def test_resolve_workspace_markdown_checks_where_a_symlink_lands(tmp_path):
-    state = tmp_path / ".roosta" / "state"
+    state = tmp_path / ".office" / "state"
     state.mkdir(parents=True)
     (state / "creds.txt").write_text("token")
     (state / "notes.md").write_text("# State\n")
@@ -1635,7 +1635,7 @@ def test_resolve_workspace_markdown_checks_where_a_symlink_lands(tmp_path):
 
 
 def test_resolve_workspace_text_opens_roosta_config_but_not_state_or_dotfiles(tmp_path):
-    config = tmp_path / ".roosta"
+    config = tmp_path / ".office"
     (config / "state" / "cache").mkdir(parents=True)
     (config / "connectors.yaml").write_text("connectors: []\n")
     (config / "operating-model.md").write_text("# Model\n")
@@ -1645,11 +1645,11 @@ def test_resolve_workspace_text_opens_roosta_config_but_not_state_or_dotfiles(tm
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "config.yaml").write_text("x")
 
-    assert workspace.resolve_workspace_text(".roosta/connectors.yaml", tmp_path) == (config / "connectors.yaml").resolve()
-    assert workspace.resolve_workspace_text(".roosta/operating-model.md", tmp_path).name == "operating-model.md"
-    for bad in (".roosta/state/cache/secret.json", ".roosta/STATE/cache/secret.json",
-                ".roosta/tasks.json", ".env.json", ".git/config.yaml",
-                ".roosta/../.env.json", ".roosta/.hidden.yaml",
+    assert workspace.resolve_workspace_text(".office/connectors.yaml", tmp_path) == (config / "connectors.yaml").resolve()
+    assert workspace.resolve_workspace_text(".office/operating-model.md", tmp_path).name == "operating-model.md"
+    for bad in (".office/state/cache/secret.json", ".office/STATE/cache/secret.json",
+                ".office/tasks.json", ".env.json", ".git/config.yaml",
+                ".office/../.env.json", ".office/.hidden.yaml",
                 ".agents/skills/test/config.json", ".agents/skills/test/.hidden.md",
                 ".agents/skills/test/private/reference.md", ".agents/settings.md"):
         with pytest.raises(ValueError):
@@ -1682,8 +1682,8 @@ def test_workspace_document_endpoint_shows_linked_text_files_as_source(monkeypat
     (project / "confluence-page.storage.html").write_text("<p>Fortnightly ```x```</p>\n")
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".claude" / "settings.json").write_text("{}")
-    (tmp_path / ".roosta" / "state").mkdir(parents=True)
-    (tmp_path / ".roosta" / "state" / "x.json").write_text("{}")
+    (tmp_path / ".office" / "state").mkdir(parents=True)
+    (tmp_path / ".office" / "state" / "x.json").write_text("{}")
     (project / "run.sh").write_text("echo")
     monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
 
@@ -1692,14 +1692,14 @@ def test_workspace_document_endpoint_shows_linked_text_files_as_source(monkeypat
 
     assert body["title"] == "confluence-page.storage.html"
     assert body["content"] == "````html\n<p>Fortnightly ```x```</p>\n````"
-    for path in (".claude/settings.json", ".roosta/state/x.json", "../outside.html",
+    for path in (".claude/settings.json", ".office/state/x.json", "../outside.html",
                  "projects/ai-office-hours/run.sh"):
         assert asyncio.run(appmod.api_workspace_document(path)).status_code == 400, path
     assert asyncio.run(appmod.api_workspace_document("projects/missing.csv")).status_code == 404
 
 
 @pytest.mark.parametrize("path", [
-    ".roosta/skill-forks/roosta-engineer/SKILL.md",
+    ".office/skill-forks/roosta-engineer/SKILL.md",
     ".agents/skills/context-trim/SKILL.md",
     ".agents/skills/context-trim/references/measure.md",
 ])
@@ -1725,8 +1725,8 @@ console.log(JSON.stringify([link.pathname, link.searchParams.get('path'), link.s
   linkedHeading(article,link.hash)?.textContent, linkedHeading(article,'#absent') ?? null,
   assistantLinkHref('https://example.com/other.md#section'), requestedPath('drafts/notes.txt'),
   requestedPath('drafts/my%20notes.md#overview'),
-  ['../outside.md', 'drafts/%2e%2e/outside.md', '.roosta/state/private.md',
-   '.roosta/skill-forks/.secret.md', '.git/config.md', '.agents/skills/test/config.json',
+  ['../outside.md', 'drafts/%2e%2e/outside.md', '.office/state/private.md',
+   '.office/skill-forks/.secret.md', '.git/config.md', '.agents/skills/test/config.json',
    '.agents/skills/test/.hidden.md', 'javascript:alert(1)'].every(refused)]));
 """
     result = subprocess.run([node, "-e", js, path + "#workspace-scope"],
@@ -1770,7 +1770,7 @@ console.log(JSON.stringify([
   opens('../weaponx-assistant/agentx-scorecard.md', base), opens('../../notes/a%20b.md#x', base),
   opens('local-testing.md', base), opens('./plan.md', base), opens('/PRIORITIES.md', base),
   opens('projects/x/README.md', ''), new URL(assistantLinkHref('../../notes/a.md#x', base), location).hash,
-  ['../../../outside.md', '../../.git/config.md', '../../.roosta/state/x.md'].every(refused),
+  ['../../../outside.md', '../../.git/config.md', '../../.office/state/x.md'].every(refused),
   (() => { try { assistantLinkHref('../x.md'); return false; } catch { return true; } })()]));
 """
     result = subprocess.run([node, "-e", js], capture_output=True, text=True, check=True)
@@ -1780,14 +1780,14 @@ console.log(JSON.stringify([
 
 
 def test_engineer_draft_survives_board_normalisation_and_opens(monkeypatch, tmp_path):
-    path = ".roosta/engineer/upstream/2026-11-27-example.md"
+    path = ".office/engineer/upstream/2026-11-27-example.md"
     draft = tmp_path / path
     draft.parent.mkdir(parents=True)
     draft.write_text("# Feedback draft")
     monkeypatch.setattr(appmod.paths, "WORKSPACE", tmp_path)
     document = {"path": path, "label": "Open draft"}
-    private = [".roosta/state/notes.md", ".roosta/tasks.yaml", ".roosta/engineer/.hidden.md",
-               ".roosta/engineer/private/notes.md", ".roosta/engineer/upstream/../notes.md"]
+    private = [".office/state/notes.md", ".office/tasks.yaml", ".office/engineer/.hidden.md",
+               ".office/engineer/private/notes.md", ".office/engineer/upstream/../notes.md"]
     item = {"id": "feedback", "title": "Review feedback",
             "documents": [document, *({"path": name} for name in private)]}
     card = board.normalise_board_doc({"items": [item]})["items"][0]
@@ -1795,7 +1795,7 @@ def test_engineer_draft_survives_board_normalisation_and_opens(monkeypatch, tmp_
     response = asyncio.run(appmod.api_workspace_document(card["documents"][0]["path"]))
     assert response.status_code == 200
     assert json.loads(response.body)["content"] == "# Feedback draft"
-    state = tmp_path / ".roosta/state/notes.md"
+    state = tmp_path / ".office/state/notes.md"
     state.parent.mkdir()
     state.write_text("internal")
     draft.unlink()
@@ -1805,7 +1805,7 @@ def test_engineer_draft_survives_board_normalisation_and_opens(monkeypatch, tmp_
 
 
 def test_workspace_document_skill_fork_containment(monkeypatch, tmp_path):
-    path = ".roosta/skill-forks/roosta-engineer/SKILL.md"
+    path = ".office/skill-forks/roosta-engineer/SKILL.md"
     workspace = tmp_path / "workspace"
     skill = workspace / path
     skill.parent.mkdir(parents=True)
@@ -1815,7 +1815,7 @@ def test_workspace_document_skill_fork_containment(monkeypatch, tmp_path):
     assert response.status_code == 200
     assert "## Workspace scope" in json.loads(response.body)["content"]
     alias = workspace / "public.md"
-    for target in (tmp_path / "outside.md", workspace / ".roosta/state/secret.md",
+    for target in (tmp_path / "outside.md", workspace / ".office/state/secret.md",
                    skill.parent / ".private.md", workspace / ".hidden.md", workspace / "private.key"):
         target.parent.mkdir(exist_ok=True)
         target.write_text("private")
@@ -3109,7 +3109,7 @@ def test_document_chat_item_rejects_escape_missing_and_foreign_ids(tmp_path):
     assert chat_items.document_chat_item("doc:notes/a.md", tmp_path)["project_ref"] is None
     assert chat_items.document_chat_item("doc:../outside.md", tmp_path) is None
     assert chat_items.document_chat_item("doc:notes/missing.md", tmp_path) is None
-    assert chat_items.document_chat_item("doc:.roosta/AGENTS.md", tmp_path) is None
+    assert chat_items.document_chat_item("doc:.office/AGENTS.md", tmp_path) is None
     assert chat_items.document_chat_item("notes/a.md", tmp_path) is None
 
 
@@ -3231,7 +3231,7 @@ def test_hire_chat_item_sets_up_a_new_worker_through_write_a_skill():
     assert "write-a-skill" in voice and "scheduled-worker.md" in voice
     # Hiring must consult the Workers catalogue, not just the workspace skill directory.
     assert "/api/skills/unscheduled" in voice
-    assert ".roosta/tasks.yaml" in voice and "only after" in voice
+    assert ".office/tasks.yaml" in voice and "only after" in voice
     assert "never put a schedule in the skill" in voice
     for bad in ("hire:xyz", "hire:0123456789AB", "hire:0123456789abc", "chat:0123456789ab", ""):
         assert chat_items.hire_chat_item(bad) is None

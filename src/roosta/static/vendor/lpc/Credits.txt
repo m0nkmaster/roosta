@@ -39,6 +39,8 @@ body-f/<tone>, head-f/<tone> Characters/Body/Body 01 - Feminine, Thin; Character
 head-old/<tone>              Characters/Head/Head 03 - Elderly
 legs, feet, shirt/<colour>   Characters/Clothing/Masculine, Thin (Pants 03, Shoes 01, Shirt 04 - T-shirt)
 legs-f, feet-f, shirt-f/<c>  Characters/Clothing/Feminine, Thin (same pieces)
+jumper/<c>, jumper-f/<c>     Characters/Clothing/<Masculine|Feminine>, Thin/Torso/Shirt 01 - Longsleeve Shirt
+cardigan/<c>, cardigan-f/<c> Characters/Clothing/<Masculine|Feminine>, Thin/Torso 2/Sweater 01 - Cardigan
 hair/<style>/<colour>        Characters/Hair (Short 01-08, Medium 01-04 and 06-10, Facial Hair 03, 05, 06, 07)
 hair-behind/<style>/<colour> The same styles' _Behind sheets
 glasses/round, /halfmoon     Characters/Head Accessories/Eyewear 01 - Glasses, Eyewear 02 - Halfmoon Glasses

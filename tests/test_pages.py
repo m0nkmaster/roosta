@@ -41,8 +41,8 @@ def test_workspace_files_returns_frontmatter_without_bodies(tmp_path):
     readme = tmp_path / "projects" / "atlas" / "README.md"
     readme.parent.mkdir(parents=True)
     readme.write_text("---\ntitle: Atlas\nstatus: active\n---\n# Atlas\n\nSecret body.\n")
-    (tmp_path / ".roosta").mkdir()
-    (tmp_path / ".roosta" / "x.md").write_text("hidden")
+    (tmp_path / ".office").mkdir()
+    (tmp_path / ".office" / "x.md").write_text("hidden")
     files = pages.workspace_files("**/*.md", tmp_path)
     assert [f["path"] for f in files] == ["projects/atlas/README.md"]
     assert files[0]["frontmatter"] == {"title": "Atlas", "status": "active"}

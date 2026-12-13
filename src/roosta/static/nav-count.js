@@ -12,6 +12,8 @@
   ];
   // Tabler Icons "settings" (MIT), inline so a cached sprite can never leave it blank.
   const COG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065z"/><path d="M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"/></svg>';
+  // Tabler Icons "microphone" (MIT).
+  const MIC = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5a3 3 0 0 1 6 0v5a3 3 0 0 1 -6 0z"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>';
   const PAGES_KEY = 'roosta-custom-pages';
   const RETURN_KEY = 'assistant-return';
   const COUNT_KEY = 'assistant-nav-count';
@@ -132,6 +134,41 @@
     } catch (e) {}
   }
 
+  // Live voice call, top right, when REALTIME_URL and REALTIME_KEY are configured. The call runs in
+  // its own small /voice window (static/voice.js) so it survives page changes; this button opens
+  // it, or hangs it up, and follows its state over a broadcast channel.
+  async function showVoice() {
+    const tools = document.querySelector('header.workspace-header .workspace-tools');
+    if (!tools || !navigator.mediaDevices || !window.BroadcastChannel) return;
+    try { if (!(await (await fetch('/api/voice')).json()).available) return; } catch (e) { return; }
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'workspace-voice';
+    button.title = 'Talk to Roosta';
+    button.setAttribute('aria-label', 'Talk to Roosta');
+    button.innerHTML = MIC;
+    const status = document.createElement('span');
+    status.className = 'workspace-voice-status';
+    status.setAttribute('role', 'status');
+    const channel = new BroadcastChannel('roosta-voice');
+    let live = false;
+    const render = ({ state, text }) => {
+      live = state === 'live' || state === 'connecting';
+      button.dataset.state = state;
+      button.setAttribute('aria-pressed', String(live));
+      button.title = live ? 'Hang up' : 'Talk to Roosta';
+      status.textContent = text || '';
+    };
+    render({ state: 'idle', text: '' });
+    channel.onmessage = e => { if (e.data?.state) render(e.data); };
+    channel.postMessage({ command: 'state' });
+    button.onclick = () => {
+      if (live) return channel.postMessage({ command: 'hangup' });
+      if (!window.open('/voice', 'roosta-voice', 'popup,width=320,height=200')) render({ state: 'error', text: 'Allow pop-ups to talk' });
+    };
+    tools.prepend(status, button);
+  }
+
   async function showUpdateNotice() {
     if (document.hidden || isCurrent('/settings')) return;
     try {
@@ -172,6 +209,7 @@
     setAssistantReturn();
     setNavCount(cachedCount()); // the last known count at once; the fetch corrects it
     showVersion();
+    showVoice();
     refreshPages();
     showUpdateNotice();
     setInterval(showUpdateNotice, 60000);

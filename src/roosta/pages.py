@@ -1,7 +1,7 @@
-"""Custom pages: static HTML and JS in .roosta/pages/<name>/, served at /pages/<name>/.
+"""Custom pages: static HTML and JS in .office/pages/<name>/, served at /pages/<name>/.
 
 Pages read the generic read-only APIs plus JSON that scheduled skills write to
-.roosta/state/pages/<name>/. A workspace page named like a shipped one replaces it.
+.office/state/pages/<name>/. A workspace page named like a shipped one replaces it.
 """
 
 from __future__ import annotations

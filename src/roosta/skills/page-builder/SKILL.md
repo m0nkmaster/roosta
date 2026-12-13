@@ -1,11 +1,11 @@
 ---
 name: page-builder
-description: Build a custom page for the Roosta Assistant - static HTML and JS in .roosta/pages/<name>/ that reads Roosta's read-only APIs and JSON written by a scheduled skill. Use when the user asks for a new page, view, dashboard, tracker, board or screen in Roosta, or wants to change or replace a shipped page.
+description: Build a custom page for the Roosta Assistant - static HTML and JS in .office/pages/<name>/ that reads Roosta's read-only APIs and JSON written by a scheduled skill. Use when the user asks for a new page, view, dashboard, tracker, board or screen in Roosta, or wants to change or replace a shipped page.
 ---
 
 # Page builder
 
-A custom page is a folder `.roosta/pages/<name>/` holding `index.html` and any JS, CSS or images it needs. Roosta serves it at `/pages/<name>/` and adds it to the top navigation on every page, titled from its `<title>`. There is no build step and no server code: a page only reads.
+A custom page is a folder `.office/pages/<name>/` holding `index.html` and any JS, CSS or images it needs. Roosta serves it at `/pages/<name>/` and adds it to the top navigation on every page, titled from its `<title>`. There is no build step and no server code: a page only reads.
 
 ## Decide the data first
 
@@ -15,9 +15,9 @@ A page shows one of three things:
 |------|--------|
 | Workspace documents | `GET /api/workspace/files?glob=<glob>`: path, title, frontmatter and modified time per Markdown file (no bodies). `GET /api/workspace/document?path=<path>` for one document's full text |
 | Scheduled work | `GET /api/tasks`: every task's status and `last_output` |
-| Anything else | JSON a scheduled skill writes to `.roosta/state/pages/<name>/<file>.json`, read with `GET /api/pages/<name>/data/<file>.json` |
+| Anything else | JSON a scheduled skill writes to `.office/state/pages/<name>/<file>.json`, read with `GET /api/pages/<name>/data/<file>.json` |
 
-If the page needs data from a tool (tickets, calendar, a database), write or extend a **skill** that fetches it and writes the JSON file, and schedule it in `.roosta/tasks.yaml`. Never fetch from a tool in the page, never call a write endpoint, and never put credentials in a page. If a page needs a capability no API offers, say so: it becomes an upstream request for Roosta (the `roosta-engineer` drafts it), not a workaround.
+If the page needs data from a tool (tickets, calendar, a database), write or extend a **skill** that fetches it and writes the JSON file, and schedule it in `.office/tasks.yaml`. Never fetch from a tool in the page, never call a write endpoint, and never put credentials in a page. If a page needs a capability no API offers, say so: it becomes an upstream request for Roosta (the `roosta-engineer` drafts it), not a workaround.
 
 Other read-only endpoints pages may use: `/api/board` (the Assistant board), `/api/activity` (recent runs), `/api/pulse` (workspace telemetry), `/api/profile` (the user's name).
 

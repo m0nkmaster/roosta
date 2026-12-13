@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Roosta call</title>
+<link rel="icon" href="/static/favicon.png" type="image/png">
+<link rel="stylesheet" href="/static/vendor/tabler/tabler.min.css">
+<link rel="stylesheet" href="/static/shell.css">
+<script src="/static/theme.js"></script>
+<style>
+  body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.9rem;min-height:100vh;margin:0;text-align:center}
+  #voice-status{color:var(--console-text);font-size:.95rem}
+  .voice-hint{color:var(--console-tertiary);font-size:.75rem;margin:0}
+</style></head>
+<body>
+<!-- The live voice call lives in this small window so it survives page changes in the app. -->
+<div id="voice-status" role="status">Connecting…</div>
+<button type="button" class="btn btn-danger" id="voice-hang-up">Hang up</button>
+<p class="voice-hint">Keep this window open while you talk; the app's pages can change freely.</p>
+<script type="module">
+  import { start, hangUp } from '/static/voice.js';
+  const status = document.getElementById('voice-status');
+  document.getElementById('voice-hang-up').onclick = () => { hangUp(); window.close(); };
+  start((state, text) => { status.textContent = text || 'Call ended'; });
+</script>
+</body></html>

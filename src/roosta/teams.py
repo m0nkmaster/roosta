@@ -24,7 +24,7 @@ from roosta.connectors import run_command
 from roosta.telegram_commands import Screen, button, esc
 
 log = logging.getLogger(__name__)
-STATE = ".roosta/state/ai-connections/teams.json"
+STATE = ".office/state/ai-connections/teams.json"
 NOTES = "48:notes"  # the signed-in user's Notes to self chat
 NEW_CHAT = "Started a new chat from Teams."
 CHECKPOINT_LIMIT = 64 * 1024
@@ -339,7 +339,7 @@ def command(action, workspace: Path):
     workspace = workspace.expanduser().resolve()
     try:
         path = skills.local(workspace, STATE)
-        if not (workspace / ".roosta").is_dir():
+        if not (workspace / ".office").is_dir():
             print("Choose an initialised Roosta workspace with --workspace.")
             return 1
         if action == "status":
@@ -354,7 +354,7 @@ def command(action, workspace: Path):
                 if path.exists():
                     state = State.load(path)
                     if state.pending is not None:
-                        history = ConversationHistoryStore(".roosta/state/assistant/chat-history.json",
+                        history = ConversationHistoryStore(".office/state/assistant/chat-history.json",
                                                            workspace=workspace)
                         asyncio.run(state.recover(history, path))
                     path.unlink()

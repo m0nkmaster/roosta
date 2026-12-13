@@ -24,7 +24,7 @@ def manager_binary(name):
         raise UpdateError(f"Put the original {name} executable on PATH, then retry.")
     path = Path(binary).resolve()
     workspace = updates.paths.WORKSPACE
-    if path.parent == Path.cwd() or ((workspace / ".roosta").is_dir() and path.is_relative_to(workspace)):
+    if path.parent == Path.cwd() or ((workspace / ".office").is_dir() and path.is_relative_to(workspace)):
         raise UpdateError(f"Use a {name} executable installed outside the workspace.")
     return binary
 

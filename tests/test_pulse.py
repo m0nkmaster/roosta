@@ -109,7 +109,7 @@ def test_scan_workspace_counts_projects_and_skips_roosta_config(tmp_path, monkey
 
     core = tmp_path / ".installed"
     monkeypatch.setattr(paths, "CORE_SKILLS_DIR", core)
-    for directory in (core / "actor", core / "sender", tmp_path / ".roosta/skill-forks/actor",
+    for directory in (core / "actor", core / "sender", tmp_path / ".office/skill-forks/actor",
                       tmp_path / ".cursor/skills/custom"):
         directory.mkdir(parents=True)
         (directory / "SKILL.md").touch()
@@ -118,8 +118,8 @@ def test_scan_workspace_counts_projects_and_skips_roosta_config(tmp_path, monkey
     (tmp_path / "projects" / "team-okrs" / "README.md").write_text("# OKRs\n\nhello world")
     (tmp_path / "notes").mkdir()
     (tmp_path / "notes" / "note.md").write_text("one two three four")
-    (tmp_path / ".roosta").mkdir(exist_ok=True)
-    (tmp_path / ".roosta" / "secret.md").write_text("should not count")
+    (tmp_path / ".office").mkdir(exist_ok=True)
+    (tmp_path / ".office" / "secret.md").write_text("should not count")
     (tmp_path / ".claude" / "skills" / "actor").mkdir(parents=True)
     (tmp_path / ".claude" / "skills" / "actor" / "SKILL.md").write_text("skill")
 

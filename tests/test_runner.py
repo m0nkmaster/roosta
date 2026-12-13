@@ -1290,7 +1290,7 @@ def test_activity_records_session_id_from_task_run(tmp_path):
 
 
 def test_roosta_engineer_run_never_commits_the_workspace(tmp_path, monkeypatch):
-    """Other sessions' pending .roosta/ edits stay theirs: no pre-run checkpoint commit."""
+    """Other sessions' pending .office/ edits stay theirs: no pre-run checkpoint commit."""
     async def scenario():
         spawned: list[tuple] = []
 
@@ -3959,10 +3959,10 @@ def test_cache_read_closes_descriptor_when_fdopen_fails(tmp_path, monkeypatch):
             os.fstat(descriptors[0])
 
 
-@pytest.mark.parametrize("linked", [".roosta", "state", "cache"])
+@pytest.mark.parametrize("linked", [".office", "state", "cache"])
 def test_cache_reconciliation_refuses_linked_directory(tmp_path, linked):
     workspace = tmp_path / "workspace"
-    cache = workspace / ".roosta/state/cache"
+    cache = workspace / ".office/state/cache"
     cache.mkdir(parents=True)
     component = next(path for path in (cache, *cache.parents) if path.name == linked)
     external = tmp_path / "outside"

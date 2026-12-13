@@ -48,7 +48,7 @@ def entries(data, key):
 def yaml_entries(root, key):
     import yaml
     try:
-        return entries(yaml.safe_load(read_file(root / ".roosta" / (key + ".yaml"), root)), key)
+        return entries(yaml.safe_load(read_file(root / ".office" / (key + ".yaml"), root)), key)
     except yaml.YAMLError:
         raise ValueError("invalid YAML") from None
 
@@ -231,7 +231,7 @@ def ownership_check(root, add):
 
 
 def ai_checks(root, add, tasks):
-    path = root / ".roosta/state/ai-connections.json"
+    path = root / ".office/state/ai-connections.json"
     try:
         data = json.loads(read_file(path, root))
     except FileNotFoundError:
@@ -283,7 +283,7 @@ def ai_checks(root, add, tasks):
     else:
         add("Default AI account", "SKIP", "No named accounts configured")
     for tool in ("claude", "pi", "ollama", "agent"):
-        cache = root / ".roosta/state/cache/runtimes"
+        cache = root / ".office/state/cache/runtimes"
         found = shutil.which(tool)
         if not found and tool in ("claude", "pi") and cache.resolve() == cache:
             found = any(p.is_file() and os.access(p, os.X_OK) and p.resolve().is_relative_to(cache)
@@ -304,13 +304,13 @@ def workspace_checks(root, add, selected):
     if not root.is_dir():
         add("Directory", "FAIL", "Workspace directory missing. Choose an existing folder.")
         return
-    config_dir = root / ".roosta"
+    config_dir = root / ".office"
     if not config_dir.is_dir():
         add("Workspace layout", "FAIL" if selected else "WARN",
-            "No .roosta directory. Pass --workspace <folder> or initialise a workspace with roosta init.")
+            "No .office directory. Pass --workspace <folder> or initialise a workspace with roosta init.")
         return
     if config_dir.resolve() != config_dir:
-        add("Workspace layout", "FAIL", "Replace the linked .roosta directory with workspace-local configuration.")
+        add("Workspace layout", "FAIL", "Replace the linked .office directory with workspace-local configuration.")
         return
     ready = all(os.access(p, os.R_OK | os.W_OK | os.X_OK) for p in (root, config_dir))
     state = config_dir / "state"

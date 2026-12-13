@@ -1,4 +1,4 @@
-# The starter schedule. The setup skill copies these entries into .roosta/tasks.yaml.
+# The starter schedule. The setup skill copies these entries into .office/tasks.yaml.
 tasks:
   - id: assistant
     skill: assistant

@@ -43,8 +43,8 @@ Paths are relative to `src/roosta/` unless marked otherwise.
 | `static/` | Pages and shared navigation, theme, resizing and Markdown helpers |
 | `desktop/` (repo root) | Native macOS shell and runner supervision |
 
-Workspace configuration is `.roosta/tasks.yaml` and `.roosta/connectors.yaml`.
-Gitignored runtime data lives under `.roosta/state/`: task output in `cache/{id}.json`,
+Workspace configuration is `.office/tasks.yaml` and `.office/connectors.yaml`.
+Gitignored runtime data lives under `.office/state/`: task output in `cache/{id}.json`,
 chat/board stores in `assistant/`, transport checkpoints in `ai-connections/` and
 custom-page data in `pages/<name>/`.
 
@@ -52,7 +52,7 @@ custom-page data in `pages/<name>/`.
 to `AGENTS.md` and `.claude/skills` to `.agents/skills`, using independent folders
 when links are unavailable. The saved workspace is in `~/.config/roosta/config.json`.
 Core skills and the operating model run from the installed package; workspace
-additions and pinned forks live in `.roosta/skill-extensions/` and `.roosta/skill-forks/`.
+additions and pinned forks live in `.office/skill-extensions/` and `.office/skill-forks/`.
 Existing startup migration logic runs before workers and chats.
 
 ## Validation and reloads

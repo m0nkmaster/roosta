@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 
+import httpx
 import uvicorn
 from fastapi.encoders import jsonable_encoder
 from fastapi import FastAPI, Request, Depends, HTTPException, Query
@@ -26,7 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from roosta import attachments, commands, document_editor, teams, telegram, telegram_commands, updates
+from roosta import attachments, commands, document_editor, teams, telegram, telegram_commands, updates, voice
 from roosta import connectors as connectors_mod
 from roosta import cli, paths, profile, skills
 from roosta import __version__
@@ -372,7 +373,7 @@ async def api_settings_workspace_set(body: dict):
     git = body.get("git", True) is not False
     message = ""
     if action == "select":
-        if not (target / ".roosta").is_dir():
+        if not (target / ".office").is_dir():
             return ai_settings_result(
                 {"error": f"{target} is not a Roosta workspace. Create or adopt it instead."}, 400)
         cli.remember_workspace(target)
@@ -946,7 +947,7 @@ async def api_workspace_files(glob: str = "**/*.md"):
 
 @app.get("/api/pages/{name}/data/{file}")
 async def api_page_data(name: str, file: str):
-    """JSON a scheduled skill wrote for a page, from .roosta/state/pages/<name>/<file>."""
+    """JSON a scheduled skill wrote for a page, from .office/state/pages/<name>/<file>."""
     if not pages.PAGE_NAME.fullmatch(name) or not file.endswith(".json"):
         return JSONResponse({"error": "not found"}, status_code=404)
     target = pages.contained(pages.PAGE_DATA_DIR / name, file)
@@ -1600,6 +1601,11 @@ async def changelog_page():
     return FileResponse(pages.page_file("changelog"))
 
 
+@app.get("/voice")
+async def voice_page():
+    return FileResponse(paths.STATIC_DIR / "voice.html")
+
+
 @app.get("/settings")
 async def settings_page():
     return FileResponse(pages.page_file("settings"))
@@ -1696,6 +1702,23 @@ async def api_pulse():
             for item in active_items if item.get("project_ref") or item.get("documents")
         ],
     ))
+
+
+@app.get("/api/voice")
+async def api_voice():
+    return {"available": voice.config() is not None}
+
+
+@app.post("/api/voice/session", dependencies=[Depends(local_ai_settings)])
+async def api_voice_session():
+    """Short-lived Realtime credentials for the header's live voice call."""
+    try:
+        return JSONResponse(await voice.session(), headers={"Cache-Control": "no-store"})
+    except LookupError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        logging.getLogger(__name__).warning("voice session failed: %s", exc)
+        return JSONResponse({"error": "Couldn't start a voice session with Azure."}, status_code=502)
 
 
 @app.get("/api/projects/{slug}")

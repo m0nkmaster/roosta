@@ -52,7 +52,7 @@ it there, not by bolting narrative onto a skill.
   compliant - do **not** re-flag them each pass. The strict rule applies only to
   transferable/domain skills.
 - **Commit only files you changed** - never `git add -A`.
-- **Don't touch** editor or tool config (`.obsidian/`, `.cursor/`, `.roosta/`).
+- **Don't touch** editor or tool config (`.obsidian/`, `.cursor/`, `.office/`).
 - **Verify before you write.** Check any fact against ground truth
   (code / runbook / live MCP) first. A confident wrong fix is worse than a stale
   skill.

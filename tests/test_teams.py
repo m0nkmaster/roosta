@@ -100,7 +100,7 @@ def test_new_chat_and_unknown_numbers(office, monkeypatch):
 
 
 def test_unrecorded_post_hides_only_its_window(tmp_path, monkeypatch):
-    (tmp_path / ".roosta").mkdir()
+    (tmp_path / ".office").mkdir()
     now = int(time.time() * 1000)
     state = bound(tmp_path, posting=[now])
     state.since = now - 10_000
@@ -186,7 +186,7 @@ def test_checkpoint_rejects_mismatched_claims(tmp_path):
 
 
 def test_cli_connects_and_disconnect_recovers_a_claimed_message(tmp_path, monkeypatch, capsys):
-    (tmp_path / ".roosta").mkdir()
+    (tmp_path / ".office").mkdir()
     monkeypatch.setenv("ROOSTA_WORKSPACE", str(tmp_path))
     newest = 99_999_999_999_999
     monkeypatch.setattr(teams, "msteams", AsyncMock(return_value={"success": True, "messages": [{"id": str(newest)}]}))
@@ -202,6 +202,6 @@ def test_cli_connects_and_disconnect_recovers_a_claimed_message(tmp_path, monkey
     with tg.skills.ownership_lock(tmp_path, "skill-runner", wait=False):
         assert run("disconnect") == 1
     assert run("disconnect") == 0 and not path.exists()
-    history = ConversationHistoryStore(".roosta/state/assistant/chat-history.json", workspace=tmp_path)
+    history = ConversationHistoryStore(".office/state/assistant/chat-history.json", workspace=tmp_path)
     assert [e["text"] for e in history.read("chat:123456789abc")] == ["sent while stopping"]
     assert "Teams disconnected" in capsys.readouterr().out

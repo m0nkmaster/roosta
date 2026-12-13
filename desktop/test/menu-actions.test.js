@@ -61,7 +61,7 @@ test("packaged notifications keep the same bundle and signing identity", async (
   assert.equal(signature[signature.indexOf("--sign") + 1], "Assistant Local Notifications");
 });
 
-test("workspace setup asks for migration or adoption and treats Cancel as refusal", async () => {
+test("workspace setup asks for adoption and treats Cancel as refusal", async () => {
   const vm = require("node:vm");
   const main = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
   const promptSource = main.slice(main.indexOf("async function confirmWorkspaceSetup("), main.indexOf("async function initialise("));
@@ -78,11 +78,10 @@ test("workspace setup asks for migration or adoption and treats Cancel as refusa
       return { response };
     } },
   });
-  assert.equal(await confirm({ workspaceDir: "/workspace", migrate: true }), true);
-  assert.equal(dialogs[0].message, "Migrate this workspace to Roosta?");
-  assert.equal(dialogs[0].buttons[0], "Migrate workspace");
+  assert.equal(await confirm({ workspaceDir: "/workspace" }), true);
+  assert.equal(dialogs[0].buttons[0], "Adopt folder");
   response = 1;
-  assert.equal(await confirm({ workspaceDir: "/workspace", migrate: false }), false);
+  assert.equal(await confirm({ workspaceDir: "/workspace" }), false);
   assert.equal(dialogs[1].message, "Adopt this folder as your Roosta workspace?");
   assert.equal(dialogs[1].buttons[0], "Adopt folder");
   assert.equal(dialogs[1].buttons[dialogs[1].cancelId], "Cancel");
@@ -95,7 +94,7 @@ test("missing workspace recovery chooses and remembers an existing Roosta worksp
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "roosta-choose-workspace-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const workspace = path.join(directory, "workspace");
-  fs.mkdirSync(path.join(workspace, ".roosta"), { recursive: true });
+  fs.mkdirSync(path.join(workspace, ".office"), { recursive: true });
   let selected = directory;
   let recoveryMessage = "";
   let saved;

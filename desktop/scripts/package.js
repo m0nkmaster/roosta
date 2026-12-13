@@ -31,6 +31,7 @@ async function build() {
     appBundleId: APP_BUNDLE_ID,
     appCategoryType: "public.app-category.productivity",
     extendInfo: {
+      NSMicrophoneUsageDescription: "Roosta listens during a live voice call you start from the header.",
       NSAppTransportSecurity: {
         NSAllowsArbitraryLoads: false,
         NSAllowsLocalNetworking: true,

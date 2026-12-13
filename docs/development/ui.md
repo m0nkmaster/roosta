@@ -15,6 +15,27 @@ See [Assistant contracts](assistant.md) and [Office rendering](office.md) for pa
   version and a Settings cog. Settings is never a nav link; the macOS app menu also offers it (Cmd+,).
   Add or rename a nav link in the script's `NAV` list only, never in a page
 
+- **`static/voice.html` / `voice.js`** - Live voice call. The header mic opens `/voice`, a small window
+  named `roosta-voice` that holds the call, so it survives page changes in the app; every header
+  follows its state and can hang it up over the `roosta-voice` BroadcastChannel. The mic appears only when `GET /api/voice` reports `available` (`REALTIME_URL` with a `model=<deployment>`
+  query, and `REALTIME_KEY`, from the environment or workspace `.env`). `POST /api/voice/session`
+  (local-only) has `voice.py` mint a short-lived Azure Realtime client secret; the key stays on the
+  backend. The page opens WebRTC to Azure's `/realtime/calls` and answers the model's tool calls
+  with trimmed results from the dashboard's own APIs: board, items and chats, workers with full
+  results and recent runs, run transcripts, activity, health, workspace full-text search (over the
+  `/api/workspace` catalogue, cached two minutes per call), documents, pages/projects/skills, close,
+  snooze, reopen and refresh, running workers, and `show`, which navigates the opener (the main
+  window) to a document, item, worker or page. The instructions favour answering from these tools;
+  only work they can't do goes to `ask_agent`. `message_chat` posts the user's own words verbatim to an
+  existing chat. Both start or continue a chat through
+  `/api/board/chat` and drop the progress stream; the turn is detached. Chat messages are read with
+  `/api/board?thread=<id>`, since the board omits unnamed chats' histories. The call window polls
+  the chats it started every five seconds and, when one replies or stops, adds a system message and
+  asks the model to speak, waiting until neither the user nor the model is talking. The call is not stored as a
+  chat, cannot approve sends, and ends when its window closes. Electron opens `/voice` as a
+  hardened child window (other dashboard links still load in place), grants audio-only `media`
+  permission to the dashboard origin and refuses every other permission request
+
 - **`static/changelog.html`** - `/changelog`, renders `CHANGELOG.md` via `/api/changelog`, which
   also returns the version (the top `## x.y.z` heading). `nav-count.js` adds that version, linked
   here, to the top right of every page's header
@@ -42,7 +63,7 @@ See [Assistant contracts](assistant.md) and [Office rendering](office.md) for pa
 - **Recently closed chats** in Settings shows the newest 10 threads on load and on return from the back/forward cache. With more than 10 available, Show more reveals up to 50 and Show less returns to 10. Restore opens the original conversation in Assistant. The Chats rail also offers a ten-second Undo toast. See the [chat archive contract](assistant.md).
 
 - **Folder browsing** (`GET /api/settings/folders`) keeps listing readable folders when a child's
-  `.roosta` marker cannot be inspected; that child has no workspace badge. An unreadable selected
+  `.office` marker cannot be inspected; that child has no workspace badge. An unreadable selected
   folder still returns an error. The endpoint remains restricted to local Settings requests.
 
 - **`static/shell.css`** - Shared Tabler theme tokens, local Inter font, top navigation, page headers and focus
@@ -163,12 +184,12 @@ another checkout's editable virtualenv, or Python will import that other checkou
 
 ## Custom pages
 
-- **Custom pages** - static HTML/JS in the workspace's `.roosta/pages/<name>/`, served at
+- **Custom pages** - static HTML/JS in the workspace's `.office/pages/<name>/`, served at
   `/pages/<name>/` and added to every page's nav by `nav-count.js` (from `/api/pages`, cached in
   `localStorage` so the link paints at once; folders that override a shipped page are not listed). They read
   only `/api/workspace/files?glob=` (frontmatter, no bodies), `/api/workspace/document`, `/api/tasks`,
   `/api/board`, `/api/profile` and `/api/pages/<name>/data/<file>.json`, which serves JSON skills
-  write to `.roosta/state/pages/<name>/`. A page folder named like a shipped page replaces it
+  write to `.office/state/pages/<name>/`. A page folder named like a shipped page replaces it
   (`pages.page_file`). There are no Python plug-ins: a missing capability becomes a generic API here.
 
 ## Workspace and documents

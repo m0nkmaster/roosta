@@ -7,7 +7,7 @@ Sources (each session ID is printed source-tagged, e.g. ``cursor:0476ab68``):
   * ``oc``     - OpenCode SQLite store (``~/.local/share/opencode/opencode.db``)
   * ``cursor`` - Cursor agent transcripts (``~/.cursor/projects/<enc>/agent-transcripts/``)
   * ``cc``     - Claude Code JSONL (``~/.claude/projects/<enc>/``)
-  * ``assistant`` - Roosta Assistant history (``.roosta/state/assistant/chat-history.json``)
+  * ``assistant`` - Roosta Assistant history (``.office/state/assistant/chat-history.json``)
 
 Usage:
   sessions.py status                           # source availability as JSON
@@ -49,7 +49,7 @@ CLAUDE_DIR = os.environ.get(
 )
 ASSISTANT_HISTORY = os.environ.get(
     "ASSISTANT_HISTORY",
-    os.path.join(WORKTREE, ".roosta", "state", "assistant", "chat-history.json"),
+    os.path.join(WORKTREE, ".office", "state", "assistant", "chat-history.json"),
 )
 
 # Distinctive phrases in the first user message of a Roosta runner session.

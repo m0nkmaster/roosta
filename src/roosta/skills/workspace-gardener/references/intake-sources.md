@@ -1,10 +1,10 @@
 # Intake sources - preflight and what to read
 
-Phase 1 detail for the gardener. Every connected tool, its sign-in check and its quirks are listed in the workspace `TOOLS.md` and `.roosta/connectors.yaml`.
+Phase 1 detail for the gardener. Every connected tool, its sign-in check and its quirks are listed in the workspace `TOOLS.md` and `.office/connectors.yaml`.
 
 ## Preflight - test before declaring anything unavailable
 
-Never guess that a tool is down. Run each connector's cheap `check` command (from `.roosta/connectors.yaml`, or the check `TOOLS.md` gives) and mark a source unavailable only if that command genuinely fails. On a real failure, log the exact failing command, not a blanket "unavailable".
+Never guess that a tool is down. Run each connector's cheap `check` command (from `.office/connectors.yaml`, or the check `TOOLS.md` gives) and mark a source unavailable only if that command genuinely fails. On a real failure, log the exact failing command, not a blanket "unavailable".
 
 ## What to read per source
 

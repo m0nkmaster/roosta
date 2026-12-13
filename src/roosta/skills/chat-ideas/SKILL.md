@@ -1,13 +1,13 @@
 ---
 name: chat-ideas
-description: Write the ideas a new Assistant chat offers, from this workspace's priorities, projects and tools, to `.roosta/state/assistant/chat-ideas.json`. Use on its schedule, or when the user asks to refresh their chat ideas.
+description: Write the ideas a new Assistant chat offers, from this workspace's priorities, projects and tools, to `.office/state/assistant/chat-ideas.json`. Use on its schedule, or when the user asks to refresh their chat ideas.
 ---
 
 # Chat ideas
 
 Write six ideas for the user to click when they start a new chat. They stay up for a week, so each must still make sense in a week.
 
-Read `PROFILE.md`, `PRIORITIES.md`, the `projects/*/README.md` titles and statuses, `TOOLS.md` and `.roosta/tasks.yaml`. Nothing else, and never `private/` or secrets.
+Read `PROFILE.md`, `PRIORITIES.md`, the `projects/*/README.md` titles and statuses, `TOOLS.md` and `.office/tasks.yaml`. Nothing else, and never `private/` or secrets.
 
 Each idea is one sentence the user could send as-is, under 120 characters, in their language variant:
 

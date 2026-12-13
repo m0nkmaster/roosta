@@ -15,8 +15,8 @@ with tempfile.TemporaryDirectory(prefix="roosta-smoke-") as directory:
     env = {"HOME": directory, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"}
     subprocess.run([binary, "--version"], env=env, check=True)
     subprocess.run([binary, "init", "--skip-checks", "--no-git", str(workspace)], env=env, check=True)
-    assert (workspace / ".roosta/tasks.yaml").is_file()
-    (workspace / ".roosta/tasks.yaml").write_text("tasks:\n  - id: smoke\n    skill: assistant\n")
+    assert (workspace / ".office/tasks.yaml").is_file()
+    (workspace / ".office/tasks.yaml").write_text("tasks:\n  - id: smoke\n    skill: assistant\n")
     guard = subprocess.run([binary, "--claude-guard", "send"], input='{"tool_name":"mcp__mail__send"}',
                            text=True, capture_output=True, env=env, check=True)
     assert json.loads(guard.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
