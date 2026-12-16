@@ -2,8 +2,10 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
-## 0.28.0 - 2026-12-13
+## 0.28.0 - 2026-12-16
 
+- **Upgrading from v0.26.4 or earlier?** Stop the app and runner, add `.office/state/` to your workspace’s `.gitignore`, then rename `.roosta/` to `.office/` before restarting. Roosta does not migrate workspace settings or state automatically.
+- Start live voice calls from the header with your own Azure Realtime deployment. The Office adds winter outfits, snow and an interactive server rack.
 - Play five After Hours games in the Office and review suggestions as unsent Assistant drafts.
 - Keep voice calls connected while navigating the dashboard. The chat model picker shows recent models first for each account. Use `/` outside a text field to open commands.
 
