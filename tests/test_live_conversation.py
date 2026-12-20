@@ -1,11 +1,11 @@
 import asyncio
 import json
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import httpx
 import pytest
 
-from scripts.living_office import live
+from scripts.living_office import live, offline
 
 
 @pytest.mark.parametrize('status', [{}, {'cloud': {'disabled': False}}, {'cloud': {'disabled': 'true'}},
@@ -21,6 +21,74 @@ def test_live_requires_explicit_offline_status(status):
     else:
         with pytest.raises((KeyError, ValueError)):
             asyncio.run(check())
+
+
+@pytest.mark.parametrize('failure', ['replaced', 'cloud', 'lost', None])
+def test_disposable_model_guards_every_turn_and_closes_on_exit(monkeypatch, failure):
+    async def scenario():
+        exited = asyncio.Event()
+        supervisor = Mock()
+        supervisor.stdout.readline = AsyncMock(return_value=b'123 45678\n')
+        supervisor.wait = exited.wait
+        supervisor.stdin.close.side_effect = exited.set
+        monkeypatch.setattr(asyncio, 'create_subprocess_exec', AsyncMock(return_value=supervisor))
+        owner = Mock(side_effect=[True, failure != 'replaced'])
+        monkeypatch.setattr(live, 'owns_listener', owner)
+        requests = []
+
+        def respond(req):
+            assert req.url.host == '127.0.0.1' and req.url.port == 45678
+            requests.append(req.url.path)
+            if req.url.path == '/api/status':
+                return httpx.Response(200, json={'cloud': {'disabled': len(requests) == 1 or failure != 'cloud'}})
+            if req.url.path == '/api/show':
+                return httpx.Response(200, json={'details': {'format': 'gguf'}})
+            assert req.url.path == '/api/chat'
+            if not json.loads(req.content)['messages']:
+                return httpx.Response(200, json={})
+            assert not failure
+            return httpx.Response(200, json={'model': 'local', 'done_reason': 'stop',
+                                             'message': {'role': 'assistant', 'content': 'ok'}})
+
+        client = httpx.AsyncClient
+        monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs))
+        async with live.offline_model('local') as ask:
+            if failure == 'lost':
+                exited.set()
+                await asyncio.Future()
+            assert await ask([{'role': 'user', 'content': 'private'}]) == 'ok'
+        return requests
+
+    if failure:
+        with pytest.raises(ExceptionGroup) as error:
+            asyncio.run(asyncio.wait_for(scenario(), 2))
+        assert isinstance(error.value.exceptions[0], ValueError if failure == 'cloud' else RuntimeError)
+    else:
+        assert asyncio.run(scenario()) == ['/api/status', '/api/show', '/api/chat', '/api/status', '/api/chat']
+    asyncio.create_subprocess_exec.return_value.stdin.close.assert_called_once()
+
+
+def test_offline_server_uses_disposable_home_and_reaps_group_on_eof(tmp_path, monkeypatch):
+    user = tmp_path / 'user'
+    models = user / '.ollama/models'
+    models.mkdir(parents=True)
+    monkeypatch.setattr(offline.Path, 'home', lambda: user)
+    launch = MagicMock()
+    launch.return_value.__enter__.return_value = Mock(pid=123, poll=Mock(return_value=None))
+    monkeypatch.setattr(offline.subprocess, 'Popen', launch)
+    monkeypatch.setattr(offline.select, 'select', lambda *args: ([0], [], []))
+    monkeypatch.setattr(offline.os, 'killpg', Mock())
+    monkeypatch.setattr(offline.socket, 'socket', MagicMock())
+    offline.socket.socket.return_value.__enter__.return_value.getsockname.return_value = ('127.0.0.1', 54321)
+    offline.serve(tmp_path)
+    args = launch.call_args.args[0]
+    opts = launch.call_args.kwargs
+    assert args[0] == '/usr/bin/sandbox-exec' and offline.PROFILE in args
+    assert opts['env'] == {'HOME': str(tmp_path), 'TMPDIR': str(tmp_path), 'PATH': '/usr/bin:/bin',
+                           'OLLAMA_HOST': '127.0.0.1:54321', 'OLLAMA_MODELS': str(models),
+                           'OLLAMA_NO_CLOUD': '1', 'OLLAMA_NOPRUNE': '1'}
+    assert opts['start_new_session'] and opts['stderr'] == opts['stdout'] == offline.subprocess.DEVNULL
+    offline.os.killpg.assert_called_once_with(123, offline.signal.SIGKILL)
 
 
 @pytest.mark.parametrize('late', [True, False])

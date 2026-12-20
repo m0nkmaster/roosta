@@ -1,9 +1,12 @@
 """Single-session Mac conversation proof. Generated audio unless explicitly opted in."""
 import argparse
 import asyncio
+from contextlib import asynccontextmanager
 import json
+from pathlib import Path
 import socket
 import subprocess
+import sys
 import time
 
 import httpx
@@ -23,6 +26,48 @@ async def require_offline(client):
     status = (await client.get('/api/status')).raise_for_status().json()
     if status['cloud']['disabled'] is not True:
         raise ValueError('Cloud features must be disabled')
+
+
+def owns_listener(pid, port):
+    # A free port chosen before spawn isn't a reservation or proof of identity.
+    result = subprocess.run(['/usr/sbin/lsof', '-nP', '-a', '-p', str(pid), f'-iTCP@127.0.0.1:{port}',
+                             '-sTCP:LISTEN', '-Fp'], capture_output=True, timeout=2)
+    return result.returncode == 0 and f'p{pid}'.encode() in result.stdout.splitlines()
+
+
+@asynccontextmanager
+async def offline_model(model):
+    supervisor = await asyncio.create_subprocess_exec(
+        sys.executable, '-I', Path(__file__).with_name('offline.py'), start_new_session=True,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+
+    async def watch():
+        await supervisor.wait()
+        raise RuntimeError('Offline service exited')
+
+    try:
+        async with asyncio.TaskGroup() as group:
+            watcher = group.create_task(watch())
+            pid, port = map(int, (await asyncio.wait_for(supervisor.stdout.readline(), 10)).split())
+            async with asyncio.timeout(10):
+                while not await asyncio.to_thread(owns_listener, pid, port):
+                    await asyncio.sleep(0.1)
+            async with httpx.AsyncClient(base_url=f'http://127.0.0.1:{port}', trust_env=False, timeout=100) as client:
+                await require_offline(client)
+                print('Cloud disabled · loading temporary local model…', flush=True)
+                await reasoning.prepare(client, model)
+
+                async def ask(messages):
+                    if not await asyncio.to_thread(owns_listener, pid, port):
+                        raise RuntimeError('Lost offline service')
+                    await require_offline(client)
+                    return await reasoning.answer(client, model, messages, tokens=128)
+
+                yield ask
+            watcher.cancel()
+    finally:
+        supervisor.stdin.close()
+        await supervisor.wait()
 
 
 async def session(reader, writer, ask):
@@ -84,16 +129,8 @@ def verify_bundle():
 
 async def run(model, microphone):
     binary = verify_bundle()
-    async with httpx.AsyncClient(base_url='http://127.0.0.1:11434', trust_env=False, timeout=60) as client:
-        if microphone:
-            await require_offline(client)
-        await reasoning.prepare(client, model)
-
-        async def ask(messages):
-            if microphone:
-                await require_offline(client)
-            return await reasoning.answer(client, model, messages, tokens=128)
-
+    async with offline_model(model) as ask:
+        print('Local model ready', flush=True)
         parent, child = socket.socketpair()
         with parent, child:
             mode = '--microphone' if microphone else '--generated'
@@ -122,7 +159,7 @@ if __name__ == '__main__':
     parser.add_argument('--model', required=True)
     parser.add_argument('--microphone', action='store_true')
     parser.add_argument('--trust-local-retention', action='store_true',
-                        help='I verified this local Ollama service does not log or retain speech text')
+                        help='I reviewed and trust the temporary Ollama service with speech text')
     args = parser.parse_args()
     if args.microphone and not args.trust_local_retention:
         parser.error('Review local model service retention before using microphone text')
