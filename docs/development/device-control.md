@@ -148,6 +148,22 @@ The cold control filled the queue and failed on buffer 34; prepared input passed
 
 **Physical test, user only:** review the #130 trust boundary and obtain fresh consent for audible replies. Connect headphones first. This proof has no acoustic echo cancellation; loudspeaker output could be recognised as user speech. Append `--microphone --trust-local-retention` to the last command. Only grant microphone access to **Roosta Talk Test**. Click Start again after any prompt. Let two replies finish, request a story, then redirect it *while you can hear it speaking*. Verify immediate silence, no continuation or delayed text from that answer and correct recall of an earlier fact. Say Stop, or use Escape or Stop and close. Check the system mic indicator clears. Record timings and verdicts only.
 
+**Physical retest:** the user approved a rebuild and reported the next session worked. Speech revoked at 60.284 s on the onset frame, synthesizer idle 10 ms later and Stop recognised at 64.600 s. The TV was on; timing alone cannot attribute five earlier interruptions. No audio threshold change.
+
+### #132 — continue a Roosta chat by voice
+
+[Acceptance log](https://github.com/m0nkmaster/roosta/issues/132). Run Roosta from this branch with a disposable workspace and a configured chat router. Use an existing **general** chat in Assistant → Chats. Copy the `chat:<12 hex>` item ID from the selected chat URL (decode `%3A` as `:`). Do not use a project, worker, document, board card or chat title. Finish any pending turn or approval. Only the consenting user should run the following, after the [offline service review](#130--tool-free-conversation). Replace the example ID and set `ROOSTA_PORT` if the branch server is not on 7667:
+
+~~~sh
+.venv/bin/python -m scripts.living_office.live --model qwen3.5:latest --microphone --trust-local-retention --chat chat:0123456789ab
+~~~
+
+The terminal confirms the selection. Silent by default; add `--speak` only with headphones and the separate Talk Test installed. The existing signed helpers need no change for this link. Without `--chat` the independent conversation remains available. Generated mode refuses a chat ID.
+
+The controller reads the [bounded local snapshot](assistant.md#local-voice-context) before and after model loading and checks it again before and after each inference. It does not follow the active browser tab. A changed snapshot, busy chat or failed read ends the session rather than switching context. Checks are snapshots, not a lock or continuous revocation of already delivered speech. Only the item ID goes to the app. The isolated local model receives the profile subset and recent conversation as untrusted background, not system instructions. Voice turns are ephemeral: they cannot run the board actor, commands or senders, write history or change account bindings. Return to text still requires manual review and entry.
+
+For acceptance, put different facts in two chats. Ask a question that can only be answered from the selected one, correct it in voice, interrupt a reply and ask about the original. After Stop, verify the board transcript is unchanged. In a separate run, refresh the text context and check old messages are not reused. Do not use private content for evidence.
+
 ### #123 and #122 — isolated conversation and overlay
 
 For a user-operated test on macOS 26 with the checkout's Python environment, desktop dependencies and en_GB Apple SpeechTranscriber installed, run from the checkout root:

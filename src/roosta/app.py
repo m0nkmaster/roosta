@@ -1729,6 +1729,24 @@ async def api_voice():
     return {"available": voice.config() is not None}
 
 
+@app.post("/api/voice/context", dependencies=[Depends(local_ai_settings)])
+async def api_voice_context(body: dict):
+    """Read-only continuation for the local voice controller. Never receive speech here."""
+    item_id = body.get("item_id")
+    if set(body) != {"item_id"} or not isinstance(item_id, str) or not is_general_chat_id(item_id):
+        return ai_settings_result({"error": "Choose one existing general chat."}, 400)
+    if shutting_down or chat_router is None:
+        return ai_settings_result({"error": "Chat is unavailable."}, 503)
+    try:
+        return ai_settings_result(chat_router.voice_context(item_id))
+    except LookupError:
+        return ai_settings_result({"error": "No current chat messages."}, 404)
+    except RuntimeError:
+        return ai_settings_result({"error": "Finish the current chat work first."}, 409)
+    except (OSError, ValueError):
+        return ai_settings_result({"error": "Could not read chat context."}, 503)
+
+
 @app.post("/api/voice/session", dependencies=[Depends(local_ai_settings)])
 async def api_voice_session():
     """Short-lived Realtime credentials for the header's live voice call."""

@@ -1101,6 +1101,39 @@ class ChatRouter:
         start = boundaries[-1]["end"] if boundaries else 0
         return "\n".join(f'{m["role"]}: {m["text"][:400]}' for m in history[start:][-4:])
 
+    def voice_context(self, item_id: str) -> dict:
+        """Read a bounded, visible segment without admitting a turn or binding an AI account."""
+        if not is_general_chat_id(item_id) or not self._topics or not self._persistent_history:
+            raise LookupError
+        if self.shutdown_requested or self.choice_locked(item_id):
+            raise RuntimeError
+        root = Path(self._workspace)
+        if self._topics.path:
+            skills.local(root, self._topics.path)
+        record = self._topics.read(strict=True).get(item_id)
+        if not isinstance(record, dict) or record.get("item_id") != item_id:
+            raise LookupError
+        history = self.conversation_history(item_id, strict=True)
+        boundaries = record.get("boundaries", [])
+        if not isinstance(boundaries, list):
+            raise ValueError
+        start = 0
+        for boundary in boundaries:
+            end = boundary.get("end") if isinstance(boundary, dict) else None
+            if type(end) is not int or not start <= end <= len(history):
+                raise ValueError
+            start = end
+        if start == len(history):
+            raise LookupError
+        if history[-1]["role"] != "assistant" or any(
+                row.get("invocation_pending") or _MARKER.search(row["text"]) for row in history[max(start, len(history) - 4):]):
+            raise RuntimeError
+        recent = self._recent_context(history, boundaries)
+        me = profile.load(skills.local(root, "PROFILE.md"))
+        return {"item_id": item_id, "segment": len(boundaries), "count": len(history),
+                "assistant": me.assistant_name[:80], "user": me.user[:80], "tone": me.tone[:160],
+                "recent": recent}
+
     def choice_locked(self, item_id: str) -> bool:
         lock = self._topic_locks.get(item_id)
         return bool(item_id in self.active_items() or self._message_queues.get(item_id)

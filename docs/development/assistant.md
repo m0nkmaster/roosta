@@ -205,6 +205,18 @@ or invoking a harness. Existing conversations keep their history.
   tools, kept to durable ideas that still hold a week later - and drops anything malformed; with none, the page's built-in
   `EXAMPLES` show. `idea_used` usage events record only whether a workspace or starter idea was picked.
 
+## Local voice context
+
+The [Living Office controller](device-control.md#132--continue-a-roosta-chat-by-voice) reads
+`POST /api/voice/context` with exactly `{"item_id":"chat:0123456789ab"}`. This no-store,
+local-only route reads the existing router; it never initialises an account, starts or cancels
+a turn, writes a transcript, grants authority or issues an Azure token. It exports a bounded
+assistant name, user name, tone and the last four visible text entries (400 characters each)
+since the last context boundary, with item ID, message count and segment number for comparison.
+No topic summary, handoff, attachments, tools or session credentials. Absent, incomplete, busy,
+invalid or unavailable context blocks continuation. This is not authentication of the speaker.
+The existing header call and `/api/voice/session` are independent.
+
 ## Endpoints
 
 `GET /api/board` (rail + done-today + current chat histories + active chat ids +
