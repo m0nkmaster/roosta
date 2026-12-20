@@ -12,6 +12,9 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
     private var button: NSButton?
     #if LIVE
     private var trial = LiveSession()
+    #if TALK
+    private let voice = ReplyVoice()
+    #endif
 
     func watchController() {
         Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
@@ -19,12 +22,32 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
                 if self.trial.poll(at: self.ms) {
                     if !self.trial.generated {
                         guard NSApp.isActive, self.window?.isKeyWindow == true else { self.stop() }
-                        self.render()
                     }
-                    self.trial.shown(at: self.ms)
+                    #if TALK
+                    self.voice.speak(self.trial.reply, muted: self.trial.generated, at: self.ms)
+                    if !self.trial.generated { self.render() }
+                    #else
+                    self.presentReply()
+                    #endif
                 }
+                #if TALK
+                if self.voice.completed(at: self.ms) {
+                    self.presentReply()
+                } else if self.voice.active && self.voice.started && self.trial.speaking(at: self.ms) {
+                    if !self.trial.generated { self.render() }
+                }
+                #endif
             }
         }
+    }
+
+    private func presentReply() {
+        if !trial.generated {
+            guard NSApp.isActive, window?.isKeyWindow == true else { stop() }
+            result?.stringValue = trial.reply
+        }
+        trial.shown(at: ms)
+        if !trial.generated { render() }
     }
     #else
     private var trial = ListeningTrial(log: { print($0) })
@@ -53,14 +76,23 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
         status = label("Microphone off", y: 245, size: 20)
         _ = label("Apple SpeechTranscriber · en_GB · on this Mac\nNo saved recording, transcript or device actions.", y: 209, size: 13)
         #if LIVE
+        #if TALK
+        panel.title = "Roosta · Local talk test"
+        _ = label("Final speech text → local Ollama · \(trial.model)\nSpoken replies · use headphones · say Stop to end", y: 165, size: 13)
+        #else
         _ = label("Final speech text → local Ollama · \(trial.model)\nSilent replies only · no tools · say Stop to end", y: 165, size: 13)
+        #endif
         result = label("", y: 96, size: 15)
         result?.frame.size.height = 68
         #else
         result = label("Month: —", y: 154, size: 24)
         _ = label("Try “Set month to May”, then “Actually, call it June”.\nSay “Change it back to May”, then “Stop” while pending.", y: 104, size: 14)
         #endif
+        #if TALK
+        _ = label("Talk over a reply to interrupt. Stop, Esc or leaving ends the test.", y: 61, size: 12)
+        #else
         _ = label("Wait for each result. Stop, Esc or leaving the window ends the test.", y: 61, size: 12)
+        #endif
         let control = NSButton(title: "Start listening", target: self, action: #selector(toggle))
         control.frame = NSRect(x: 18, y: 18, width: 210, height: 36)
         panel.contentView!.addSubview(control)
@@ -85,6 +117,9 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
     }
 
     @objc private func stop() -> Never {
+        #if TALK
+        voice.interrupt(at: ms)
+        #endif
         trial.stop()
         print("listening ended")
         // Single-session process: exit also releases a device stuck in startup.
@@ -130,7 +165,13 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
             DispatchQueue.main.async {
                 guard let self, !self.trial.stopped else { return }
                 self.trial.final(text, start: start, end: end, at: self.ms)
-                if self.trial.stopped { exit(0) }
+                if self.trial.stopped {
+                    #if TALK
+                    self.voice.interrupt(at: self.ms)
+                    if self.trial.generated && !self.voice.verifiedInterruption { exit(2) }
+                    #endif
+                    exit(0)
+                }
                 if !self.trial.generated { self.render() }
             }
         }
@@ -201,7 +242,12 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
         let first = trial.lastFrame == nil
         #if LIVE
         let previous = trial.status
-        trial.frame(loud: try loudFrame(pcm), count: Int(pcm.frameLength), at: ms)
+        let loud = try loudFrame(pcm)
+        let now = ms
+        #if TALK
+        if loud { voice.interrupt(at: now) }
+        #endif
+        trial.frame(loud: loud, count: Int(pcm.frameLength), at: now)
         if !trial.generated && (first || previous != trial.status) { render() }
         #else
         let countdown = trial.secondsLeft
@@ -215,7 +261,11 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
 
     #if LIVE
     private func render() {
+        #if TALK
+        result?.stringValue = voice.active ? "" : trial.reply
+        #else
         result?.stringValue = trial.reply
+        #endif
         status?.stringValue = "● Mic on · " + trial.status
     }
     #else

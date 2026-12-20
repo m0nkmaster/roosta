@@ -18,6 +18,8 @@ PROFILE = '''(version 1)
 (allow network-outbound (remote ip "localhost:*"))
 (allow network-bind network-inbound (local ip "localhost:*"))
 (deny file-read* (subpath (param "USERHOME")))
+; Ollama resolves the model directory one component at a time.
+(allow file-read-metadata (literal (param "USERHOME")) (literal (param "STORE")))
 (allow file-read* (subpath (param "MODELS")))
 (deny file-write*)
 (allow file-write* (literal "/dev/null") (literal (param "KEYDIR"))
@@ -36,7 +38,8 @@ def serve(home):
     address = f'127.0.0.1:{port}'
     env = {'HOME': str(home), 'TMPDIR': str(home), 'PATH': '/usr/bin:/bin', 'OLLAMA_HOST': address,
            'OLLAMA_MODELS': str(models), 'OLLAMA_NOPRUNE': '1', 'OLLAMA_NO_CLOUD': '1'}
-    args = ['/usr/bin/sandbox-exec', '-D', f'USERHOME={user}', '-D', f'MODELS={models}',
+    args = ['/usr/bin/sandbox-exec', '-D', f'USERHOME={user}', '-D', f'STORE={models.parent}',
+            '-D', f'MODELS={models}',
             '-D', f'KEYDIR={keydir}', '-D', f'KEY={keydir}/id_ed25519', '-D', f'PUB={keydir}/id_ed25519.pub',
             '-p', PROFILE, APP / 'Contents/Resources/ollama', 'serve']
     with subprocess.Popen(args, cwd=home, env=env, start_new_session=True, stdin=subprocess.DEVNULL,

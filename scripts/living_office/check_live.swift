@@ -20,9 +20,14 @@ import Foundation
             }
         }
         deliver("[0,\"\(clock_gettime_nsec_np(CLOCK_MONOTONIC))\"]")
-        phrase(0)
-        session.final("First", start: 0, end: 0.5, at: 990)
+        for frame in 0..<44 {
+            session.frame(loud: frame < 25, count: 320, at: frame * 20)
+        }
+        session.final("First", start: 0, end: 0.5, at: 870)
+        precondition(session.status != "Thinking…")
+        session.frame(loud: false, count: 320, at: 880)
         expect("ask", 1, "First")
+        for frame in 45..<50 { session.frame(loud: false, count: 320, at: frame * 20) }
         deliver("[1,\"Discard\"]")
         phrase(1000)
         expect("cancel", 1)
@@ -41,8 +46,21 @@ import Foundation
         session.final("Plan", start: 2, end: 2.5, at: 3981)
         session.final("Correction", start: 3, end: 3.5, at: 3982)
         expect("ask", 3, "Plan Correction")
-        session.final("Stop!", start: 4, end: 4.5, at: 4500)
+        deliver("[3,\"Interrupted\"]")
+        precondition(session.poll(at: 3983))
+        session.speaking(at: 3984)
+        phrase(4000)
+        expect("cancel", 3)
+        session.shown(at: 4981) // A late speech completion cannot commit.
+        precondition(session.reply.isEmpty)
+        for frame in 0..<40 {
+            session.frame(loud: frame < 25, count: 320, at: 5000 + frame * 20)
+        }
+        session.final("Wait", start: 5, end: 5.5, at: 5790)
+        phrase(5800) // New sound before quiet invalidates the early final.
+        precondition(session.status != "Thinking…")
+        session.final("Stop!", start: 5.8, end: 6.3, at: 6782)
         expect("stop", 3)
-        print("passed: stale decoder, split final, queued and late replies, spoken Stop")
+        print("passed: early final held until quiet, stale decoder, split final, queued and late replies, interrupted speech, spoken Stop")
     }
 }

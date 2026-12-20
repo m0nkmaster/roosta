@@ -7,11 +7,13 @@ struct LiveSession {
     private var input = Data()
     private var heartbeat: UInt64 = 0
     private var turn = 0
-    private var pending = false
+    private enum Phase { case listening, thinking, replying, speaking }
+    private var phase = Phase.listening
     private var samples = 0
     private var onset: Double?
     private var firstOnset = 0.0
     private var fragments = ""
+    private var readyAt: Int?
     private var soundEnd = 0.0
     private var lastSound = 0
     private var lastEnd = 0.0
@@ -49,6 +51,7 @@ struct LiveSession {
         if onset != nil && ms - lastSound >= 5000 { exit(2) }
         lastFrame = ms
         if loud {
+            readyAt = nil
             if onset == nil || ms - lastSound >= 400 {
                 if onset == nil { firstOnset = Double(samples) / 16000 }
                 onset = Double(samples) / 16000
@@ -57,8 +60,9 @@ struct LiveSession {
             }
             lastSound = ms
             soundEnd = Double(samples + count) / 16000
-            if pending {
-                pending = false
+            if phase != .listening {
+                if phase == .replying || phase == .speaking { reply = "" }
+                phase = .listening
                 emit("cancel")
                 print("interrupted \(ms) ms")
                 status = "Interrupted · listening"
@@ -66,6 +70,7 @@ struct LiveSession {
         } else if onset != nil && ms - lastSound >= 400 && status != "Recognising" {
             print("last sound \(lastSound) ms, quiet \(ms) ms")
             status = "Recognising"
+            submitIfQuiet(at: ms)
         }
         samples += count
     }
@@ -86,15 +91,23 @@ struct LiveSession {
         // A final segment can arrive while the speaker is already continuing.
         fragments += (fragments.isEmpty ? "" : " ") + text
         guard fragments.utf8.count <= 2048 else { exit(2) }
-        guard ms - lastSound >= 400, end > onset, end >= soundEnd - 0.35 else {
+        guard end > onset, end >= soundEnd - 0.35 else {
             print("waiting for current speech \(ms) ms")
             return
         }
-        self.onset = nil
+        readyAt = ms
+        submitIfQuiet(at: ms)
+    }
+
+    // A final can precede the quiet threshold. New sound revokes it until a fresh final.
+    private mutating func submitIfQuiet(at ms: Int) {
+        guard let readyAt, ms - lastSound >= 400 else { return }
+        self.readyAt = nil
+        onset = nil
         turn += 1
-        pending = true
+        phase = .thinking
         status = "Thinking…"
-        print("final \(turn) at \(ms) ms")
+        print("final \(turn) at \(readyAt) ms, submitted \(ms) ms")
         emit("ask", fragments)
         fragments = ""
     }
@@ -113,7 +126,7 @@ struct LiveSession {
             if id == 0 {
                 guard let stamp = UInt64(value), stamp > heartbeat, stamp <= now else { exit(2) }
                 heartbeat = stamp
-            } else if pending && id == turn {
+            } else if phase == .thinking && id == turn {
                 guard !value.isEmpty, value.utf8.count <= 2048 else { exit(2) }
                 candidate = value
             } else { print("discarded late reply") }
@@ -122,13 +135,25 @@ struct LiveSession {
         if let lastFrame, ms - lastFrame >= 250 { exit(2) }
         if onset != nil && ms - lastSound >= 5000 { print("blocked: decoder timeout"); exit(2) }
         guard let candidate else { return false }
-        pending = false
+        phase = .replying
         reply = candidate
-        status = "Replied · listening"
+        status = "Preparing reply…"
         return true
     }
 
-    func shown(at ms: Int) {
+    @discardableResult
+    mutating func speaking(at ms: Int) -> Bool {
+        guard phase == .replying else { return false }
+        phase = .speaking
+        status = "Speaking…"
+        print("speech started \(turn) at \(ms) ms")
+        return true
+    }
+
+    mutating func shown(at ms: Int) {
+        guard !stopped, phase == .replying || phase == .speaking else { return }
+        phase = .listening
+        status = "Replied · listening"
         print("\(generated ? "accepted" : "presented") \(turn) at \(ms) ms")
         emit("shown")
     }

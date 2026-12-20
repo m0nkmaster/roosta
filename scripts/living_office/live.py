@@ -120,15 +120,16 @@ async def session(reader, writer, ask):
         raise RuntimeError('Capture ended without Stop')
 
 
-def verify_bundle():
-    app = mac_probe.LIVE_APP
-    requirement = f'=identifier "{mac_probe.LIVE_ID}" and certificate leaf = H"{mac_probe.signer()}"'
+def verify_bundle(speak):
+    app, identifier = ((mac_probe.TALK_APP, mac_probe.TALK_ID) if speak
+                       else (mac_probe.LIVE_APP, mac_probe.LIVE_ID))
+    requirement = f'=identifier "{identifier}" and certificate leaf = H"{mac_probe.signer()}"'
     subprocess.run(['/usr/bin/codesign', '--verify', '--strict', '-R', requirement, app], check=True)
     return app / 'Contents/MacOS/fixture'
 
 
-async def run(model, microphone):
-    binary = verify_bundle()
+async def run(model, microphone, speak):
+    binary = verify_bundle(speak)
     async with offline_model(model) as ask:
         print('Local model ready', flush=True)
         parent, child = socket.socketpair()
@@ -158,13 +159,15 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model', required=True)
     parser.add_argument('--microphone', action='store_true')
+    parser.add_argument('--speak', action='store_true',
+                        help='Use the separate Talk Test: muted for generated input, headphones for live replies')
     parser.add_argument('--trust-local-retention', action='store_true',
                         help='I reviewed and trust the temporary Ollama service with speech text')
     args = parser.parse_args()
     if args.microphone and not args.trust_local_retention:
         parser.error('Review local model service retention before using microphone text')
     try:
-        asyncio.run(run(args.model, args.microphone))
+        asyncio.run(run(args.model, args.microphone, args.speak))
     except Exception:
         # Never include decoder, protocol or HTTP exception bodies in a live report.
         raise SystemExit('Blocked: check signed helper, offline model, session health and acceptance') from None

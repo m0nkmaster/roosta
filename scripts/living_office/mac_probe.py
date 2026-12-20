@@ -17,6 +17,8 @@ LISTEN_APP = ROOT / 'dist' / 'Roosta Listening Test.app'
 LISTEN_ID = 'com.m0nkmaster.roosta.listening-test'
 LIVE_APP = ROOT / 'dist' / 'Roosta Conversation Test.app'
 LIVE_ID = 'com.m0nkmaster.roosta.conversation-test'
+TALK_APP = ROOT / 'dist' / 'Roosta Talk Test.app'
+TALK_ID = 'com.m0nkmaster.roosta.talk-test'
 IDENTITY = 'Assistant Local Notifications'
 
 
@@ -29,12 +31,14 @@ def signer():
 
 
 def build(mode):
-    live = mode == 'build-live'
+    talk = mode == 'build-talk'
+    live = talk or mode == 'build-live'
     listening = live or mode == 'build-listen'
     voice = mode == 'build-voice'
     app, identifier = {
         'build': (APP, IDENTIFIER), 'build-voice': (VOICE_APP, VOICE_ID),
         'build-listen': (LISTEN_APP, LISTEN_ID), 'build-live': (LIVE_APP, LIVE_ID),
+        'build-talk': (TALK_APP, TALK_ID),
     }[mode]
     app.parent.mkdir(exist_ok=True)
     if app.exists():
@@ -58,6 +62,8 @@ def build(mode):
             sources = [source / 'ListeningApp.swift']
             if live:
                 sources.extend(['-D', 'LIVE', source / 'LiveSession.swift'])
+                if talk:
+                    sources.extend(['-D', 'TALK', source / 'ReplyVoice.swift'])
             else:
                 sources.append(source / 'ListeningTrial.swift')
         else:
@@ -69,7 +75,9 @@ def build(mode):
             resources.mkdir()
             if live:
                 from .live import PHRASES
-                asyncio.run(synthesize(resources, PHRASES, quiet_ms=(5500, 5500, 1500, 5500, 5500)))
+                # Interrupt the third turn during speech rather than during inference.
+                pauses = (10500, 10500, 4100, 10500, 5500) if talk else (5500, 5500, 1500, 5500, 5500)
+                asyncio.run(synthesize(resources, PHRASES, quiet_ms=pauses))
             else:
                 asyncio.run(synthesize(resources))
             sources.append(source / 'SpeechStream.swift')
@@ -131,9 +139,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=['build', 'preflight', 'check', 'inspect', 'probe', 'cancel', 'stale',
                                          'build-voice', 'voice-preflight', 'voice-check', 'voice', 'check-voice-logic',
-                                         'build-live', 'build-listen', 'listen-check', 'listen'])
+                                         'build-talk', 'build-live', 'build-listen', 'listen-check', 'listen'])
     mode = parser.parse_args().mode
-    if mode in ('build', 'build-voice', 'build-listen', 'build-live'):
+    if mode in ('build', 'build-voice', 'build-listen', 'build-live', 'build-talk'):
         build(mode)
     elif mode == 'check-voice-logic':
         check_voice_logic()
