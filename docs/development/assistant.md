@@ -127,6 +127,15 @@ or invoking a harness. Existing conversations keep their history.
 
 ## Conversation lifecycle
 
+- **Turn origin.** The chat route and shared Telegram/Teams reply path pass transport
+  evidence separately from item data. `ChatRouter.active_origin(item_id, run_id)` is
+  in-process only and returns unknown for inactive, stale or cancelling replies and during
+  shutdown. The router downgrades the whole item at admission, including queued messages.
+  Later browser messages cannot upgrade remote or unknown context. A restored conversation
+  has no persisted proof of origin. Loopback browser evidence **never authorises a device
+  action**; browser headers can be imitated. This does not change ordinary chat eligibility,
+  prompts or sender approvals. See [device control](device-control.md).
+
 - **Queued messages.** While a turn is in progress, further sends for the same item are queued
   server-side and run automatically when the current reply finishes. The UI shows a dashed
   "Queued…" bubble immediately; background turns rely on `/api/board` polling for the current reply’s progress.

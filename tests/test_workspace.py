@@ -89,7 +89,7 @@ def test_chat_receives_full_context_and_rejects_invalid_files(tmp_path, monkeypa
     put(tmp_path, 'notes/context.md', body)
     seen = []
 
-    def start_turn(item_id, item, message):
+    def start_turn(item_id, item, message, *, origin):
         seen.append((item_id, item, message))
         return SimpleNamespace(queued=True, position=1)
 

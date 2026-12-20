@@ -31,7 +31,7 @@ from roosta import attachments, commands, document_editor, teams, telegram, tele
 from roosta import connectors as connectors_mod
 from roosta import cli, paths, profile, skills
 from roosta import __version__
-from roosta.chat import (ChatRouter, ChatShuttingDown, clip_body, ConversationHistoryStore, SessionMap, TopicStore,
+from roosta.chat import (ChatOrigin, ChatRouter, ChatShuttingDown, clip_body, ConversationHistoryStore, SessionMap, TopicStore,
                   is_general_chat_id, normalise_defer_until)
 from roosta import ai_backend
 from roosta import ai_connections, ai_runtime, ai_settings, office, pages, teletext
@@ -1222,6 +1222,21 @@ async def api_board_unsnooze(body: dict):
     return JSONResponse({"unsnoozed": True})
 
 
+def _chat_origin(request: Request | None) -> ChatOrigin:
+    if request is None:
+        return ChatOrigin.UNKNOWN
+    try:
+        local_ai_settings(request)
+    except HTTPException:
+        return ChatOrigin.REMOTE
+    if (request.url.hostname not in LOCAL_HOSTS or len(request.headers.getlist("host")) != 1
+            or request.headers.getlist("origin") != [f"{request.url.scheme}://{request.url.netloc}"]
+            or request.headers.getlist("sec-fetch-site") != ["same-origin"]
+            or "forwarded" in request.headers or "x-forwarded-for" in request.headers):
+        return ChatOrigin.UNKNOWN
+    return ChatOrigin.LOOPBACK_BROWSER
+
+
 @app.post("/api/board/chat")
 async def api_board_chat(body: dict, request: Request = None):
     if chat_router is None and not await ensure_chat_router():
@@ -1335,7 +1350,7 @@ async def api_board_chat(body: dict, request: Request = None):
                  "path": Path(file["path"]).relative_to(workspace).as_posix()
                          if Path(file["path"]).is_relative_to(workspace) else file["path"]}
                 for file in files]}
-    turn_options = {}
+    turn_options = {"origin": _chat_origin(request)}
     if "invocation" in body:
         submission_id = request.headers.get("Roosta-Submission-Id")
         if submission_id is not None:

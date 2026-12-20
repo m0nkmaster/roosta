@@ -176,7 +176,7 @@ class RecordingRouter:
     def record_merges(self, merges):
         return {}
 
-    def start_turn(self, item_id, item, message):
+    def start_turn(self, item_id, item, message, *, origin):
         self.turns.append((item_id, item, message))
         events = asyncio.Queue()
         events.put_nowait({"kind": "_close"})

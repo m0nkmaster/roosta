@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio, hashlib, json, logging, re, uuid
 from collections import deque
 from dataclasses import dataclass
+from enum import Enum, auto
 from typing import TYPE_CHECKING
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -915,6 +916,13 @@ CHAT_PROMPT = (
 )
 
 
+class ChatOrigin(Enum):
+    """Transport evidence, never proof of user presence or permission to act."""
+    UNKNOWN = auto()
+    REMOTE = auto()
+    LOOPBACK_BROWSER = auto()
+
+
 @dataclass(frozen=True)
 class TurnHandle:
     """Result of starting or queueing a board chat turn."""
@@ -963,9 +971,14 @@ class ChatRouter:
         self._stopping_turns: set[str] = set()
         self.shutdown_requested = False
         self._message_queues: dict[str, deque[tuple[dict, str]]] = {}
+        self._origins: dict[str, ChatOrigin] = {}
 
     def forget(self, item_id: str) -> None:
         """Drop a chat's session, topic and history, e.g. a fired worker's 1:1."""
+        if item_id in self._active_runs:
+            self._origins[item_id] = ChatOrigin.UNKNOWN
+        else:
+            self._origins.pop(item_id, None)
         self._sessions.delete(item_id)
         if self._topics:
             self._topics.delete(item_id)
@@ -1153,10 +1166,37 @@ class ChatRouter:
         self._message_queues.clear()
         return [*self._active_runs.values(), *self._sending]
 
-    def start_turn(self, item_id: str, item: dict, message: str, *, submission_id: str = "") -> TurnHandle:
+    def active_origin(self, item_id: str, run_id: str) -> ChatOrigin:
+        """Conservative origin of the conversation, only while this exact reply is live."""
+        task = self._active_runs.get(item_id)
+        if (self.shutdown_requested or not task or task.done() or task.cancelling() or not run_id
+                or self.active_progress.get(item_id, {}).get("run_id") != run_id):
+            return ChatOrigin.UNKNOWN
+        return self._origins.get(item_id, ChatOrigin.UNKNOWN)
+
+    def _record_origin(self, item_id: str, origin: ChatOrigin) -> None:
+        # A later browser request must never upgrade remote or unattributed context.
+        if self._origins.get(item_id) is ChatOrigin.REMOTE:
+            return
+        if origin is not ChatOrigin.LOOPBACK_BROWSER:
+            self._origins[item_id] = ChatOrigin.REMOTE if origin is ChatOrigin.REMOTE else ChatOrigin.UNKNOWN
+        elif item_id not in self._origins:
+            self._origins[item_id] = ChatOrigin.UNKNOWN
+            try:
+                if (not self._sessions.has_item(item_id)
+                        and not (self._topics and self._topics.get(item_id, strict=True))
+                        and not self.conversation_history(item_id, strict=True)):
+                    self._origins[item_id] = origin
+            except (OSError, ValueError):
+                pass  # Missing provenance cannot confer locality or prevent ordinary chat.
+
+    def start_turn(self, item_id: str, item: dict, message: str, *, submission_id: str = "",
+                   origin: ChatOrigin = ChatOrigin.UNKNOWN) -> TurnHandle:
         """Start a turn immediately, or queue it until the current turn finishes."""
         if self.shutdown_requested:
             raise ChatShuttingDown("Chat router is shutting down. Your message was not started. Retry after restart.")
+        # Downgrade at admission, before an earlier reply can dispatch queued work.
+        self._record_origin(item_id, origin)
         active = self._active_runs.get(item_id)
         if active is not None:
             queue = self._message_queues.setdefault(item_id, deque())

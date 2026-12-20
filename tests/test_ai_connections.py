@@ -1595,7 +1595,7 @@ def test_first_run_guard_preserves_existing_conversation(accounts, tmp_path, mon
     sessions.set(item_id, '11111111-1111-4111-8111-111111111111')
     router = chat.ChatRouter(sessions, str(tmp_path))
     monkeypatch.setattr(app, 'chat_router', router)
-    monkeypatch.setattr(router, 'start_turn', lambda *args: chat.TurnHandle(queued=True, position=1))
+    monkeypatch.setattr(router, 'start_turn', lambda *args, origin: chat.TurnHandle(queued=True, position=1))
     response = asyncio.run(app.api_board_chat({'item_id':item_id, 'message':'continue'}))
     assert response.status_code == 202
     assert sessions.connection(item_id) == c['id']

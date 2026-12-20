@@ -21,7 +21,7 @@ import httpx
 
 from roosta import ai_connections, ai_runtime, paths, skills, telegram_commands
 from roosta.board import AI_SETUP_ITEM_ID, SETUP_ITEM_ID, ai_setup_item
-from roosta.chat import ConversationHistoryStore, extract_marker, is_general_chat_id
+from roosta.chat import ChatOrigin, ConversationHistoryStore, extract_marker, is_general_chat_id
 from roosta.chat_items import GENERAL_CHAT_ITEM, HIRE_CHAT_PREFIX
 
 log = logging.getLogger(__name__)
@@ -316,7 +316,8 @@ async def reply(router, state, message, history, context=None):
         return "This conversation is busy. Send your message again when the reply finishes. " + location
     message_key = state.message_key
     context = context or {**GENERAL_CHAT_ITEM, "id": item}
-    handle = router.start_turn(item, {**context, "telegram_message_key": message_key}, message)
+    handle = router.start_turn(item, {**context, "telegram_message_key": message_key}, message,
+                               origin=ChatOrigin.REMOTE)
     parts = []
     while True:
         event = await handle.events.get()

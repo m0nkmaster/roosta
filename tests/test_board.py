@@ -2943,7 +2943,7 @@ def test_assistant_has_persistent_general_chat_alongside_items(monkeypatch, fake
         def __init__(self):
             self.turn = None
 
-        def start_turn(self, item_id, item, message):
+        def start_turn(self, item_id, item, message, *, origin):
             self.turn = (item_id, item, message)
             events = asyncio.Queue()
             events.put_nowait({"kind": "reply_end"})
@@ -2974,7 +2974,7 @@ def test_board_chat_returns_202_when_turn_is_queued(monkeypatch, fake_chat_conne
         def record_merges(self, merges):
             return {}
 
-        def start_turn(self, item_id, item, message):
+        def start_turn(self, item_id, item, message, *, origin):
             return cmod.TurnHandle(queued=True, position=2)
 
     monkeypatch.setattr(appmod, "chat_router", FakeRouter())
@@ -3006,7 +3006,7 @@ def test_board_chat_continues_after_assistant_drops_item(monkeypatch, fake_chat_
         def known_item(self, item_id):
             return {"id": item_id, "title": "Holdout outcome"}
 
-        def start_turn(self, item_id, item, message):
+        def start_turn(self, item_id, item, message, *, origin):
             self.turn = (item_id, item, message)
             events = asyncio.Queue()
             events.put_nowait({"kind": "reply_end"})
@@ -3047,7 +3047,7 @@ def test_board_chat_starts_for_file_backed_reminder(monkeypatch, app_board, fake
         def known_item(self, _item_id):
             return None
 
-        def start_turn(self, item_id, item, message):
+        def start_turn(self, item_id, item, message, *, origin):
             self.turn = (item_id, item, message)
             events = asyncio.Queue()
             events.put_nowait({"kind": "reply_end"})
@@ -3082,7 +3082,7 @@ class _StandingChatRouter:
     def known_item(self, _item_id):
         return None
 
-    def start_turn(self, item_id, item, message):
+    def start_turn(self, item_id, item, message, *, origin):
         self.turn = (item_id, item, message)
         events = asyncio.Queue()
         events.put_nowait({"kind": "reply_end"})
@@ -3290,7 +3290,7 @@ def test_board_chat_404_for_unknown_item(monkeypatch, fake_chat_connection):
         def known_item(self, item_id):
             return None
 
-        def start_turn(self, item_id, item, message):  # pragma: no cover
+        def start_turn(self, item_id, item, message, *, origin):  # pragma: no cover
             raise AssertionError("must not start a turn for an unknown item")
 
     monkeypatch.setattr(appmod, "chat_router", FakeRouter())

@@ -1,12 +1,138 @@
 # Living office: device control
 
-Accepted direction, not shipped functionality. [Delivery tracker #121](https://github.com/m0nkmaster/roosta/issues/121). Work can proceed in parallel; enable live actions only after the relevant checks pass.
+[Delivery tracker #121](https://github.com/m0nkmaster/roosta/issues/121). The real chat router tracks transport origin. All device actions remain isolated development proofs: no executor is connected to chat, the runner or the desktop launcher. Read `AGENTS.md`, the [developer handoff](living-office-handoff.md) and the tracker before continuing.
 
-## Start here after a context reset
+## Reproduce the first proofs
 
-Planning is complete. No device-control implementation has shipped or been added in this planning pass. Read `AGENTS.md` and the relevant development references, check the working tree and #121 for newer progress, then **start #124**. Build a disposable macOS fixture and a no-input permission preflight before trying any real actions. Run #123 with a fake executor and #122 with simulated events independently. Do not wait for a complete platform design to test the first user journey. Record results, blockers and follow-up issues under #121. Challenge unnecessary infrastructure; the aim is a useful office, not a second agent framework.
+### #124 — native helper
 
-Planning baseline: 1,575 Python tests passed (one warning). Recheck before implementation. The test process on the M1 Pro (16 GB) had Swift available but neither Accessibility nor screen capture permission. This says nothing about the eventual helper's grants. No live interaction, audio, model benchmark or overlay has been verified. `tests/test_board.py` had unrelated edits; preserve them. For Electron changes also run `node --test` in `desktop/`. Follow the dashboard release rules in `CHANGELOG.md` when shipping.
+From the checkout root on macOS with Swift, build the test app **once** using the existing local desktop signing identity. This is a development build, not an installer or a permission request. It creates neither a signing key nor a grant. It refuses to overwrite a previous build; move that build aside before rebuilding.
+
+~~~sh
+.venv/bin/python -m scripts.living_office.mac_probe build
+.venv/bin/python -m scripts.living_office.mac_probe check
+.venv/bin/python -m scripts.living_office.mac_probe preflight
+~~~
+
+`check` is a no-input self-check, **not** proof of GUI control. The signed helper starts a hidden child, checks the AppKit accessibility tree, replaces the disposable Reset button and requires the child's independent report. No cross-process AX action or grant is needed. On this Mac AppKit exposed the field and button as cells; setting identifiers only on their enclosing controls left the identifiers empty. The signed check passed with cell identifiers; the control-only negative build failed.
+
+The wrapper verifies the signed bundle ID and certificate before launching via Launch Services. It checks the helper's own final result, not the exit code of `open`. Preflight reports session and display geometry without opening fixture windows. Screen capture is informational, never used. A missing Accessibility grant or unavailable session returns 2. Before authorisation, all signed action modes exited 2 before creating windows. After the user granted the signed fixture Accessibility, preflight reported AX available and capture denied. The initial action run reported blocked before confirming an edit; the old generic error did not identify the reason.
+
+Only on an isolated test Mac, with explicit consent, authorise **Roosta Fixture** in System Settings → Privacy & Security → Accessibility. Never grant a terminal, interpreter or Roosta itself access for this experiment. Re-run preflight. Run `.venv/bin/python -m scripts.living_office.mac_probe inspect` to check the visible child without input. The signed read-only check verified January, AXValue writability and AXPress availability on one 1800 × 1169 point display at 2×, with unchanged foreground and pointer at the checks. This does not prove either action works. For each action mode below, press Start in the right witness window within 60 seconds and hold still. Focus alone does not start a probe. Revoke the grant afterwards.
+
+- `probe`: the helper only addresses its own child, identified by process and a fresh window title. It sets Month to April, reads back, queues Reset one second later and requires January after AXPress.
+- `cancel`: cancel halfway through the delay; April must remain after the queued callback runs.
+- `stale`: the child replaces Reset with a new control bearing the same role, identifier and label. The original AX reference must not match; April must remain. Missing controls are a failure, not a pass.
+
+**Observed on one 1800 × 1169 point display at 2×:** the user started all three signed trials with Accessibility granted and capture off. Each verified AXValue. The independent target reports were `reset` (April → January, one valid press), `retained` (April, no press after timed cancellation) and `replaced` (April, replacement not pressed). These trials passed the sampled focus and pointer checks. They do not exercise a human or spoken interruption, physical lock, arbitrary apps or the live assistant.
+
+In addition to AX read-back the target process independently checks its own field, button replacement, Reset invocation count and whether it ever became key. Its private pipe can request replacement or end the trial, not set the field or press Reset. Missing or inconsistent evidence blocks the trial. Stop or Escape in the witness window, loss of its key status after Start, session deactivation and sleep notifications stop pending work. This is not global emergency stop. Foreground, key window, witness field and pointer are sampled, not continuously monitored. On failure the child is discarded; no retries or input fallback. The session dictionary is a preliminary signal, not proof of lock detection. Still test actual lock, deliberate focus loss and a user-triggered stop before widening access. Never wire the test helper to chat.
+
+### #125 — continuous test speech to the native Month field
+
+The speech trial uses a **separate** signed `dist/Roosta Speech Fixture.app` (`com.m0nkmaster.roosta.speech-fixture`). It does not replace the authorised #124 app or require its grant. On macOS 26 with the installed en_GB Apple speech model and existing local desktop signer, from the checkout root:
+
+~~~sh
+.venv/bin/python -m scripts.living_office.mac_probe check-voice-logic
+.venv/bin/python -m scripts.living_office.mac_probe build-voice  # once, before granting access
+.venv/bin/python -m scripts.living_office.mac_probe voice-check
+~~~
+
+The logic check links the actual trial to a deterministic stream instead of SpeechAnalyzer. It requires zero writes for ambiguous, out-of-order and stale input. A quiet positive control dispatches the repeat; an interrupted control withholds the final transcript beyond dispatch. `voice-check` uses the signed bundle's fixed generated recording and the same continuous recogniser as the desktop proof, but an in-memory field. Neither check needs Accessibility. The recording is part of the signature; no microphone, playback, arbitrary audio path, app target or user-supplied text is accepted by the signed trial.
+
+For the live test only, on an isolated test desktop explicitly grant **Roosta Speech Fixture** Accessibility. Run:
+
+~~~sh
+.venv/bin/python -m scripts.living_office.mac_probe voice-preflight
+.venv/bin/python -m scripts.living_office.mac_probe voice
+~~~
+
+Click **Start** in the right window within 60 seconds, leave the left untouched and hold the pointer still for about 15–25 seconds. The only permitted writes are Month changes in the disposable child. Expect January → March → April, then a blocked repeat and final Stop. The audio producer maintains the onset count and 250 ms continuity limit independently of transcript delivery. The main queue revalidates the window, controls, foreground, pointer, grant and original value before each change. The child independently samples its own field and requires the expected sequence without Reset. Only `target: corrected` followed by `verified: voice` passes. Revoke the grant afterwards. Stop or Escape aborts; no fallback. This is not a microphone or assistant session, and the separate UI/recogniser stall and physical-lock gates remain.
+
+**User-operated native result:** on one 1800 × 1169 point display at 2× with AX enabled and capture off, March was read back 5 ms after dispatch and April 4 ms after dispatch. The repeat reached its dispatch check at 12.835 s. Sound onset vetoed the write at 12.839 s, 2.043 s before the final Stop transcript. `dispatch` marks entry to the check, not a completed write. The child returned `target: corrected` and the helper returned `verified: voice`. These are single-run measurements for the signed recording and disposable target, not live conversation latency.
+
+### #126 — isolated local listening test
+
+`dist/Roosta Listening Test.app` (`com.m0nkmaster.roosta.listening-test`) is a separate, sandboxed macOS 26 app. Its only entitlements are App Sandbox and audio input. It compiles `ListeningApp.swift`, `ListeningTrial.swift` and `SpeechStream.swift`, **not** the Accessibility fixture. Do not grant it Accessibility. It has no chat connection, network entitlement, sender or native executor. The window owns a single session. Month is a disposable in-memory example, not a workspace change.
+
+~~~sh
+.venv/bin/python -m scripts.living_office.mac_probe check-voice-logic
+.venv/bin/python -m scripts.living_office.mac_probe build-listen  # once
+.venv/bin/python -m scripts.living_office.mac_probe listen-check
+~~~
+
+`listen-check` feeds the signed synthetic recording into the same frame detector, en_GB Apple SpeechTranscriber and conversation state as the live path, without creating a capture session or requesting permission. One injected run measured ~1.6–1.9 s from last sound to final text. The repeat was interrupted on the first new loud frame at 11.761 s and Stop recognised at 14.800 s. This is not a measurement from a microphone.
+
+Only the consenting user should run `.venv/bin/python -m scripts.living_office.mac_probe listen`. The window starts with the microphone off. Click **Start listening**. If prompted, granting permission leaves the mic off until a second click. Keep the window in front. Say “Set month to May”, wait for May, then “Actually, call it June”. Wait for June. Say “Change it back to May” and, once pending, “Stop”. Other month pairs work. This is a small command vocabulary, not free-form assistant reasoning. A loud frame cancels the pending change; a recognised Stop ends the session. The first live run detected the next sound 4.779 s after pending, after the original three-second wait had expired. The test now shows a six-second countdown with “say Stop now”. Continued quiet frames allow the change at expiry. Rejected commands show and log a fixed reason, not the phrase or month. Overlapping sounds are excluded from final latency measurements. The 400 ms quiet threshold and amplitude threshold are fixture assumptions, not proof of a reliable endpoint detector in a noisy room.
+
+Stop, Escape, closing or leaving the active window, sleep, session deactivation, device loss, stale frames and a 90-second limit end the process. No automatic restart. The app prints fixed status and timing lines, not recognised text or selected months. It does not save live audio. Review or revoke the grant under Privacy & Security → Microphone after testing. Verify permission denial, lock, disconnect and the system mic indicator manually. `listening ended` means the process ended, not that recognition succeeded.
+
+The second user-operated microphone run detected sound and cancelled the pending simulation on the same frame at 31.167 s. Stop was recognised 791 ms later; no third change occurred. This measures the gap between detection and final recognition, not physical latency from the speaker. Two previous attempts were rejected. Lock, sleep, permission denial and device loss remain separate checks.
+
+### #127 — local reasoning with generated speech
+
+Run `.venv/bin/python -m scripts.living_office.reasoning --model qwen3.5:latest` with that model already installed on the local Ollama service. The script checks local GGUF metadata, warms the model and uses the same continuous Apple recognition and independent audio pipe as the simulated conversation. It sends only generated speech text and in-memory conversation history to loopback Ollama, with no tools, redirects, proxy environment, download or provider fallback. It trusts the local daemon; this is not a route for live audio. A new onset cancels the pending request and a late reply cannot enter follow-up context. Cancelling the client does not establish when server computation stops.
+
+The test asks for a March picnic, moves it two months later without naming May, then asks for the original month. Only the verifier has the expected answers. Stop is handled locally, not by the model. This is a reasoning benchmark, not a board turn or an AI account binding. Ordinary chat harnesses have tool and workspace access; don't forward unreviewed transcripts to them.
+
+### #128 — why not force early finalisation?
+
+`.venv/bin/python -m scripts.living_office.latency` replays the same generated WAV twice. Compare default Apple Speech with a `finalize(through: nil)` request after 600 ms of quiet. The last instruction includes a pause: “Change it back to March … no, leave it as April.” The checker reports word loss and segment overlap; successful process completion means the comparison ran, not that either policy is safe.
+
+In three completed comparisons the default preserved the words but returned the March instruction **after** the correcting sound had started. The early request sped up the first two results but lost words, including Stop. One additional run failed during audio analysis. Do not use this early-finalisation policy in the live path. Sound onset must still veto outstanding work independently of text, and a final result is not proof that the speaker has finished correcting it.
+
+### #129 — overlap inference with recognition, not action
+
+Run `.venv/bin/python -m scripts.living_office.reasoning --model qwen3.5:latest --preview` and compare with the same command without `--preview`. Only the generated-audio CLI requests provisional results. After 30 quiet 20 ms frames, it can submit **one** provisional text to the same tool-free local model. It does not request early speech finalisation. A draft cannot enter the history until final recognition matches (ignoring one trailing full stop) and the independent audio guard remains healthy. Changed text requires a fresh answer; Stop discards the draft. A second onset before final recognition blocks the trial rather than guessing which words belong to which utterance.
+
+Reported times run from receipt of final text to acceptance of the reply, not from the end of speech. A near-zero time means inference overlapped recognition, not instantaneous speech processing. The signed microphone app and ordinary chat do not use this path.
+
+### #123 and #122 — isolated conversation and overlay
+
+For a user-operated test on macOS 26 with the checkout's Python environment, desktop dependencies and en_GB Apple SpeechTranscriber installed, run from the checkout root:
+
+~~~sh
+npm --prefix desktop run living-office
+~~~
+
+The separate **Roosta test** menu starts idle. Choose **Start test conversation** to run one generated-audio session. The menu names the model and shows the current step; a dot marks an active run. No microphone, production chat, workspace or AX helper is involved. Try **Stop test** when Month is pending. The overlay should disappear, the menu should show stopping until cleanup finishes, and the test should not restart. Run again without intervening to see the spoken interruption and April retained. **Quit Roosta test** ends the fixture. Do not infer a human-presence guarantee from a menu event.
+
+Stop, quit, screen lock, sleep, user-session deactivation and display layout changes close the child's private input pipe. A display change discards pending renders and removes the old windows. The next explicit start uses the current display work areas; it never resumes the interrupted session. Both the event loop and the independent fake executor treat input or EOF as a veto. No command can be sent through it. The child cancels and joins its audio subprocess before exiting. Idle starts no Python process. The developer viewer below remains available without menu controls:
+
+~~~sh
+.venv/bin/python -m pytest -q tests/test_living_office.py
+# Scripted baseline, no speech model:
+.venv/bin/python -m scripts.living_office.conversation
+# Freeze the planner across dispatch and require an independent veto:
+.venv/bin/python -m scripts.living_office.conversation --local --stall
+# Require installed on-device recognition. Keep the simulator's exit status in the pipeline:
+set -o pipefail
+.venv/bin/python -m scripts.living_office.conversation --local | desktop/node_modules/.bin/electron desktop/scripts/living-office.js
+~~~
+
+The [chat router](assistant.md#conversation-lifecycle) records a conservative origin per stable item. Local browser evidence requires loopback, an unambiguous matching Origin and same-origin fetch metadata without forwarding headers. Telegram and Teams share a remote ingress. Existing sessions, topics or history on first contact cannot establish locality. The exact active run can be checked again at dispatch; cancellation, shutdown and stale IDs give unknown. Request bodies, prompts and workspace files cannot grant device permission. No device tool or HTTP action route is registered.
+
+In `scripts/living_office/authority.py` the test controller explicitly opens `local_chat(item_id, run_id)` for one live browser reply. This simulates initiation; it is not a human-presence check. The audio recording proof cannot be used on a chat-bound executor. Only the controller can prepare a change. A delegate receives a one-use callable for one fixed field and value, bound to the nominated asyncio task, not the session. Dispatch rechecks the run, target, current value and session. A wrong recipient consumes the handoff without acting. Stop, scope exit, chat completion, cancellation, shutdown and remote admission invalidate pending work. A follow-up needs a fresh scope.
+
+Integration tests exercise the real chat route, queue and `TaskRunner._run_task` with fake model and worker bodies. The existing process-owner context vetoes both opening and using a chat scope inside a scheduled run, including `unrestricted` runs. Neither external-write approval nor that context can grant device access. Python task identity is a test boundary, not isolation against arbitrary code. No native action, persistent grant or production delegation is wired to these tests.
+
+The simulation uses macOS `say` to build one temporary 16 kHz mono recording. The default baseline scripts onset and transcript events using the phrase durations. `--local` requires macOS 26 and an installed en_GB Apple SpeechTranscriber. One SpeechAnalyzer session consumes continuous 20 ms frames, including 2.5 s of silence between phrases. It gets neither the expected words nor phrase boundaries. No microphone, playback, cloud processing, chat model, screen capture, downloads or fallback.
+
+The Python proof checks a fixed sequence of final transcripts: March, correction to April, repeat March, stop. Partial text cannot start actions. After the third final result, a timer independently dispatches the queued fake change two seconds later. New sound **revokes work before transcription**. The timer still fires: it must report `blocked` and the field must still read April. Only then, with the final Stop transcript, does the viewer report a verified stop. A late onset, missing transcript or recognition failure fails the proof. The onset threshold (peak magnitude ≥512 after 400 ms of quiet) is for generated PCM only, not microphone calibration or speaker authentication.
+
+Swift sends one record per processed audio frame on a private pipe before notifying the planner. Each record contains an onset flag and the producer's monotonic timestamp, not audio. The planner acknowledges one onset at a time. At dispatch a separate timer thread checks under the fake executor's lock for unacknowledged sound and recent, continuous frames. Quiet frames count as progress; an open pipe alone does not. EOF, malformed or non-increasing records, stale buffered data or a gap of 250 ms or more invalidate the session. Later frames cannot revive it. The threshold is for this fixture only. The pipe cannot request an action.
+
+A paired check replaced the last word with silence and paused the planner for 2.5 s. With the producer running, the pending fake action succeeded. Suspending only the disposable Swift process for that interval left the pipe open but blocked dispatch. Neither run reported a spoken Stop. This measures frame delivery and onset detection, **not** health of the speech decoder, an in-flight AX call or a process-wide freeze.
+
+With `--stall`, the planner sleeps for 2.5 seconds after queuing the repeat. In a run using only the fake executor, the timer blocked at 13.694 s, the planner processed the onset at 14.196 s and final Stop arrived at 15.752 s. Replacing the final word with 50 ms of synthetic noise also blocked the timer but produced no verified Stop.
+
+In a continuous run, the repeat was queued at 11.607 s, sound interrupted at 12.639 s, dispatch was blocked at 13.608 s and final “Stop” arrived at 15.653 s. Waiting for the words would have missed the deadline. Earlier per-clip tests measured 53 ms beyond the Stop file duration with explicit end-of-input; that is **not** continuous speech latency. The viewer shows a simulated Roosta sprite per display and distinguishes interruption from confirmed stop. A previous one-display scripted run sampled an unchanged frontmost PID and pointer 302 times. Verify continuous focus isolation, mixed displays, real interruption and capture indication separately.
+
+### Native overlay check
+
+On macOS with Swift and the desktop dependencies installed, run `npm --prefix desktop run check:overlay`. Leave the pointer still and do not switch apps until it exits. On each connected display this places a disposable witness behind the actual sprite overlay. AppKit checks three locations in four states: witness alone, normal click-through overlay, overlay deliberately accepting mouse events, and click-through restored. The middle control rules out a false pass from a hidden or misplaced window. AppKit also checks pointer position and foreground process at each sample. No mouse event, screen capture or Accessibility grant is involved.
+
+Verified on one 2× display. Forcing mouse interception failed the check as expected. A simulated display change stopped the Electron session and a fresh start rebuilt the overlay. Native hit testing is not delivery of a physical click. Re-run on a physical mixed-scale setup and check hot-plugging separately.
 
 ## First end-to-end test
 
@@ -36,7 +162,7 @@ Freefall's [macOS executor](https://github.com/walidboulanouar/freefall/blob/67d
 
 ## Delivery plan and agreed product decisions
 
-These are dependencies, not week-long phases. Aim for rapid parallel delivery this week, without treating unverified work as complete. Only the first three proofs have individual issues so far. Split later work into testable issues as evidence arrives.
+These are dependencies, not week-long phases. Deliver in parallel without treating unverified work as complete. Split later work into testable issues as evidence arrives.
 
 | Stage | Outcome and acceptance |
 | --- | --- |

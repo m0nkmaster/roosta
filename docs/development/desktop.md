@@ -71,6 +71,10 @@ keep stale nav.
   `assets/roosta-pixel.png`, copied to `static/favicon.png`; the tray stays monochrome for
   macOS template rendering.
 
+## Living Office development controls
+
+The [isolated speech test](device-control.md#123-and-122--isolated-conversation-and-overlay) runs with `npm run living-office` from `desktop/`. Its menu owns at most one simulation child, not the dashboard runner. Input-pipe closure requests stop; a new start must wait for process close. Only a verified stop event followed by a successful exit counts as completion. Display changes stop the test and destroy the overlay windows; the next start creates them using the new display coordinates. Use `npm run check:overlay` for the [AppKit hit test](device-control.md#native-overlay-check). The standalone scripts are excluded from packaged builds.
+
 ## Release packaging
 
 `desktop/scripts/build-backend.py` freezes the installed checkout using PyInstaller on the native

@@ -1,0 +1,221 @@
+// Standalone microphone-only test. No Accessibility code, workspace, tools or remote services.
+import AppKit
+@preconcurrency import AVFoundation
+import Speech
+
+@available(macOS 26, *)
+@MainActor
+final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureAudioDataOutputSampleBufferDelegate {
+    private var window: NSWindow?
+    private var status: NSTextField?
+    private var month: NSTextField?
+    private var button: NSButton?
+    private var trial = ListeningTrial(log: { print($0) })
+    private var speech: SpeechInput?
+    private var capture: AVCaptureSession?
+    private var starting = false
+    private var requestingPermission = false
+    private var started = DispatchTime.now().uptimeNanoseconds
+    private var ms: Int { Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000) }
+
+    func show() {
+        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 490, height: 310),
+                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        panel.title = "Roosta · Local listening test"
+        panel.delegate = self
+        panel.isRestorable = false
+        window = panel
+        func label(_ text: String, y: CGFloat, size: CGFloat) -> NSTextField {
+            let field = NSTextField(wrappingLabelWithString: text)
+            field.font = .systemFont(ofSize: size)
+            field.frame = NSRect(x: 22, y: y, width: 446, height: 38)
+            panel.contentView!.addSubview(field)
+            return field
+        }
+        status = label("Microphone off", y: 245, size: 20)
+        _ = label("Apple SpeechTranscriber · en_GB · on this Mac\nNo saved recording, transcript or device actions.", y: 209, size: 13)
+        month = label("Month: —", y: 154, size: 24)
+        _ = label("Try “Set month to May”, then “Actually, call it June”.\nSay “Change it back to May”, then “Stop” while pending.", y: 104, size: 14)
+        _ = label("Wait for each result. Stop, Esc or leaving the window ends the test.", y: 61, size: 12)
+        let control = NSButton(title: "Start listening", target: self, action: #selector(toggle))
+        control.frame = NSRect(x: 18, y: 18, width: 210, height: 36)
+        panel.contentView!.addSubview(control)
+        button = control
+        for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.screensDidSleepNotification,
+                     NSWorkspace.willSleepNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(stop), name: name, object: nil)
+        }
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 { self.stop() }
+            return event
+        }
+        panel.center()
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) { stop() }
+    func windowDidResignKey(_ notification: Notification) {
+        if starting && !requestingPermission { stop() }
+    }
+
+    @objc private func stop() -> Never {
+        trial.stop()
+        print("listening ended")
+        // Single-session process: exit also releases a device stuck in startup.
+        exit(0)
+    }
+
+    @objc private func toggle() {
+        if starting { stop() }
+        guard window?.isKeyWindow == true, NSApp.isActive else { return }
+        starting = true
+        button?.title = "Stop and close"
+        status?.stringValue = "Checking local speech model…"
+        Task {
+            do {
+                try await prepare()
+                guard window?.isKeyWindow == true, NSApp.isActive else { stop() }
+                if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+                    status?.stringValue = "Waiting for microphone permission…"
+                    requestingPermission = true
+                    guard await AVCaptureDevice.requestAccess(for: .audio) else { blocked("microphone denied") }
+                    requestingPermission = false
+                    // Returning from the system dialog must not start capture in the background.
+                    status?.stringValue = "Microphone off · ready"
+                    button?.title = "Start listening"
+                    starting = false
+                    return
+                }
+                guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { blocked("microphone denied") }
+                try startCapture()
+            } catch { blocked("local speech model or microphone unavailable") }
+        }
+    }
+
+    private func blocked(_ reason: String) -> Never {
+        trial.stop()
+        print("blocked: \(reason)")
+        exit(2)
+    }
+
+    private func prepare() async throws {
+        if speech != nil { return }
+        speech = try await SpeechInput { [weak self] text in
+            DispatchQueue.main.async { self?.receive(text) }
+        }
+    }
+
+    private func startCapture() throws {
+        guard let device = AVCaptureDevice.default(for: .audio), let speech else { blocked("no input device") }
+        let session = AVCaptureSession()
+        let input = try AVCaptureDeviceInput(device: device)
+        let output = AVCaptureAudioDataOutput()
+        output.audioSettings = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000,
+                                AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
+                                AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false]
+        guard session.canAddInput(input) else { blocked("input unavailable") }
+        session.addInput(input)
+        guard session.canAddOutput(output) else { blocked("output unavailable") }
+        session.addOutput(output)
+        output.setSampleBufferDelegate(self, queue: .main)
+        for name in [AVCaptureSession.runtimeErrorNotification, AVCaptureSession.didStopRunningNotification,
+                     AVCaptureSession.wasInterruptedNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: session, queue: .main) { _ in
+                MainActor.assumeIsolated { () -> Void in self.blocked("microphone interrupted") }
+            }
+        }
+        NotificationCenter.default.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification,
+                                               object: device, queue: .main) { _ in
+            MainActor.assumeIsolated { () -> Void in self.blocked("microphone disconnected") }
+        }
+        capture = session
+        started = DispatchTime.now().uptimeNanoseconds
+        status?.stringValue = "● Starting microphone…"
+        print("microphone starting")
+        DispatchQueue.global().async { session.startRunning() }
+        Task {
+            _ = await speech.results.result
+            blocked("recognition ended")
+        }
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+            MainActor.assumeIsolated { () -> Void in
+                if !NSApp.isActive || self.window?.isKeyWindow != true || self.ms >= 90000 { self.stop() }
+                if let last = self.trial.lastFrame {
+                    if self.ms - last >= 250 { self.blocked("lost audio frames") }
+                } else if self.ms >= 5000 { self.blocked("no audio frames") }
+            }
+        }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard let description = sample.formatDescription, (1...4000).contains(sample.numSamples),
+              let pcm = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(cmAudioFormatDescription: description),
+                                         frameCapacity: AVAudioFrameCount(sample.numSamples))
+        else { blocked("invalid microphone format") }
+        pcm.frameLength = pcm.frameCapacity
+        do {
+            try sample.copyPCMData(fromRange: 0..<sample.numSamples, into: pcm.mutableAudioBufferList)
+            try consume(pcm)
+        } catch { blocked("invalid or dropped microphone frames") }
+    }
+
+    private func consume(_ pcm: AVAudioPCMBuffer) throws {
+        guard let speech else { blocked("speech unavailable") }
+        let first = trial.lastFrame == nil
+        let countdown = trial.secondsLeft
+        let speaking = trial.speaking
+        trial.frame(loud: try loudFrame(pcm), at: ms)
+        if trial.stopped { blocked("stale audio") }
+        if first || countdown != trial.secondsLeft || speaking != trial.speaking { render() }
+        try speech.submit(pcm)
+    }
+
+    private func receive(_ text: String) {
+        trial.final(text, at: ms)
+        if trial.stopped && capture != nil {
+            if trial.recognisedStop { stop() }
+            blocked("stale audio during recognition")
+        }
+        render()
+    }
+
+    private func render() {
+        month?.stringValue = "Month: " + (trial.month ?? "—")
+        if let value = trial.pending, let seconds = trial.secondsLeft {
+            status?.stringValue = "● Listening · \(value) in \(seconds)s — say Stop now"
+        } else if let reason = trial.feedback {
+            status?.stringValue = "● Listening · \(reason)"
+        } else if trial.interrupted { status?.stringValue = "● Listening · interrupted" }
+        else { status?.stringValue = trial.speaking ? "● Listening · sound detected" : "● Listening" }
+    }
+
+    func check() async {
+        guard let file = Bundle.main.url(forResource: "conversation", withExtension: "wav") else { exit(2) }
+        do {
+            try await prepare()
+            started = DispatchTime.now().uptimeNanoseconds
+            try await replay(file) { pcm in
+                if !self.trial.recognisedStop { try self.consume(pcm) }
+            }
+            try await speech?.finish()
+            guard capture == nil, trial.month == "April", trial.interrupted, trial.recognisedStop else { exit(2) }
+            print("verified: listen-check")
+            exit(0)
+        } catch { blocked("injected audio failed") }
+    }
+}
+
+@main struct ListeningMain {
+    @MainActor static func main() {
+        guard #available(macOS 26, *) else { exit(2) }
+        let controller = ListeningApp()
+        if CommandLine.arguments.dropFirst() == ["--listen-check"] {
+            Task { await controller.check() }
+            dispatchMain()
+        }
+        guard CommandLine.arguments.count == 1 else { exit(64) }
+        let app = NSApplication.shared
+        controller.show()
+        withExtendedLifetime(controller) { app.run() }
+    }
+}

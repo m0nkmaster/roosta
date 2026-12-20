@@ -8,6 +8,8 @@
     "icons": "node scripts/create-icons.js",
     "prestart": "npm run icons",
     "start": "electron .",
+    "living-office": "electron scripts/living-office.js --controls",
+    "check:overlay": "electron scripts/living-office.js --check-overlay",
     "test": "node --test",
     "predist": "npm run icons && npm test",
     "dist": "node scripts/package.js",

@@ -43,6 +43,8 @@ On packaged first launch, a non-empty folder without `.office` prompts for confi
 Adopting a folder adds configuration without moving or linking existing files. Cancel makes no changes. Missing or empty folders initialise automatically.
 Existing Roosta workspaces open directly. The CLI setup remains explicit during development.
 
+For the isolated [Living Office speech test](../docs/development/device-control.md#123-and-122--isolated-conversation-and-overlay), run `npm run living-office` from `desktop/`. This opens a separate **Roosta test** menu, not the dashboard. It uses generated audio and a fake target. On macOS with Swift, `npm run check:overlay` runs the [click-through check](../docs/development/device-control.md#native-overlay-check) on connected displays without posting clicks.
+
 ## Build and install
 
 With Node 22.12+ and a project Python environment installed, on a Mac of the target

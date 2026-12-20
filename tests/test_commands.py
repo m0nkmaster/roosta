@@ -223,7 +223,7 @@ def test_invocation_api_validation_duplicate_activation_and_origin(catalogue, mo
         active_items = lambda self: list(active)
         active_invocation_documents = set()
         invocation_conflict = appmod.ChatRouter.invocation_conflict
-        def start_turn(self, item_id, item, message):
+        def start_turn(self, item_id, item, message, *, origin):
             calls.append((item_id, item, message))
             active.add(item_id)
             queue = asyncio.Queue()
