@@ -11,6 +11,7 @@ live with their subsystems:
 - [Assistant](assistant.md): board feeds, conversation identity, drafts, approvals, cancellation, context resets, Telegram and Teams.
 - [UI](ui.md): shared shell, themes, commands, document editing, custom pages, Workspace and Pulse.
 - [Office](office.md): simulation, sprites, casting and visual validation.
+- [Living office](device-control.md): proposed device control, safety gates and first end-to-end test.
 - [Desktop](desktop.md) and [desktop README](../../desktop/README.md): supervision, packaging, notifications and deep links.
 - [Workspace skills](../skills.md): built-ins, custom skills, extensions and pinned forks.
 
