@@ -15,6 +15,8 @@ VOICE_APP = ROOT / 'dist' / 'Roosta Speech Fixture.app'
 VOICE_ID = 'com.m0nkmaster.roosta.speech-fixture'
 LISTEN_APP = ROOT / 'dist' / 'Roosta Listening Test.app'
 LISTEN_ID = 'com.m0nkmaster.roosta.listening-test'
+LIVE_APP = ROOT / 'dist' / 'Roosta Conversation Test.app'
+LIVE_ID = 'com.m0nkmaster.roosta.conversation-test'
 IDENTITY = 'Assistant Local Notifications'
 
 
@@ -27,11 +29,12 @@ def signer():
 
 
 def build(mode):
-    listening = mode == 'build-listen'
+    live = mode == 'build-live'
+    listening = live or mode == 'build-listen'
     voice = mode == 'build-voice'
     app, identifier = {
         'build': (APP, IDENTIFIER), 'build-voice': (VOICE_APP, VOICE_ID),
-        'build-listen': (LISTEN_APP, LISTEN_ID),
+        'build-listen': (LISTEN_APP, LISTEN_ID), 'build-live': (LIVE_APP, LIVE_ID),
     }[mode]
     app.parent.mkdir(exist_ok=True)
     if app.exists():
@@ -52,7 +55,11 @@ def build(mode):
             entitlements.write_bytes(plistlib.dumps({'com.apple.security.app-sandbox': True,
                                                     'com.apple.security.device.audio-input': True}))
             signing = ['--entitlements', entitlements]
-            sources = [source / 'ListeningApp.swift', source / 'ListeningTrial.swift']
+            sources = [source / 'ListeningApp.swift']
+            if live:
+                sources.extend(['-D', 'LIVE', source / 'LiveSession.swift'])
+            else:
+                sources.append(source / 'ListeningTrial.swift')
         else:
             sources = [shutil.copyfile(source / 'fixture.swift', Path(folder) / 'main.swift')]
         (contents / 'Info.plist').write_bytes(plistlib.dumps(info))
@@ -60,7 +67,11 @@ def build(mode):
             from .conversation import synthesize
             resources = contents / 'Resources'
             resources.mkdir()
-            asyncio.run(synthesize(resources))
+            if live:
+                from .live import PHRASES
+                asyncio.run(synthesize(resources, PHRASES, quiet_ms=(5500, 5500, 1500, 5500, 5500)))
+            else:
+                asyncio.run(synthesize(resources))
             sources.append(source / 'SpeechStream.swift')
         if voice:
             sources.extend(['-D', 'VOICE', source / 'SpokenTrial.swift'])
@@ -80,6 +91,9 @@ def check_voice_logic():
         subprocess.run(['/usr/bin/swiftc', '-warnings-as-errors', source / 'ListeningTrial.swift',
                         source / 'check_listening.swift', '-o', check], check=True)
         subprocess.run([check], check=True, timeout=10)
+        subprocess.run(['/usr/bin/swiftc', '-warnings-as-errors', source / 'LiveSession.swift',
+                        source / 'check_live.swift', '-o', check], check=True)
+        subprocess.run([check, '--generated', 'fake'], check=True, timeout=10)
         subprocess.run(['/usr/bin/swiftc', '-warnings-as-errors', source / 'SpokenTrial.swift',
                         source / 'check_speech.swift', '-o', check], check=True)
         for case in ('ambiguous', 'out-of-order', 'stale', 'quiet', 'interrupt'):
@@ -117,9 +131,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=['build', 'preflight', 'check', 'inspect', 'probe', 'cancel', 'stale',
                                          'build-voice', 'voice-preflight', 'voice-check', 'voice', 'check-voice-logic',
-                                         'build-listen', 'listen-check', 'listen'])
+                                         'build-live', 'build-listen', 'listen-check', 'listen'])
     mode = parser.parse_args().mode
-    if mode in ('build', 'build-voice', 'build-listen'):
+    if mode in ('build', 'build-voice', 'build-listen', 'build-live'):
         build(mode)
     elif mode == 'check-voice-logic':
         check_voice_logic()

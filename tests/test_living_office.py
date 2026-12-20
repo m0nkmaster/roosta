@@ -303,9 +303,10 @@ def test_speech_fixture_requires_separate_identity_and_native_correction(monkeyp
         assert mac_probe.launch(mode) == expected
 
 
-def test_listening_build_is_sandboxed_and_never_compiles_the_ax_executor(tmp_path, monkeypatch):
+@pytest.mark.parametrize('live', [False, True])
+def test_listening_build_is_sandboxed_and_never_compiles_the_ax_executor(tmp_path, monkeypatch, live):
     app_path = tmp_path / 'Listening Test.app'
-    monkeypatch.setattr(mac_probe, 'LISTEN_APP', app_path)
+    monkeypatch.setattr(mac_probe, 'LIVE_APP' if live else 'LISTEN_APP', app_path)
     monkeypatch.setattr(mac_probe, 'signer', lambda: 'A' * 40)
     monkeypatch.setattr(simulation, 'synthesize', AsyncMock())
     seen = []
@@ -314,7 +315,9 @@ def test_listening_build_is_sandboxed_and_never_compiles_the_ax_executor(tmp_pat
         assert kwargs['check']
         if args[0] == '/usr/bin/swiftc':
             sources = [arg.name for arg in args if str(arg).endswith('.swift')]
-            assert sources == ['ListeningApp.swift', 'ListeningTrial.swift', 'SpeechStream.swift']
+            trial = 'LiveSession.swift' if live else 'ListeningTrial.swift'
+            assert sources == ['ListeningApp.swift', trial, 'SpeechStream.swift']
+            assert ('LIVE' in args) == live
             seen.append('compile')
         elif '--sign' in args:
             permissions = plistlib.loads(args[args.index('--entitlements') + 1].read_bytes())
@@ -323,10 +326,11 @@ def test_listening_build_is_sandboxed_and_never_compiles_the_ax_executor(tmp_pat
             seen.append('sign')
 
     monkeypatch.setattr(mac_probe.subprocess, 'run', run)
-    mac_probe.build('build-listen')
+    mac_probe.build('build-live' if live else 'build-listen')
     info = plistlib.loads((app_path / 'Contents/Info.plist').read_bytes())
     assert seen == ['compile', 'sign']
-    assert info['CFBundleIdentifier'] == mac_probe.LISTEN_ID
+    assert info['CFBundleIdentifier'] == (mac_probe.LIVE_ID if live else mac_probe.LISTEN_ID)
+    assert mac_probe.LIVE_ID not in (mac_probe.LISTEN_ID, mac_probe.VOICE_ID, mac_probe.IDENTIFIER)
     assert mac_probe.LISTEN_ID not in (mac_probe.VOICE_ID, mac_probe.IDENTIFIER)
     assert info['NSMicrophoneUsageDescription'] and not info['LSUIElement']
 

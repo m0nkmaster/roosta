@@ -28,10 +28,10 @@ async def prepare(client, model):
     (await client.post('/api/chat', json={'model': model, 'messages': [], 'stream': False})).raise_for_status()
 
 
-async def answer(client, model, messages):
+async def answer(client, model, messages, *, tokens=16):
     response = await client.post('/api/chat', json={
         'model': model, 'messages': messages, 'stream': False, 'think': False,
-        'options': {'temperature': 0, 'num_predict': 16},
+        'options': {'temperature': 0, 'num_predict': tokens},
     })
     data = response.raise_for_status().json()
     reply = data['message']

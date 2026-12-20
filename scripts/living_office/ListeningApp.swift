@@ -1,4 +1,4 @@
-// Standalone microphone-only test. No Accessibility code, workspace, tools or remote services.
+// Standalone listening tests. Only the LIVE build has a private text channel.
 import AppKit
 @preconcurrency import AVFoundation
 import Speech
@@ -8,9 +8,27 @@ import Speech
 final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureAudioDataOutputSampleBufferDelegate {
     private var window: NSWindow?
     private var status: NSTextField?
-    private var month: NSTextField?
+    private var result: NSTextField?
     private var button: NSButton?
+    #if LIVE
+    private var trial = LiveSession()
+
+    func watchController() {
+        Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                if self.trial.poll(at: self.ms) {
+                    if !self.trial.generated {
+                        guard NSApp.isActive, self.window?.isKeyWindow == true else { self.stop() }
+                        self.render()
+                    }
+                    self.trial.shown(at: self.ms)
+                }
+            }
+        }
+    }
+    #else
     private var trial = ListeningTrial(log: { print($0) })
+    #endif
     private var speech: SpeechInput?
     private var capture: AVCaptureSession?
     private var starting = false
@@ -34,8 +52,14 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
         }
         status = label("Microphone off", y: 245, size: 20)
         _ = label("Apple SpeechTranscriber · en_GB · on this Mac\nNo saved recording, transcript or device actions.", y: 209, size: 13)
-        month = label("Month: —", y: 154, size: 24)
+        #if LIVE
+        _ = label("Final speech text → local Ollama · \(trial.model)\nSilent replies only · no tools · say Stop to end", y: 165, size: 13)
+        result = label("", y: 96, size: 15)
+        result?.frame.size.height = 68
+        #else
+        result = label("Month: —", y: 154, size: 24)
         _ = label("Try “Set month to May”, then “Actually, call it June”.\nSay “Change it back to May”, then “Stop” while pending.", y: 104, size: 14)
+        #endif
         _ = label("Wait for each result. Stop, Esc or leaving the window ends the test.", y: 61, size: 12)
         let control = NSButton(title: "Start listening", target: self, action: #selector(toggle))
         control.frame = NSRect(x: 18, y: 18, width: 210, height: 36)
@@ -45,6 +69,8 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
                      NSWorkspace.willSleepNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(stop), name: name, object: nil)
         }
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(stop),
+            name: Notification.Name("com.apple.screenIsLocked"), object: nil)
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 53 { self.stop() }
             return event
@@ -93,16 +119,26 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
     }
 
     private func blocked(_ reason: String) -> Never {
-        trial.stop()
         print("blocked: \(reason)")
         exit(2)
     }
 
     private func prepare() async throws {
         if speech != nil { return }
-        speech = try await SpeechInput { [weak self] text in
+        #if LIVE
+        speech = try await SpeechInput { [weak self] text, start, end in
+            DispatchQueue.main.async {
+                guard let self, !self.trial.stopped else { return }
+                self.trial.final(text, start: start, end: end, at: self.ms)
+                if self.trial.stopped { exit(0) }
+                if !self.trial.generated { self.render() }
+            }
+        }
+        #else
+        speech = try await SpeechInput { [weak self] text, _, _ in
             DispatchQueue.main.async { self?.receive(text) }
         }
+        #endif
     }
 
     private func startCapture() throws {
@@ -161,15 +197,28 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
 
     private func consume(_ pcm: AVAudioPCMBuffer) throws {
         guard let speech else { blocked("speech unavailable") }
+        if trial.stopped { return }
         let first = trial.lastFrame == nil
+        #if LIVE
+        let previous = trial.status
+        trial.frame(loud: try loudFrame(pcm), count: Int(pcm.frameLength), at: ms)
+        if !trial.generated && (first || previous != trial.status) { render() }
+        #else
         let countdown = trial.secondsLeft
         let speaking = trial.speaking
         trial.frame(loud: try loudFrame(pcm), at: ms)
         if trial.stopped { blocked("stale audio") }
         if first || countdown != trial.secondsLeft || speaking != trial.speaking { render() }
+        #endif
         try speech.submit(pcm)
     }
 
+    #if LIVE
+    private func render() {
+        result?.stringValue = trial.reply
+        status?.stringValue = "● Mic on · " + trial.status
+    }
+    #else
     private func receive(_ text: String) {
         trial.final(text, at: ms)
         if trial.stopped && capture != nil {
@@ -180,7 +229,7 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
     }
 
     private func render() {
-        month?.stringValue = "Month: " + (trial.month ?? "—")
+        result?.stringValue = "Month: " + (trial.month ?? "—")
         if let value = trial.pending, let seconds = trial.secondsLeft {
             status?.stringValue = "● Listening · \(value) in \(seconds)s — say Stop now"
         } else if let reason = trial.feedback {
@@ -189,18 +238,24 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
         else { status?.stringValue = trial.speaking ? "● Listening · sound detected" : "● Listening" }
     }
 
+    #endif
+
     func check() async {
         guard let file = Bundle.main.url(forResource: "conversation", withExtension: "wav") else { exit(2) }
         do {
             try await prepare()
             started = DispatchTime.now().uptimeNanoseconds
             try await replay(file) { pcm in
-                if !self.trial.recognisedStop { try self.consume(pcm) }
+                try self.consume(pcm)
             }
             try await speech?.finish()
+            #if LIVE
+            blocked("missing spoken Stop")
+            #else
             guard capture == nil, trial.month == "April", trial.interrupted, trial.recognisedStop else { exit(2) }
             print("verified: listen-check")
             exit(0)
+            #endif
         } catch { blocked("injected audio failed") }
     }
 }
@@ -209,12 +264,26 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
     @MainActor static func main() {
         guard #available(macOS 26, *) else { exit(2) }
         let controller = ListeningApp()
+        #if LIVE
+        setbuf(stdout, nil)
+        controller.watchController()
+        if CommandLine.arguments[1] == "--generated" {
+            Task { await controller.check() }
+            RunLoop.main.run()
+            exit(2)
+        }
+        #else
         if CommandLine.arguments.dropFirst() == ["--listen-check"] {
             Task { await controller.check() }
             dispatchMain()
         }
         guard CommandLine.arguments.count == 1 else { exit(64) }
+        #endif
         let app = NSApplication.shared
+        #if LIVE
+        app.setActivationPolicy(.regular)
+        app.activate(ignoringOtherApps: true)
+        #endif
         controller.show()
         withExtendedLifetime(controller) { app.run() }
     }

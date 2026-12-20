@@ -8,7 +8,8 @@ struct SpeechInput {
     let stream: AsyncStream<AnalyzerInput>.Continuation
     let results: Task<Void, Error>
 
-    init(partial: (@Sendable (String) -> Void)? = nil, finalText: @escaping @Sendable (String) -> Void) async throws {
+    init(partial: (@Sendable (String) -> Void)? = nil,
+         finalText: @escaping @Sendable (String, Double, Double) -> Void) async throws {
         guard let locale = await SpeechTranscriber.installedLocales.first(where: { $0.identifier == "en_GB" })
         else { throw CocoaError(.featureUnsupported) }
         let module = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
@@ -19,7 +20,9 @@ struct SpeechInput {
         results = Task {
             for try await result in module.results where result.isFinal || partial != nil {
                 let text = String(result.text.characters).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                if result.isFinal { finalText(text) } else { partial?(text) }
+                if result.isFinal {
+                    finalText(text, result.range.start.seconds, result.range.end.seconds)
+                } else { partial?(text) }
             }
         }
     }
@@ -64,7 +67,7 @@ func replay(_ file: URL, consume: (AVAudioPCMBuffer) async throws -> Void) async
 func transcribe(_ file: URL, frame: @escaping @Sendable (Bool, UInt64) throws -> Void,
                 partial: (@Sendable (String) -> Void)? = nil, quiet: (@Sendable () -> Void)? = nil,
                 finalText: @escaping @Sendable (String) -> Void) async throws {
-    let speech = try await SpeechInput(partial: partial, finalText: finalText)
+    let speech = try await SpeechInput(partial: partial) { text, _, _ in finalText(text) }
     var quietFrames = 20
     try await replay(file) { buffer in
         let loud = try loudFrame(buffer)

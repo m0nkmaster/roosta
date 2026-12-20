@@ -32,7 +32,8 @@ async def synthesize(folder, phrases=PHRASES, *, quiet_ms=2500):
     durations = []
     with wave.open(str(recording), 'wb') as output:
         output.setparams((1, 2, 16000, 0, 'NONE', ''))
-        for phrase in phrases:
+        pauses = [quiet_ms] * len(phrases) if isinstance(quiet_ms, int) else quiet_ms
+        for phrase, pause in zip(phrases, pauses, strict=True):
             clip = folder / 'phrase.wav'
             process = await asyncio.create_subprocess_exec(
                 '/usr/bin/say', '-o', clip, '--data-format=LEI16@16000', phrase, stdin=asyncio.subprocess.DEVNULL)
@@ -48,7 +49,7 @@ async def synthesize(folder, phrases=PHRASES, *, quiet_ms=2500):
                 if not data or len(data) != audio.getnframes() * 2:
                     raise ValueError('Empty or incomplete fixture audio')
                 output.writeframes(data)
-                output.writeframes(bytes(32 * quiet_ms))  # 16 kHz PCM16 silence, no split markers.
+                output.writeframes(bytes(32 * pause))  # 16 kHz PCM16 silence, no split markers.
                 durations.append(audio.getnframes() / 16000)
             clip.unlink()
     return recording, durations

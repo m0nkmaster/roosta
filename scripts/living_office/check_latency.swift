@@ -16,7 +16,7 @@ import Foundation
         let file = URL(fileURLWithPath: CommandLine.arguments[1])
         let start = DispatchTime.now().uptimeNanoseconds
         @Sendable func ms() -> Int { Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000) }
-        let speech = try await SpeechInput { text in print("\(ms()) final \(text)") }
+        let speech = try await SpeechInput { text, _, _ in print("\(ms()) final \(text)") }
         var quiet = 20
         var last = 0
         var requests: [Task<Void, Error>] = []

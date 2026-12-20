@@ -87,6 +87,26 @@ Run `.venv/bin/python -m scripts.living_office.reasoning --model qwen3.5:latest 
 
 Reported times run from receipt of final text to acceptance of the reply, not from the end of speech. A near-zero time means inference overlapped recognition, not instantaneous speech processing. The signed microphone app and ordinary chat do not use this path.
 
+### #130 — tool-free conversation
+
+[Acceptance log](https://github.com/m0nkmaster/roosta/issues/130). This is a separate macOS 26 development app, **Roosta Conversation Test** (`com.m0nkmaster.roosta.conversation-test`), not a replacement for #126. Same local signing and installed en_GB requirements. No Accessibility, chat tools, account lookup, workspace context, downloads or provider fallback. The sandbox has only audio input. The Python controller needs the explicitly named local GGUF model already installed in a trusted Ollama service on `127.0.0.1:11434`.
+
+~~~sh
+.venv/bin/python -m scripts.living_office.mac_probe check-voice-logic
+.venv/bin/python -m scripts.living_office.mac_probe build-live  # once; refuses to overwrite
+.venv/bin/python -m scripts.living_office.live --model qwen3.5:latest
+~~~
+
+Default: no mic or window. The signed recording asks the model to remember a plan, correct it, start a story and recall the original plan. Shorter silence after the third utterance puts the recall question inside the response window. The controller checks location words and cancellation of exactly turn three after spoken Stop. If inference beats the interruption or recognition merges turns, the proof fails. No expected answers, fixed vocabulary or artificial delay in the conversation path. This checks keywords, not general understanding.
+
+**Observed with generated speech:** turn 3 final 18.424 s, onset and revocation 19.232 s, follow-up final 22.280 s, answer accepted 23.644 s, final Stop 28.000 s. No third reply accepted. This run cancelled an outstanding client request; an earlier control held a completed reply. Neither proves when server computation stopped. `accepted` is a headless commit, not a rendered window. Earlier multi-sentence input also hit a decoder timeout. Split finals can be combined while speech continues; endpointing and the fixed amplitude threshold are not calibrated for real rooms.
+
+**Boundary.** Python verifies the bundle ID, signature and signer, then starts the binary directly with a fresh inherited Unix socket pair, not `open --stdout`. Trust the local checkout and launcher; this channel isolates sessions, not a malicious local launcher. Only bounded final text, silent replies, turn events and monotonic heartbeats cross it. Raw audio stays inside the helper and Apple recognition. No transcript file, text diagnostics or command channel. Speech ranges must advance and cover the latest onset; quiet without a matching final for five seconds ends the session. A loud frame revokes a pending reply locally, before waiting for words or Python. Only a matching reply acknowledged by the helper adds either side to in-memory history. EOF, missing heartbeat (one second), lost frames (250 ms once started), recognition failure or loss of the active capture window ends the session without restart. These are event-loop checks, not protection against a frozen OS or a global stop.
+
+**Live gate — user only.** Prior #126 consent does not cover sending speech text to another process. Verify the daemon, its operator, no prompt logging or persistent retention, and disabled cloud features first. Loopback and a local model alone are insufficient. Ollama 0.33.2 here reported `cloud.disabled: false` from `/api/status`, so live preflight refused it. The controller checks for literal `true` before launch and before every live request. `--trust-local-retention` is the operator's attestation, not an automated audit. Do not change daemon settings or grant permission on the user's behalf.
+
+After fresh consent, the user can append `--microphone --trust-local-retention` to the last command. Click Start in the dedicated helper. Deny and stop if the prompt names a terminal, interpreter or other app. Permission alone leaves capture off; click Start again. Keep the window in front. Use a non-sensitive topic, correct it, ask about the original fact, interrupt during Thinking and check that the discarded reply never appears or affects the next answer. Say Stop, or use Stop/Escape for immediate exit. Check the system indicator clears and revoke the grant after testing. A session ends after 90 seconds of capture. Report timings and verdicts only; distinguish last sound, quiet, recognition, inference and presentation. Physical permission attribution, denial, lock/sleep, device loss, display and release remain unverified.
+
 ### #123 and #122 — isolated conversation and overlay
 
 For a user-operated test on macOS 26 with the checkout's Python environment, desktop dependencies and en_GB Apple SpeechTranscriber installed, run from the checkout root:
