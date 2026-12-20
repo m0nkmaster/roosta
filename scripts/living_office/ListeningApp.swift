@@ -54,6 +54,7 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
     #endif
     private var speech: SpeechInput?
     private var capture: AVCaptureSession?
+    private var inputBuffers = 0
     private var starting = false
     private var requestingPermission = false
     private var started = DispatchTime.now().uptimeNanoseconds
@@ -134,8 +135,6 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
         status?.stringValue = "Checking local speech model…"
         Task {
             do {
-                try await prepare()
-                guard window?.isKeyWindow == true, NSApp.isActive else { stop() }
                 if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
                     status?.stringValue = "Waiting for microphone permission…"
                     requestingPermission = true
@@ -148,6 +147,8 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
                     return
                 }
                 guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { blocked("microphone denied") }
+                try await prepare(microphone: true)
+                guard window?.isKeyWindow == true, NSApp.isActive else { stop() }
                 try startCapture()
             } catch { blocked("local speech model or microphone unavailable") }
         }
@@ -158,10 +159,9 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
         exit(2)
     }
 
-    private func prepare() async throws {
-        if speech != nil { return }
+    private func prepare(microphone: Bool = false) async throws {
         #if LIVE
-        speech = try await SpeechInput { [weak self] text, start, end in
+        speech = try await SpeechInput(microphone: microphone) { [weak self] text, start, end in
             DispatchQueue.main.async {
                 guard let self, !self.trial.stopped else { return }
                 self.trial.final(text, start: start, end: end, at: self.ms)
@@ -176,7 +176,7 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
             }
         }
         #else
-        speech = try await SpeechInput { [weak self] text, _, _ in
+        speech = try await SpeechInput(microphone: microphone) { [weak self] text, _, _ in
             DispatchQueue.main.async { self?.receive(text) }
         }
         #endif
@@ -225,15 +225,27 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard let description = sample.formatDescription, (1...4000).contains(sample.numSamples),
+        inputBuffers += 1
+        guard sample.isValid, sample.dataReadiness == .ready, let description = sample.formatDescription,
+              (1...4000).contains(sample.numSamples),
               let pcm = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(cmAudioFormatDescription: description),
                                          frameCapacity: AVAudioFrameCount(sample.numSamples))
-        else { blocked("invalid microphone format") }
+        else { audioFailure(.invalidBuffer) }
+        if inputBuffers == 1 {
+            print("input: \(pcm.format.sampleRate) Hz, \(pcm.format.channelCount) channel(s), \(sample.numSamples) frames")
+        }
         pcm.frameLength = pcm.frameCapacity
         do {
             try sample.copyPCMData(fromRange: 0..<sample.numSamples, into: pcm.mutableAudioBufferList)
             try consume(pcm)
-        } catch { blocked("invalid or dropped microphone frames") }
+        } catch let error as AudioFailure { audioFailure(error) }
+        catch { audioFailure(.copyFailed) }
+    }
+
+    private func audioFailure(_ failure: AudioFailure) -> Never {
+        print("blocked: \(failure.reason) at \(ms) ms, buffer \(inputBuffers)")
+        trial.stop()
+        exit(failure.rawValue)
     }
 
     private func consume(_ pcm: AVAudioPCMBuffer) throws {
@@ -313,6 +325,21 @@ final class ListeningApp: NSObject, NSWindowDelegate, @preconcurrency AVCaptureA
 @main struct ListeningMain {
     @MainActor static func main() {
         guard #available(macOS 26, *) else { exit(2) }
+        #if LIVE
+        // Report only after the capture process and model have been torn down.
+        let args = CommandLine.arguments
+        if args.count == 3, args[1] == "--audio-error", let code = Int32(args[2]),
+           let failure = AudioFailure(rawValue: code) {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.regular)
+            app.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "Listening stopped · microphone off"
+            alert.informativeText = failure.reason + ". Check the input in System Settings → Sound before trying again."
+            alert.runModal()
+            exit(0)
+        }
+        #endif
         let controller = ListeningApp()
         #if LIVE
         setbuf(stdout, nil)

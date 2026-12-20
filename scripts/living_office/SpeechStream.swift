@@ -2,13 +2,27 @@
 import AVFoundation
 import Speech
 
+enum AudioFailure: Int32, Error {
+    case invalidBuffer = 20, copyFailed, wrongFormat, decoderFull, decoderEnded
+
+    var reason: String {
+        switch self {
+        case .invalidBuffer: return "Invalid microphone buffer"
+        case .copyFailed: return "Could not copy microphone audio"
+        case .wrongFormat: return "Expected 16 kHz mono 16-bit microphone audio"
+        case .decoderFull: return "Speech recogniser fell behind the microphone"
+        case .decoderEnded: return "Speech recogniser stopped accepting audio"
+        }
+    }
+}
+
 @available(macOS 26, *)
 struct SpeechInput {
     let analyzer: SpeechAnalyzer
     let stream: AsyncStream<AnalyzerInput>.Continuation
     let results: Task<Void, Error>
 
-    init(partial: (@Sendable (String) -> Void)? = nil,
+    init(microphone: Bool = false, partial: (@Sendable (String) -> Void)? = nil,
          finalText: @escaping @Sendable (String, Double, Double) -> Void) async throws {
         guard let locale = await SpeechTranscriber.installedLocales.first(where: { $0.identifier == "en_GB" })
         else { throw CocoaError(.featureUnsupported) }
@@ -16,6 +30,12 @@ struct SpeechInput {
         analyzer = SpeechAnalyzer(modules: [module])
         let (input, writer) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(32))
         stream = writer
+        // Load the decoder before the first live frames start filling the bounded stream.
+        if microphone {
+            guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000,
+                                             channels: 1, interleaved: true) else { throw AudioFailure.wrongFormat }
+            try await analyzer.prepareToAnalyze(in: format)
+        }
         try await analyzer.start(inputSequence: input)
         results = Task {
             for try await result in module.results where result.isFinal || partial != nil {
@@ -28,8 +48,12 @@ struct SpeechInput {
     }
 
     func submit(_ buffer: AVAudioPCMBuffer) throws {
-        guard case .enqueued = stream.yield(AnalyzerInput(buffer: buffer))
-        else { throw CocoaError(.fileReadUnknown) }
+        switch stream.yield(AnalyzerInput(buffer: buffer)) {
+        case .enqueued: return
+        case .dropped: throw AudioFailure.decoderFull
+        case .terminated: throw AudioFailure.decoderEnded
+        @unknown default: throw AudioFailure.decoderEnded
+        }
     }
 
     func finish() async throws {
@@ -42,7 +66,7 @@ struct SpeechInput {
 func loudFrame(_ buffer: AVAudioPCMBuffer) throws -> Bool {
     guard buffer.format.sampleRate == 16000, buffer.format.channelCount == 1,
           buffer.frameLength > 0, let samples = buffer.int16ChannelData?[0]
-    else { throw CocoaError(.fileReadCorruptFile) }
+    else { throw AudioFailure.wrongFormat }
     // Fixture threshold, not microphone calibration or speaker authentication.
     return UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength)).contains { $0.magnitude >= 512 }
 }

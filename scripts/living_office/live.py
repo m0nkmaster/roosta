@@ -143,10 +143,14 @@ async def run(model, microphone, speak):
                     history, cancelled = await session(reader, writer, ask)
                 finally:
                     writer.close()
-                if await asyncio.wait_for(process.wait(), 3):
+                code = await asyncio.wait_for(process.wait(), 3)
+                if code and not (microphone and 20 <= code <= 24):
                     raise RuntimeError('Capture failed')
             finally:
                 await reap(process)
+    if code:
+        subprocess.run([binary, '--audio-error', str(code)], check=True)
+        raise RuntimeError('Microphone input failed')
     if not microphone:
         replies = [item['content'].casefold() for item in history[2::2]]
         if cancelled != [3] or len(replies) != 3 or not all(

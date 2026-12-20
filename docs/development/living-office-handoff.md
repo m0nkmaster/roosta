@@ -16,7 +16,7 @@
 .venv/bin/python -m scripts.living_office.mac_probe check-voice-logic
 ```
 
-Baseline at e6d4fee: 56 focused, 1,631 Python (one existing Starlette/httpx warning), 48 desktop, six Swift checks. #130 adds fifteen Python cases and one Swift check. #131 adds one Python case and expands the Swift checks. No packaged release or clean-machine install tested. The normal Python/browser app must still start without native dependencies. Follow [release rules](../../CHANGELOG.md) before shipping dashboard changes; no release bump on this branch.
+Baseline at e6d4fee: 56 focused, 1,631 Python (one existing Starlette/httpx warning), 48 desktop, six Swift checks. #130 adds fifteen Python cases and one Swift check. #131 adds two Python cases and expands the Swift checks. No packaged release or clean-machine install tested. The normal Python/browser app must still start without native dependencies. Follow [release rules](../../CHANGELOG.md) before shipping dashboard changes; no release bump on this branch.
 
 ## Next gate: consent and live acceptance
 
@@ -39,7 +39,7 @@ Read [the #130 trust boundary](device-control.md#130--tool-free-conversation) an
 | [#128](https://github.com/m0nkmaster/roosta/issues/128) closed | `latency.py` + `check_latency.swift`: forcing Apple finalisation after 600 ms lost words including Stop in three comparisons. Default preserved words but a superseded final arrived after correcting speech started. Another analysis run failed. **Do not force early finalisation.** |
 | [#129](https://github.com/m0nkmaster/roosta/issues/121#issuecomment-7891906461) closed | `reasoning.py --preview` opts the synthetic transcriber into partials. One tool-free draft after 600 ms quiet, commit only on matching final (one trailing full stop ignored) and healthy independent `AudioGuard`. Same WAV after-final waits: 585/471/430 ms normal vs <1/<1/1083 ms preview. Third needed fresh inference. Paused correction blocked 199 ms after draft request. Overlap aborts the trial rather than recovering conversationally. Keep preview experimental. |
 | [#130](https://github.com/m0nkmaster/roosta/issues/130) open | Signed generated test: correction, pending request cancelled on onset, original recalled, spoken Stop. Private socket, heartbeat and acknowledgement before history. Disposable offline model service; no fallback to the ordinary daemon. [Silent user result](https://github.com/m0nkmaster/roosta/issues/130#issuecomment-7895127303): three replies and Stop, interruption during inference still open. |
-| [#131](https://github.com/m0nkmaster/roosta/issues/131) open | `--speak` selects the separate spoken app. Muted generated test passed: speech revoked on onset, synthesizer idle 11 ms later, recall and Stop. Physical interruption and recovery still unverified. |
+| [#131](https://github.com/m0nkmaster/roosta/issues/131) open | `--speak` selects the separate spoken app. Muted generated test passed: speech revoked on onset, synthesizer idle 11 ms later, recall and Stop. First live Talk Test stopped on a generic input error before recognition. Synthetic startup overflow reproduced; prewarm and separate failure reports added. Existing authorised bundle predates fix. Get consent to rebuild and retry; physical interruption and recovery still unverified. |
 
 ## Operational notes
 

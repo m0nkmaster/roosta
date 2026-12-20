@@ -1,5 +1,6 @@
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import httpx
@@ -89,6 +90,33 @@ def test_offline_server_uses_disposable_home_and_reaps_group_on_eof(tmp_path, mo
                            'OLLAMA_NO_CLOUD': '1', 'OLLAMA_NOPRUNE': '1'}
     assert opts['start_new_session'] and opts['stderr'] == opts['stdout'] == offline.subprocess.DEVNULL
     offline.os.killpg.assert_called_once_with(123, offline.signal.SIGKILL)
+
+
+def test_audio_error_is_reported_after_capture_and_model_exit(monkeypatch):
+    events = []
+
+    @asynccontextmanager
+    async def model(_):
+        yield AsyncMock()
+        events.append('model closed')
+
+    async def wait():
+        events.append('capture exited')
+        return 23
+
+    def report(args, **kwargs):
+        assert args == ['verified-helper', '--audio-error', '23']
+        events.append('report')
+
+    monkeypatch.setattr(live, 'offline_model', model)
+    monkeypatch.setattr(live, 'verify_bundle', lambda _: 'verified-helper')
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', AsyncMock(return_value=Mock(wait=wait, returncode=23)))
+    monkeypatch.setattr(asyncio, 'open_connection', AsyncMock(return_value=(Mock(), Mock())))
+    monkeypatch.setattr(live, 'session', AsyncMock(return_value=([], [])))
+    monkeypatch.setattr(live.subprocess, 'run', report)
+    with pytest.raises(RuntimeError, match='Microphone input failed'):
+        asyncio.run(live.run('local', microphone=True, speak=True))
+    assert events == ['capture exited', 'model closed', 'report']
 
 
 @pytest.mark.parametrize('late', [True, False])

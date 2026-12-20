@@ -133,6 +133,19 @@ A final segment sometimes arrived just before 400 ms of quiet. Previously this c
 
 **Generated result with Ollama 0.40.25 and qwen3.5:latest:** final 3 arrived at 28.013 s and was submitted on quiet at 28.049 s. Speech began at 29.859 s. The next onset revoked it at 31.828 s; the synthesizer reported idle at 31.839 s. The original plan was recalled, reply 4 completed at 39.921 s and Stop was recognised at 46.219 s. No third acknowledgement. Earlier runs failed during model use or merged turns. Ollama needed to stat the two parents of the model store; isolated dummy-file checks allowed those metadata reads but denied directory listing, account-file reads and model writes.
 
+**Microphone startup regression:** the first user-operated Talk Test stopped just after capture began, before recognition, with the old combined `invalid or dropped microphone frames` error. No crash report was found. The old message doesn't identify the cause. A synthetic burst reproduced a full decoder queue. Live startup now obtains permission first, prepares the local decoder for the requested PCM format, then starts the mic. The 32-buffer bound and frame deadlines are unchanged. Invalid buffer, copy failure, wrong format, full queue and ended stream have separate codes. For #130/#131 microphone sessions the controller asks the signed helper to show a fixed error after capture and the temporary model service exit. No automatic restart.
+
+To compare the same synthetic 10 ms input with and without preparation (requires installed en_GB, no mic):
+
+~~~sh
+check_dir=$(mktemp -d)
+swiftc -warnings-as-errors scripts/living_office/{SpeechStream,check_input}.swift -o "$check_dir/check-input"
+"$check_dir/check-input" --cold  # timing-dependent control; can exit 2 on overflow
+"$check_dir/check-input"         # require all 200 buffers accepted
+~~~
+
+The cold control filled the queue and failed on buffer 34; prepared input passed. This doesn't establish the original failure or prove a physical fix. A fresh build is necessary; do not replace an authorised app or relaunch capture without permission.
+
 **Physical test, user only:** review the #130 trust boundary and obtain fresh consent for audible replies. Connect headphones first. This proof has no acoustic echo cancellation; loudspeaker output could be recognised as user speech. Append `--microphone --trust-local-retention` to the last command. Only grant microphone access to **Roosta Talk Test**. Click Start again after any prompt. Let two replies finish, request a story, then redirect it *while you can hear it speaking*. Verify immediate silence, no continuation or delayed text from that answer and correct recall of an earlier fact. Say Stop, or use Escape or Stop and close. Check the system mic indicator clears. Record timings and verdicts only.
 
 ### #123 and #122 — isolated conversation and overlay
