@@ -83,6 +83,7 @@ function simulate(dt, now) {
     dartsStep(now);
     clockStep();
     postStep(now);
+    crackerStep(now);
     catStep(dt, now);
     botStep(dt, now);
     ambient(dt, now);
@@ -95,11 +96,11 @@ function frame(raf) {
         dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     if (clock().h !== bgHour) {
-        if (seasonNow() !== SEASON || (SEASON === "christmas" && jumperNow() !== JUMPER)) {
+        if (seasonNow() !== SEASON || (SEASON === "christmas" && jumperNow() !== JUMPER) || partyNow() !== PARTY) {
             saveState();
             location.reload();
             return;
-        } // a new season's decor (or jumper day's outfits) needs a fresh layout
+        } // a new season's decor (or jumper day's outfits, or the party) needs a fresh layout
         buildBackground();
     }
     simulate(dt, now);
@@ -154,6 +155,11 @@ function frame(raf) {
         if (params.has("darts")) {
             openDarts(tnow());
             if (["301", "501", "clock", "count"].includes(params.get("darts"))) startDarts(params.get("darts"));
+        }
+        // ?pontoon opens the card table (for checks); ?pontoon=deal deals a hand at stake 2 straight away
+        if (params.has("pontoon")) {
+            openPontoon(tnow());
+            if (params.get("pontoon") === "deal") ptDeal(2);
         }
         if (params.has("tv")) openCeefax(true); // ?tv opens the lounge TV page (for checks); ?tv=quiz jumps to Bamboozle once it loads
         if (params.get("tv") === "quiz")

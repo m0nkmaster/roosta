@@ -136,3 +136,50 @@
         }
     }
 }
+#after-hours article a {
+    display: inline-block;
+    padding: 2px 6px;
+    font-size: 14px;
+    color: #fff2d8;
+}
+.game-invite {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    padding: 8px 12px;
+    line-height: 1.3;
+    border: 2px solid #81efd0;
+    border-radius: 8px;
+    color: #fff4dc;
+    background: #25244a;
+    font:
+        600 16px/1.2 "Pixelify Sans",
+        monospace;
+    box-shadow: 0 3px #0c0c21;
+    opacity: 0;
+    pointer-events: none;
+    white-space: nowrap;
+}
+.game-invite.shown,
+.game-invite:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+}
+#after-hours .lamp-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    width: min(100%, 300px, 45vh);
+    margin: auto;
+    gap: 10px;
+}
+#after-hours .lamp-grid button {
+    aspect-ratio: 1;
+    padding: 0;
+    font-size: 28px;
+}
+#after-hours .lamp-grid [aria-pressed="true"] {
+    background: #ffda83;
+    color: #693522;
+    box-shadow: 0 0 15px #ffda8355;
+}

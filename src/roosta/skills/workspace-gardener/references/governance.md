@@ -55,7 +55,8 @@ makes preservation rules precise:
 |----------|--------|
 | Does this deepen understanding? | Write it |
 | Does this remove a duplicate entry point? | Do it |
-| Am I updating a current-state index such as `PRIORITIES.md`? | Replace the old state; do not append history |
+| Am I updating a project's `## Current state`? | Replace the old state; do not append history |
+| Am I adding status to `PRIORITIES.md`? | Stop - it goes in the project README; only tick off or link |
 | Am I rewording the user's durable thinking to "improve" it? | Stop - add clearly attributed synthesis in its canonical home |
 | Am I deleting the only copy of a decision? | Stop - migrate the content first |
 | Am I leaving a stub "for backwards compatibility"? | Don't - the user wants iteration, not vestigial crap |

@@ -178,6 +178,20 @@ const cakeNow = () => {
     const c = clock();
     return cakeStage(c.day, c.t);
 };
+// the office Christmas party (ambient): on party day (PARTY), from 16:00 till 20:00, off-shift workers crowd the
+// lounge, kitchen and games room, paper crowns go on, crackers get pulled and the chat is all party.
+// Real statuses still win: running workers stay at their desks.
+function partyHours(party, t) {
+    return !!party && t >= 16 && t < 20;
+}
+const partyOn = () => partyHours(PARTY, clock().t);
+const PARTY_SOCIAL = new Set(["sofa", "tv", "table", "chat", "coffee", "cooler", "fridge", "vending", "fire", "pong", "foos", "darts", "arcade", "console"]);
+function partyBias(tag) {
+    if (PARTY_SOCIAL.has(tag)) return 3;
+    if (["board", "meeting", "copier", "peek", "books", "study", "visit", "post", "phone", "rack"].includes(tag)) return 0.15;
+    return 1;
+}
+const chatTopic = () => (partyOn() ? "s_party" : SEASON_CHAT);
 // weekends: off-shift crew drift to the lounge and library; desk-ish chores lose their pull (ambient only)
 function weekendBias(tag) {
     if (
@@ -299,6 +313,8 @@ function choosePoi(w) {
         if (p.tag === "peek") k *= 1.5;
         if (p.tag === "post") k *= 1 + postLeft().filter((x) => x.i !== OWN_SLOT).length; // a full bank of post draws people over
         if (p.dine && cakeNow() && cakeNow() !== "slice") k *= 4; // word gets round: there's cake
+        if (partyOn()) k *= partyBias(p.tag);
+        if (MORNING_AFTER && p.tag === "coffee" && phase === "morning") k *= 3; // the morning after: a queue for coffee
         k *= 1 / (1 + Math.hypot(p.x - w.x, p.y - w.y) / 260);
         if (w.carry) {
             if (KITCHEN[p.tag] || p.tag === "books") k *= 0.08;
@@ -876,6 +892,15 @@ const QUIPS = {
         "need a retry and a biscuit",
         "tell the logs I tried",
     ],
+    sickNet: [
+        "couldn't get online",
+        "is the wifi dead?",
+        "can't reach a thing",
+        "have we paid the internet bill?",
+        "it worked on my network",
+        "anyone else offline?",
+    ],
+    netBack: ["we're back online!", "internet's back!", "and we're back", "online again, phew", "the wifi lives!"],
     sickErrand: ["tea for the sick bay!", "putting the kettle on", "playing nurse!", "cuppa coming up"],
     bedside: ["brought you a cuppa", "get well soon!", "hot sweet tea", "take five, mate", "nurse's orders"],
     sickThanks: ["cheers, needed that", "my hero", "best medicine", "rough stack trace…"],
@@ -1049,6 +1074,40 @@ Object.assign(QUIPS, {
         "mince pie?",
         "matching jumpers, eh?",
     ],
+    // the office Christmas party (partyOn)
+    s_party: [
+        "who's on the playlist?",
+        "is it Wham! again?",
+        "pull my cracker!",
+        "nice crown!",
+        "Merry Christmas, {user}!",
+        "who took the last mince pie?",
+        "Secret Santa time!",
+        "one more song!",
+        "no shop talk tonight",
+    ],
+    // the Monday after the party (MORNING_AFTER)
+    s_after: [
+        "who ate all the mince pies?",
+        "never again",
+        "did I really do karaoke?",
+        "my head...",
+        "strong coffee, please",
+        "has anyone seen my scarf?",
+        "great party, though",
+        "who's got the photos?",
+        "is it Friday yet?",
+    ],
+    // read out after a cracker goes bang: the question, then the punchline
+    cracker: [
+        ["what do elves learn at school?", "the elf-abet!"],
+        ["what's a snowman's breakfast?", "Frosties!"],
+        ["why can't trees knit?", "they drop their needles!"],
+        ["what's a cat on a beach?", "Sandy Claws!"],
+        ["what does Santa grow?", "hoe hoe hoes!"],
+        ["who spies in a bakery?", "a mince spy!"],
+        ["I got the tiny screwdriver", "swap for the fish?"],
+    ],
     s_xmasafter: [
         "what did Santa bring?",
         "turkey sandwiches again",
@@ -1142,7 +1201,8 @@ function react(w, kind, delay) {
         say(o, pick(QUIPS[kind], Math.random()), now);
     }, delay);
 }
-let lastQuip = 0;
+let lastQuip = 0,
+    lastCracker = 0;
 function say(w, text, now) {
     text = text.replace(/\{user\}/g, USER_NAME === "You" ? "boss" : USER_NAME);
     w.quip = text;
@@ -1154,6 +1214,17 @@ function say(w, text, now) {
 const NEWS_MAX_AGE = 3 * 86400e3,
     NEWS_RETELLS = 2,
     told = new Map();
+// What a sick-bay patient grumbles about: mostly the network when their real last error is a network fault
+// (lifted into tests/test_office.py).
+function sickQuips(w, r) {
+    return w && w.task && netFault(w.task.last_error) && r < 0.6 ? QUIPS.sickNet : QUIPS.sick;
+}
+// The words a worker says and floats when a run succeeds: a milestone keeps its own line, then "back online" after a
+// real network fault, then relief after a long run, else a plain done (lifted into tests/test_office.py).
+function doneWords(ms, relief, wasNet) {
+    const float = relief ? relief.float : wasNet ? "ONLINE! +1 run" : "+1 run";
+    return { float, quips: ms ? null : wasNet ? "netBack" : relief ? "relief" : "done" };
+}
 function cleanError(s) {
     return String(s || "")
         .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
@@ -1616,10 +1687,30 @@ function idle(w, dt, now, night) {
             vy: 4,
             life: 0.5,
         });
+    // a pulled cracker's joke is read out a moment after the bang
+    if (w.joke && now > w.jokeAt) {
+        if (w.state === "resting") say(w, w.joke[0], now);
+        w.joke = w.state === "resting" && w.joke.length > 1 ? w.joke.slice(1) : null;
+        w.jokeAt = now + 3200;
+    }
     // ambient emotes and quips
     if (now > w.nextEmote) {
         w.nextEmote = now + rnd(7000, 22000);
-        if (w.state === "resting" && w.poi) {
+        if (
+            partyOn() &&
+            w.state === "resting" &&
+            w.poi &&
+            PARTY_SOCIAL.has(w.poi.tag) &&
+            !w.path.length &&
+            now - lastCracker > 20000 &&
+            Math.random() < 0.4
+        ) {
+            lastCracker = now;
+            say(w, "*BANG!*", now);
+            confetti(w.x, w.y - 40);
+            w.joke = pick(QUIPS.cracker, Math.random());
+            w.jokeAt = now + 2600;
+        } else if (w.state === "resting" && w.poi) {
             const opts = ACT_EMOTES[w.act] || ROAM_EMOTES[w.poi.tag];
             if (opts) {
                 w.emote = pick(opts, Math.random());
@@ -1645,8 +1736,8 @@ function idle(w, dt, now, night) {
             if (aq && !paired && now - lastQuip > 7000 && Math.random() < 0.3) say(w, pick(aq, Math.random()), now);
             if (paired && w.poi.tag === "chat" && !w.inConvo && now - lastQuip > 6000 && Math.random() < 0.5) {
                 const mood =
-                    SEASON_CHAT && Math.random() < 0.35
-                        ? SEASON_CHAT
+                    chatTopic() && Math.random() < (partyOn() ? 0.7 : 0.35)
+                        ? chatTopic()
                         : (T.wx === "rain" || T.wx === "snow") && Math.random() < (T.wx === "snow" ? 0.5 : 0.3)
                           ? T.wx
                           : duskNow && Math.random() < 0.4
@@ -1657,8 +1748,8 @@ function idle(w, dt, now, night) {
                 say(w, pick(mood && Math.random() < 0.45 ? QUIPS[mood] : QUIPS.chat, Math.random()), now);
             } else if (seated && !QUIPS[w.act] && now - lastQuip > 9000 && Math.random() < 0.25) {
                 const mood =
-                    SEASON_CHAT && Math.random() < 0.3
-                        ? SEASON_CHAT
+                    chatTopic() && Math.random() < (partyOn() ? 0.7 : 0.3)
+                        ? chatTopic()
                         : ph === "morning" && w.poi.tag === "meeting"
                           ? "morning"
                           : duskNow
@@ -1687,7 +1778,7 @@ function idle(w, dt, now, night) {
         if (w.state === "locked" && now - lastQuip > 6000 && Math.random() < 0.4)
             say(w, pick(QUIPS.locked, Math.random()), now);
         if (w.state === "hurt" && !w.path.length && now - lastQuip > 6000 && Math.random() < 0.4)
-            say(w, pick(QUIPS.sick, Math.random()), now);
+            say(w, pick(sickQuips(w, Math.random()), Math.random()), now);
     }
     if (w.state === "working" && w.desk && Math.random() < dt * 4)
         spawn({
@@ -1945,10 +2036,10 @@ function sickErrandTarget(ws) {
     return null;
 }
 // "Is the internet down?" A sick-bay patient whose real last_error is a network fault (the runner couldn't reach
-// its AI provider, or the connection dropped) turns the server rack's link lights to a red fault flash, and once per
+// its AI provider or another host, or the connection dropped) turns the server rack's link lights to a red fault flash, and once per
 // outage a free colleague walks over and power-cycles it. The fault is real; the reboot is ambient and fixes nothing.
 // one line, so tests/test_office.py can lift it
-const NET_FAULT = /couldn'?t reach|could not reach|internet connection|network (?:is )?(?:down|unreachable|error)|\bENOTFOUND\b|\bECONN(?:REFUSED|RESET)\b|\bETIMEDOUT\b|getaddrinfo|name resolution|connection (?:refused|reset)/i;
+const NET_FAULT = /(?:couldn'?t|could not|can'?t|cannot) reach|\bunreachable\b(?!\s+code)|\bE(?:HOST|NET)UNREACH\b|internet connection|network (?:is )?(?:down|unreachable|error)|\bENOTFOUND\b|\bECONN(?:REFUSED|RESET)\b|\bETIMEDOUT\b|getaddrinfo|name resolution|connection (?:refused|reset)/i;
 function netFault(s) {
     return NET_FAULT.test(cleanError(s));
 }

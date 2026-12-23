@@ -36,6 +36,8 @@ const SEASON_OVERRIDE = [
 ].includes(params.get("season"))
     ? params.get("season")
     : null; // ?season=<theme>|none
+const PARTY_OVERRIDE = params.has("party"); // ?party previews the Christmas party (pair it with ?hour=17)
+const AFTER_OVERRIDE = params.has("morningafter"); // ?morningafter previews the Monday after the party
 const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
 // ?warp=N fast-forwards the simulation N seconds on load (headless screenshots barely tick rAF)
 let clockSkew = 0;
@@ -597,10 +599,36 @@ function jumperNow() {
     const d = new Date();
     return jumperDay(d.getMonth(), d.getDate(), DAY_OVERRIDE ?? d.getDay());
 }
+// the office Christmas party: the last Friday before Christmas Day (the one Friday from the 18th to the 24th)
+function partyDay(mo, d, dow) {
+    return mo === 11 && dow === 5 && d >= 18 && d <= 24;
+}
+function partyNow() {
+    if (PARTY_OVERRIDE) return true;
+    if (SEASON_OVERRIDE) return false;
+    const d = new Date();
+    return partyDay(d.getMonth(), d.getDate(), DAY_OVERRIDE ?? d.getDay());
+}
+// the morning after: the Monday after the party, unless that's Christmas Day or later (nobody's in to moan)
+function morningAfterDay(mo, d, dow) {
+    return mo === 11 && dow === 1 && d >= 21 && d <= 24;
+}
+function morningAfterNow() {
+    if (AFTER_OVERRIDE) return true;
+    if (SEASON_OVERRIDE || PARTY_OVERRIDE) return false;
+    const d = new Date();
+    return morningAfterDay(d.getMonth(), d.getDate(), DAY_OVERRIDE ?? d.getDay());
+}
 // presents pile up under the tree through December and are gone once they're opened on the 25th
 function presentsFor(mo, d) {
     if (mo === 11) return d >= 25 ? 0 : Math.min(6, 1 + Math.floor(d / 4));
     return 0;
+}
+// Christmas cards go up on the lounge mantelpiece as the card rush brings them in: the first on the 1st, a full
+// shelf by the 22nd, and they stay until Twelfth Night takes the decorations down (ambient, never runner output)
+function mantelCards(mo, d) {
+    if (mo === 11) return Math.min(10, Math.floor((d + 2) / 2.4));
+    return mo === 0 && d <= 5 ? 10 : 0;
 }
 // fireworks in the windows (0..1 busyness): bonfire-week evenings, busiest on the 5th; New Year's Eve peaking at midnight
 function fireworksFor(season, mo, d, t) {
@@ -626,7 +654,9 @@ function eggSpots(seed, pool, n) {
 }
 const SEASON = seasonNow(),
     XMAS = SEASON === "christmas" || SEASON === "newyear",
-    JUMPER = SEASON === "christmas" && jumperNow();
+    JUMPER = SEASON === "christmas" && jumperNow(),
+    PARTY = partyNow(),
+    MORNING_AFTER = morningAfterNow();
 const TODAY = new Date(),
     TODAY_KEY = `${TODAY.getFullYear()}-${TODAY.getMonth() + 1}-${TODAY.getDate()}`;
 // ?season= out of season plays a typical day of it (fireworks on the 5th, New Year's Eve, a mid-December pile of presents)
@@ -638,7 +668,24 @@ const [SMO, SD] = {
     valentine: [1, 14],
     pride: [5, 15],
 }[SEASON_OVERRIDE] || [TODAY.getMonth(), TODAY.getDate()];
-const SEASON_CHAT = JUMPER ? "s_jumper" : SEASON ? "s_" + seasonChat(SEASON, SMO, SD) : null;
+const SEASON_CHAT = MORNING_AFTER ? "s_after" : JUMPER ? "s_jumper" : SEASON ? "s_" + seasonChat(SEASON, SMO, SD) : null;
+// mantelpiece cards in the order they go up, from the middle outwards: [x off FP, base off FP, w, h, face, motif].
+// The mantel's top surface is rows 0-11 of the fireplace crop; the back row stands at +7, the front row at +10.
+const MANTEL_SLOTS = [
+    [38, 10, 5, 6, "#c8323a", "#ffd166"],
+    [46, 7, 4, 5, "#f4efe1", "#c8323a"],
+    [30, 7, 5, 6, "#2f7d4a", "#f4efe1"],
+    [52, 10, 6, 4, "#2a3a6e", "#f4efe1"],
+    [22, 10, 4, 5, "#e0b040", "#c8323a"],
+    [59, 7, 5, 6, "#f4efe1", "#2f7d4a"],
+    [14, 7, 5, 5, "#c8323a", "#f4efe1"],
+    [66, 10, 4, 5, "#2f7d4a", "#ffd166"],
+    [8, 10, 6, 4, "#f4efe1", "#c8323a"],
+    [72, 7, 4, 6, "#2a3a6e", "#ffd166"],
+];
+const MANTEL = XMAS
+    ? MANTEL_SLOTS.slice(0, mantelCards(SMO, SD)).sort((a, b) => a[1] - b[1]) // back row first, so the front row overlaps it
+    : [];
 
 // ================================================================ level layout
 // Two rows of rooms. Top (back wall with windows): office | meeting room | kitchen.
@@ -977,8 +1024,29 @@ prop("fireplace", FP.x, FP.y, {
             blit(ctx, "stockingG", FP.x + 36, FP.y + 17);
             blit(ctx, "stockingW", FP.x + 69, FP.y + 17);
         } // hung from the mantel
+        drawMantelCards();
     },
 });
+function drawMantelCards() {
+    // little tent cards standing on the shelf: a face, a darker fold down its right edge, one motif pixel and a shadow
+    for (const [ox, ob, w, h, face, motif] of MANTEL) {
+        const x = FP.x + ox,
+            b = FP.y + ob;
+        ctx.fillStyle = "#00000050";
+        ctx.fillRect(x, b, w + 1, 1);
+        ctx.fillStyle = face;
+        ctx.fillRect(x, b - h, w, h);
+        ctx.fillStyle = "#00000038";
+        ctx.fillRect(x + w - 1, b - h, 1, h);
+        ctx.fillStyle = motif;
+        ctx.fillRect(x + ((w - 1) >> 1), b - h + 1 + (h > 4 ? 1 : 0), 1, 1);
+    }
+    if (hovered === "cards" && MANTEL.length) {
+        ctx.strokeStyle = "#f4efe1cc";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(FP.x + 5.5, FP.y - 1.5, 73, 14);
+    }
+}
 prop("gclock0", 390, 382, {
     base: 453,
     // the pendulum swings at double time while the clock strikes (chiming lives in office-games.js)

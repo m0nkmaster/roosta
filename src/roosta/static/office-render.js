@@ -399,7 +399,13 @@ function drawClockFace(c) {
 }
 
 // ================================================================ rendering
+// the LPC chair frame is as tall as standing, so a chair sitter's hips sink this far onto the seat
 const SIT_DROP = 6;
+// a floor sitter's (beanbag) head sits this far below a standing one, measured from the sheets' alpha bounds
+const FLOOR_DROP = 8;
+// crown offset in the 64px LPC frame: tucked into the top of the hair
+const CROWN_X = 28,
+    CROWN_Y = 14;
 function drawWorker(w, now) {
     const celebrating = w.celebrateUntil > now,
         greeting = !!(w.greetPeer && w.greetUntil > now);
@@ -448,7 +454,8 @@ function drawWorker(w, now) {
     if (w.state === "locked" && w.line === 0 && !moving && now - w.knockAt < 780 && (now - w.knockAt) % 260 < 110)
         bob -= 1;
     if (w.thinkUntil > now && sitting) sway = Math.floor(now / 600) % 2 ? 1 : 0;
-    if (sitting) bob += SIT_DROP; // the LPC chair frame is as tall as standing; sink the hips onto the seat
+    if (sitting) bob += SIT_DROP;
+    w.headDrop = headDrop(pose, w.state, !!w.desk && !moving);
     const px = Math.round(w.x - 32) + sway,
         py = Math.round(w.y - 61 + bob);
     if (!sitting) pxEllipse(ctx, w.x, w.y, celebrating && bob < -3 ? 6 : 8, 2, "#00000040");
@@ -460,6 +467,7 @@ function drawWorker(w, now) {
         ctx.stroke();
     }
     ctx.drawImage(sheet(w.look, anim), frame * FR, row * FR, FR, FR, px, py, FR, FR);
+    if ((partyOn() || crownedToday.has(w.id)) && w.state !== "hurt" && w.state !== "locked") drawCrown(px, py, w.id);
     // ping-pong paddle
     if (!moving && w.poi && w.poi.tag === "pong" && !w.path.length) {
         const right = w.poi.face === "right",
@@ -508,8 +516,25 @@ function drawWorker(w, now) {
         }
     }
 }
+// a cracker's paper crown, perched on the hair: a zigzag band in one of the tissue colours, the same one all party
+const CROWNS = ["#e8433a", "#f2c84b", "#4fae5c", "#4a8fe0", "#c86bd6", "#f08a3c"];
+function drawCrown(px, py, id) {
+    const x = px + CROWN_X,
+        y = py + CROWN_Y;
+    ctx.fillStyle = CROWNS[Math.floor(hash(id + "crown") * CROWNS.length)];
+    ctx.fillRect(x, y + 2, 9, 2);
+    for (let i = 0; i < 9; i += 2) ctx.fillRect(x + i, y + (i % 4 ? 1 : 0), 1, 2 - (i % 4 ? 1 : 0));
+    ctx.fillStyle = "#00000040";
+    ctx.fillRect(x, y + 3, 9, 1);
+}
+// Names, NEW tags and bubbles follow the head down onto a seat, so they don't hover above someone sitting.
+// Desk work and desk gaming keep the fixed anchor their progress bar and pad bubble are tuned to.
+function headDrop(pose, state, atDesk) {
+    if (atDesk && (state === "working" || state === "queued")) return 0;
+    return pose === "sit" ? SIT_DROP : pose === "floor" ? FLOOR_DROP : 0;
+}
 function headY(w) {
-    return w.y - 47;
+    return w.y - 47 + (w.headDrop || 0);
 }
 const SKIN = {
     Peach: "#f0c4a0",

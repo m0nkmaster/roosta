@@ -1,4 +1,4 @@
-// After Hours. Only trophy flags persist. A review leaves the game as an unsent Assistant draft.
+// After Hours. Only discovery and trophy flags persist. A review leaves the game as an unsent Assistant draft.
 function impostorCards(files) {
     const unique = new Map(),
         titles = new Set();
@@ -17,16 +17,160 @@ function impostorCards(files) {
         .map(([clue, file], i) => ({ file, clue: i === 2 ? deck[3][0] : clue, source: i === 2 ? deck[3][1] : file }));
 }
 
-const openArcade = (() => {
+// Each case establishes a clue, never permission to change a file.
+function paperCases(files, today) {
+    const cases = new Map(),
+        summaries = new Map(),
+        dates = new Map();
+    const folder = (f) => f.path.split("/").slice(0, 2).join("/");
+    const projects = new Map(
+        files.filter((f) => /^projects\/[^/]+\/README\.md$/i.test(f.path)).map((f) => [folder(f), f]),
+    );
+    const tags = (f) => (f.tags || []).map((t) => t.toLowerCase());
+    const owners = new Map();
+    for (const p of projects.values()) for (const tag of new Set(tags(p))) owners.set(tag, owners.has(tag) ? null : p);
+    function add(name, docs, question, options, reason, action, excerpt) {
+        if (!cases.has(name)) cases.set(name, { name, docs, question, options, reason, action, excerpt });
+    }
+    for (const f of files) {
+        const summary = f.summary || "";
+        const key = (summary.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(" ");
+        if (key.length >= 30) {
+            const other = summaries.get(key);
+            if (other)
+                add(
+                    "Spot the duplicate",
+                    [other, f],
+                    "What can we establish from these two records?",
+                    ["Their summaries match", "Their entire contents match", "One replaces the other"],
+                    "The summaries match after ignoring punctuation and case. The files might contain different decisions.",
+                    "Compare both notes and suggest how to consolidate overlap without losing unique details or breaking links.",
+                );
+            summaries.set(key, f);
+        }
+        const deadline = summary.match(/\b(?:due|deadline|launch|release)\b.{0,18}?\b(\d{4}-\d{2}-\d{2})\b/i);
+        if (deadline && f.project) {
+            const topic =
+                folder(f) + "\n" + summary.replace(deadline[0], deadline[0].replace(deadline[1], "DATE")).toLowerCase();
+            const other = dates.get(topic);
+            if (other && other.date !== deadline[1] && !cases.has("Time traveller")) {
+                const record = files.find(
+                    (note) =>
+                        note !== f &&
+                        note !== other.file &&
+                        folder(note) === folder(f) &&
+                        note.summary?.includes(other.date) &&
+                        note.summary.includes(deadline[1]),
+                );
+                add(
+                    "Time traveller",
+                    record ? [other.file, f, record] : [other.file, f],
+                    record
+                        ? "Which file mentions both dates and could explain the change?"
+                        : "Which date can we trust from these summaries alone?",
+                    record
+                        ? [record.path, other.file.path, f.path]
+                        : ["We need the decision record", deadline[1], other.date],
+                    record
+                        ? record.title + " mentions both dates. Verify the decision before retiring either plan."
+                        : "The dates disagree. A later edit alone cannot tell us which date was approved.",
+                    "Check the milestone against dated decisions. Propose correcting stale references only if the evidence is clear.",
+                );
+            }
+            dates.set(topic, { file: f, date: deadline[1] });
+        }
+        const current = projects.get(folder(f));
+        if (current !== f && projects.size > 1) {
+            const matches = [
+                ...new Set(
+                    tags(f)
+                        .map((tag) => owners.get(tag))
+                        .filter(Boolean),
+                ),
+            ];
+            if (matches.length === 1) {
+                const home = matches[0],
+                    tag = tags(f).find((tag) => owners.get(tag) === home);
+                const rival = current || Array.from(projects.values()).find((p) => p !== home);
+                const ambiguous = tags(f).some((t) => tags(rival).includes(t));
+                if (!current && !ambiguous)
+                    add(
+                        "Find my home",
+                        [f, home, rival],
+                        "Which project overview shares a tag with the loose note?",
+                        [home.path, rival.path, "Both projects"],
+                        "Only " + home.title + " carries the tag “" + tag + "”.",
+                        "Check whether this loose note belongs in the suggested project and propose a destination and link updates.",
+                    );
+                else if (current && current !== home && !ambiguous)
+                    add(
+                        "The odd one out",
+                        [f, current, home],
+                        "Which file sits in one project but shares a tag with the other?",
+                        [f.path, current.path, home.path],
+                        "The note is filed under " +
+                            current.title +
+                            " but the tag “" +
+                            tag +
+                            "” points to " +
+                            home.title +
+                            ". It might be shared work.",
+                        "Check whether this note needs a cross-link or a move. Preserve existing references.",
+                    );
+            }
+        }
+        if (!cases.has("Broken promises")) {
+            const body = (f.text || "").replace(/^(```|~~~).*?^\1.*?$/gms, "");
+            for (const open of body.matchAll(/^[ \t]*[-*] \[ \] [^\n]*?\bdue[: ]+(\d{4}-\d{2}-\d{2})\b[^\n]*/gim)) {
+                const due = open[1];
+                if (
+                    due >= today ||
+                    !Number.isFinite(Date.parse(due)) ||
+                    new Date(due).toISOString().slice(0, 10) !== due
+                )
+                    continue;
+                add(
+                    "Broken promises",
+                    [f],
+                    "Today is " + today + ". What do we know?",
+                    [
+                        "The checkbox is still open past its due date",
+                        "The owner missed the deadline",
+                        "The due date is still ahead",
+                    ],
+                    "An unchecked box may be out of date. Check whether the work was done.",
+                    "Verify the outstanding action due " + due + " and suggest a follow-up or status correction.",
+                    open[0].slice(0, Math.max(300, open[0].indexOf(due) + 10)),
+                );
+                break;
+            }
+        }
+    }
+    return [...cases.values()];
+}
+
+// A press toggles a lamp and its orthogonal neighbours. Replaying the scramble solves it.
+function flipRack(mask, cell) {
+    for (let i = 0; i < 9; i++) {
+        if (Math.abs((i % 3) - (cell % 3)) + Math.abs(Math.floor(i / 3) - Math.floor(cell / 3)) <= 1) mask ^= 1 << i;
+    }
+    return mask;
+}
+
+const revealGame = (() => {
     const dialog = document.getElementById("after-hours"),
         panel = dialog.querySelector("section"),
         heading = dialog.querySelector("h2");
+    // Keep the order stable. Trophy keys use the game index.
     const games = [
-        ["🐈", "Cat Burglar", "Steal lunch and slip past security.", heist],
-        ["🏓", "The Office Open", "Beat a colleague to five points.", tennis],
-        ["🥊", "Skill Fight Club", "Judge two cuts of a worker’s report.", fight],
-        ["🗃️", "Paper Panic", "Sort a stack of workspace notes.", () => documents(paper)],
-        ["🕵️", "The Impostor", "Spot the switched document summary.", () => documents(impostor)],
+        ["🐈", "Cat Burglar", "Pet the cat", heist, "cat", () => cat],
+        ["🏓", "The Office Open", "Table tennis", tennis, "pong", () => PONG],
+        ["🥊", "Skill Fight Club", "Arcade cabinets", fight, "arcade", () => ARCADES[1]],
+        ["🗃️", "Paper Panic", "Photocopier", () => documents(paper), "copier", () => COPIER],
+        ["🕵️", "The Impostor", "Meeting room screen", () => documents(impostor), "call", () => CALL],
+        ["☕", "Espresso Express", "Coffee machine", espresso, "coffee", () => ({ x: 1008, y: 48 })],
+        ["💡", "Lights Out", "Server rack", lights, "rack", () => RACK],
+        ["🕰️", "On the Dot", "Grandfather clock", clockGame, "clock", () => ({ x: 399, y: 416 })],
     ];
     const samples = [
         ["Kitchen budget", "The milk bill doubled after the espresso machine arrived."],
@@ -69,11 +213,15 @@ const openArcade = (() => {
         for (const [label, fn] of options) button(label, fn, row);
     }
     const trophy = (i) => "office-after-hours-" + (DEMO ? "demo-" : "") + i;
+    const found = new Set();
     function menu() {
         heading.textContent = "After Hours";
         dialog.querySelector("header button").disabled = true;
-        screen("<small>SEASON 01　 /　 Trophy cabinet</small>");
+        screen(
+            `<small>Trophy cabinet · ${found.size} of ${games.length} games found. ${found.size === games.length ? "Collection complete!" : "Explore the office to uncover more."}</small>`,
+        );
         games.forEach(([icon, name, description], i) => {
+            if (!found.has(i)) return;
             let won = false;
             try {
                 won = localStorage.getItem(trophy(i)) === "1";
@@ -97,7 +245,7 @@ const openArcade = (() => {
         }
         controls([
             [win ? "🏆 Play again" : "Try again", () => play(game)],
-            ["All games", menu],
+            ["My finds", menu],
         ]);
     }
     function review(prompt, data) {
@@ -137,56 +285,144 @@ const openArcade = (() => {
         }
     }
     function paper(files, practice) {
-        const stack = shuffle(files).slice(0, 10),
-            choices = [];
-        const actions = ["Move", "Keep", "Archive", "Investigate"];
-        const combos = [0];
-        let dealt;
+        const today = new Date().toLocaleDateString("sv-SE");
+        let cases = practice ? [] : paperCases(shuffle(files), today);
+        if (!cases.length) {
+            practice = true;
+            cases = paperCases(
+                [
+                    { title: "Night shift", path: "projects/night/README.md", tags: ["moon"] },
+                    { title: "Kitchen", path: "projects/kitchen/README.md", tags: ["beans"] },
+                    {
+                        title: "Loose receipt",
+                        path: "inbox/receipt.md",
+                        tags: ["beans"],
+                        summary: "A crate of filter papers arrived.",
+                    },
+                    {
+                        title: "Charging rota",
+                        path: "projects/kitchen/rota.md",
+                        tags: ["moon"],
+                        summary: "Plug in the vacuum before midnight.",
+                    },
+                    {
+                        title: "Launch plan",
+                        project: "Kitchen",
+                        path: "projects/kitchen/plan.md",
+                        summary: "Espresso machine launch on 2026-03-02.",
+                    },
+                    {
+                        title: "Staff bulletin",
+                        project: "Kitchen",
+                        path: "projects/kitchen/news.md",
+                        summary: "Espresso machine launch on 2026-03-09.",
+                    },
+                    {
+                        title: "Meeting minutes",
+                        project: "Kitchen",
+                        path: "projects/kitchen/minutes.md",
+                        summary:
+                            "The team moved the espresso machine launch from 2026-03-02 to 2026-03-09 to allow for plumbing.",
+                    },
+                    { title: "Handover", path: "handover.md", summary: "Plug in the vacuum before midnight." },
+                    {
+                        title: "Lost property",
+                        path: "lost.md",
+                        text: "- [ ] Return the tiny crown to the cat. Due 2024-04-01",
+                    },
+                ],
+                today,
+            );
+        }
+        const partner =
+            tasks.find((t) => t.skill === "workspace-gardener") || tasks.find((t) => behaviour(t) === "resting");
+        const name = partner ? nickOf(partner) : "Office detective";
+        const leads = [];
+        let index = 0,
+            score = 0;
         function draw() {
-            const f = stack[choices.length];
-            if (!f) {
+            const c = cases[index];
+            if (!c) {
                 screen(
-                    `<b>${practice ? "Practice · " : ""}${choices.length} sorted · Best streak ×${Math.max(...combos)}</b>`,
+                    `<b>${practice ? "Practice · " : ""}${score} of ${cases.length} clues solved</b>Nothing has changed. ${practice ? "Practice cases use fictional notes." : leads.length ? "Select a lead to remove it before review." : "No leads flagged."}`,
                 );
-                choices.forEach(({ action, path }, i) =>
-                    button(action + " · " + path, () => {
-                        choices.splice(i);
-                        combos.splice(i + 1);
+                for (const lead of leads)
+                    button("Remove · " + lead.case, () => {
+                        leads.splice(leads.indexOf(lead), 1);
                         draw();
-                    }),
-                );
-                panel.append("Pick a file to rewind to it. Nothing has moved.");
-                const changes = choices.filter((c) => c.action !== "Keep");
-                if (!practice && changes.length)
-                    review("Suggest a filing plan for these notes, checking links and destinations.", changes);
-                finish(true);
+                    });
+                if (leads.length)
+                    review(
+                        "Investigate only these leads. Check the original files and any disagreement with my verdict before suggesting changes.",
+                        leads,
+                    );
+                finish(score >= Math.ceil(cases.length / 2));
                 return;
             }
-            screen(`<output>${practice ? "Practice · " : ""}${choices.length + 1} / ${stack.length}　${"▰".repeat(choices.length)}${"▱".repeat(stack.length - choices.length)}</output>
-        <small>🔥 ×${combos.at(-1)} · File within 5 seconds to chain a streak. Take your time if unsure.</small>
-        <article><strong>${esc(f.title)}</strong><p>${esc(f.summary)}</p>${esc(f.path)}</article>`);
-            if (!practice)
-                panel.insertAdjacentHTML(
-                    "beforeend",
-                    `<a target="_blank" rel="noopener" href="/document?path=${encodeURIComponent(f.path)}">Inspect document ↗</a>`,
+            const docs = shuffle(c.docs);
+            const label = `<output>${practice ? "Practice · " : ""}Case ${index + 1}/${cases.length} · ${c.name}</output>`;
+            const evidence = docs
+                .map(
+                    (f) => `<article><strong>${esc(f.title)}</strong> · ${esc(f.path)}
+                <div>${esc(c.excerpt || f.summary)}</div>
+                ${f.tags?.length ? "#" + f.tags.map(esc).join(" #") : ""}
+                ${practice ? "" : `<a target="_blank" rel="noopener" href="/document?path=${encodeURIComponent(f.path)}">Inspect ↗</a>`}</article>`,
+                )
+                .join("");
+
+            screen(
+                label +
+                    `<b>${esc(c.question)}</b><small>Read the evidence and pick one answer. Take your time.</small>` +
+                    evidence,
+            );
+            for (const option of shuffle(c.options)) button(option, () => reveal(option));
+            function reveal(choice) {
+                const hit = choice === c.options[0];
+                screen(
+                    label +
+                        `<b>${hit ? "Clue solved" : "A different theory"}</b><div>You chose “${esc(choice)}”</div>
+                <article><strong>${esc(name)} · local assessment</strong><p>${esc(c.options[0])}</p><p>${esc(c.reason)}</p>${esc(c.action)}</article>`,
                 );
-            dealt = performance.now();
-            function pick(i) {
-                combos.push(performance.now() - dealt < 5000 ? combos.at(-1) + 1 : 1);
-                choices.push({ action: actions[i], path: f.path });
-                draw();
-            }
-            controls(actions.map((a, i) => ["←↑→↓"[i] + " " + a, () => pick(i)]));
-            if (choices.length)
-                button("Undo", () => {
-                    choices.pop();
-                    combos.pop();
-                    draw();
+                button("Recheck the evidence", function () {
+                    this.insertAdjacentHTML("afterend", evidence);
+                    this.remove();
                 });
-            keys = (k) => {
-                const i = ["ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown"].indexOf(k);
-                if (i >= 0) pick(i);
-            };
+                const roles = [];
+                if (!practice && ["Spot the duplicate", "Time traveller"].includes(c.name)) {
+                    panel.append("How should we treat each source? Your choices go into the review draft.");
+                    for (const f of docs) {
+                        const label = document.createElement("label");
+                        label.textContent = f.path + " ";
+                        const select = document.createElement("select");
+                        for (const role of ["Verify first", "Authoritative", "Needs updating", "Consider retiring"])
+                            select.add(new Option(role, role));
+                        label.append(select);
+                        panel.append(label);
+                        roles.push({ path: f.path, select });
+                    }
+                }
+                function next(flag) {
+                    if (hit) score++;
+                    if (flag)
+                        leads.push({
+                            case: c.name,
+                            files: c.docs.map((f) => f.path),
+                            suggestedRoles: roles.map(({ path, select }) => ({ path, role: select.value })),
+                            question: c.question,
+                            verdict: choice,
+                            assessment: c.reason,
+                            suggestion: c.action,
+                        });
+                    index++;
+                    draw();
+                }
+                if (practice) button(index + 1 === cases.length ? "See results" : "Next case", () => next(false));
+                else
+                    controls([
+                        [hit ? "Flag for review" : "Investigate disagreement", () => next(true)],
+                        ["Dismiss", () => next(false)],
+                    ]);
+            }
         }
         draw();
     }
@@ -270,6 +506,105 @@ const openArcade = (() => {
             shuffle([original, short]).forEach((text, i) => button((i ? "B · " : "A · ") + text, () => judge(text)));
             button("Blend both", () => judge(null));
         }
+    }
+    function espresso() {
+        const ingredients = ["☕ Shot", "🥛 Milk", "🧊 Ice", "🍯 Honey", "🍫 Cocoa"];
+        const customers = shuffle(tasks.filter((t) => behaviour(t) === "resting").map(nickOf));
+        let served = 0,
+            lives = 2;
+        function ticket() {
+            const order = Array.from({ length: 3 + served }, () => random(ingredients));
+            const customer = customers[served] || ["Night porter", "Courier", "Office detective"][served];
+            screen(`<output>Order ${served + 1}/3 · ${"♥ ".repeat(lives)}</output>
+            <article><strong>${esc(customer)}’s usual</strong><p>${order.join(" → ")}</p></article>
+            Memorise the recipe. When the ticket disappears, add each ingredient in order.`);
+            button("Hide ticket & brew", () => {
+                screen(
+                    `<output>${esc(customer)} · ${order.length} ingredients</output><article aria-live="polite">Empty cup</article>`,
+                );
+                const cup = [];
+                controls(
+                    ingredients.map((item) => [
+                        item,
+                        () => {
+                            cup.push(item);
+                            panel.querySelector("article").textContent = cup.join(" → ");
+                            if (cup.length !== order.length) return;
+                            const correct = order.every((part, i) => part === cup[i]);
+                            if (correct) served++;
+                            else lives--;
+                            screen(`<b>${correct ? "Perfect pour!" : "That tastes unusual…"}</b>
+                    <article>Ticket · ${order.join(" → ")}<hr>Your cup · ${cup.join(" → ")}</article>
+                    <output>${served} served · ${lives} spare cups</output>`);
+                            if (!lives || served === 3) finish(served === 3);
+                            else button("Next ticket", ticket);
+                        },
+                    ]),
+                );
+            });
+        }
+        ticket();
+    }
+    function lights(board) {
+        const cells = Array.from({ length: 9 }, (_, i) => i);
+        const start = board ?? shuffle(cells).slice(0, 5).reduce(flipRack, 0);
+        let state = start,
+            moves = 0;
+        screen(
+            '<output></output>Switch off every lamp in seven moves. Each press flips that lamp and its neighbours above, below, left and right.<div class="lamp-grid"></div>',
+        );
+        const lamps = cells.map((i) =>
+            button(
+                "",
+                () => {
+                    state = flipRack(state, i);
+                    moves++;
+                    if (!state || moves === 7) {
+                        screen(`<b>${state ? "Out of moves" : "Night mode engaged!"}</b>${moves} switches pressed.`);
+                        if (state) button("Retry this board", () => lights(start));
+                        finish(!state);
+                    } else render();
+                },
+                panel.querySelector(".lamp-grid"),
+            ),
+        );
+        function render() {
+            panel.querySelector("output").textContent = 7 - moves + " moves left";
+            lamps.forEach((lamp, i) => {
+                const on = !!(state & (1 << i));
+                lamp.textContent = on ? "●" : "○";
+                lamp.setAttribute("aria-label", "Lamp " + (i + 1));
+                lamp.setAttribute("aria-pressed", String(on));
+            });
+        }
+        button("Reset board", () => lights(start));
+        render();
+    }
+    function clockGame() {
+        let hits = 0,
+            attempt = 0;
+        function deal() {
+            const target = random([2, 2.5, 3, 3.5, 4, 4.5, 5]);
+            screen(`<output>Strike ${attempt + 1}/5 · ${hits} on time</output>
+            <article>Stop after <strong>${target.toFixed(1)} seconds</strong>.</article>
+            Count in your head. Land within 0.2 seconds three times to win. Click or use Space.`);
+            const strike = button("Start", () => {
+                const start = performance.now();
+                strike.textContent = "Stop";
+                strike.onclick = () => {
+                    const error = (performance.now() - start) / 1000 - target;
+                    const hit = Math.abs(error) <= 0.2;
+                    if (hit) hits++;
+                    attempt++;
+                    screen(`<b>${hit ? "Ding!" : "Missed the chime"}</b><article>${Math.abs(error).toFixed(3)} seconds ${error < 0 ? "early" : "late"} · Target ${target}s</article>
+                    <output>${hits} on time · ${5 - attempt} left</output>`);
+                    if (hits === 3 || attempt - hits === 3) finish(hits === 3);
+                    else button("Next strike", deal);
+                };
+            });
+            strike.focus();
+        }
+        deal();
     }
     function heist() {
         const walls = [10, 11, 14, 15, 28, 30, 32, 34, 46, 47, 50, 51],
@@ -445,9 +780,40 @@ const openArcade = (() => {
     };
     dialog.querySelector("header button").onclick = menu;
     dialog.querySelector("header button:last-child").onclick = () => dialog.close();
-    return () => {
-        dialog.showModal();
-        menu();
+    const invites = games.map(([, name, place, , kind, where], i) => {
+        try {
+            if (localStorage.getItem(trophy(i))) found.add(i);
+        } catch {}
+        const invite = button(
+            "▶ " + name,
+            () => {
+                invite.classList.remove("shown");
+                found.add(i);
+                try {
+                    if (!localStorage.getItem(trophy(i))) localStorage.setItem(trophy(i), "found");
+                } catch {}
+                dialog.showModal();
+                play(i);
+            },
+            stage,
+        );
+        invite.className = "game-invite";
+        invite.setAttribute("aria-label", place + " · Play " + name);
+        invite.setAttribute("aria-haspopup", "dialog");
+        function position(p) {
+            invite.style.left = "clamp(90px, " + (100 * p.x) / W + "%, 100% - 90px)";
+            invite.style.top = "calc(" + (100 * p.y) / H + "% + " + (p.y < H / 2 ? 40 : -40) + "px)";
+        }
+        invite.onfocus = () => {
+            if (!invite.classList.contains("shown")) position(where());
+        };
+        return { kind, invite, position };
+    });
+    return (kind, p) => {
+        for (const entry of invites) {
+            const show = entry.kind === kind;
+            if (show) entry.position(p);
+            entry.invite.classList.toggle("shown", show);
+        }
     };
 })();
-document.getElementById("arcade-btn").onclick = openArcade;

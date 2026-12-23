@@ -712,7 +712,59 @@ function drawIslandTop() {
     ctx.fillRect(fx - 1, fy - 2, 4, 3);
     ctx.fillStyle = "#7ee0b5";
     ctx.fillRect(fx + 3, fy, 3, 2);
+    drawPies();
     drawTableMeals("bar", ISLAND.y);
+}
+// The morning after (MORNING_AFTER): an empty plate on the island where the party's mince pies were, just foil cases
+// and crumbs. Clicking it asks who ate them; a free colleague nearby denies it or names someone (ambient, world-only).
+const PIES = { x: ISLAND.x + 22, y: ISLAND.y + 8 };
+const hitPies = (p) => MORNING_AFTER && Math.abs(p.x - PIES.x) <= 10 && p.y >= PIES.y - 6 && p.y <= PIES.y + 5;
+function drawPies() {
+    if (!MORNING_AFTER) return;
+    pxEllipse(ctx, PIES.x, PIES.y + 1, 8, 3, "#00000030");
+    pxEllipse(ctx, PIES.x, PIES.y, 8, 3, "#f4f6f8");
+    pxEllipse(ctx, PIES.x, PIES.y, 6, 2, "#d4d8e0");
+    for (const [dx, dy] of [[-4, -1], [1, -1], [-1, 1], [4, 0]]) {
+        ctx.fillStyle = "#b8bcc6";
+        ctx.fillRect(PIES.x + dx - 1, PIES.y + dy, 3, 1);
+        ctx.fillStyle = "#eef0f4";
+        ctx.fillRect(PIES.x + dx, PIES.y + dy, 1, 1);
+    }
+    ctx.fillStyle = "#c08a4a";
+    for (const [dx, dy] of [[-2, 0], [3, 1], [6, -1], [-6, 1]]) ctx.fillRect(PIES.x + dx, PIES.y + dy, 1, 1);
+    if (hovered === "pies") {
+        ctx.strokeStyle = "#f4efe1cc";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(PIES.x - 9.5, PIES.y - 5.5, 19, 10);
+    }
+}
+// Who ate all the mince pies? r in [0, 1) picks the answer; others are the names of other colleagues (lifted into tests).
+function pieLine(r, others) {
+    const DENY = ["not me, honest!", "I only had two", "the cat, probably", "they were gone by nine", "ask whoever wore the big crown"],
+        n = others.length;
+    if (n && r < 0.5) {
+        const blame = Math.min(n - 1, Math.floor(r * 2 * n));
+        return { text: `I reckon it was ${others[blame]}`, blame };
+    }
+    return { text: DENY[Math.min(DENY.length - 1, Math.floor((n ? (r - 0.5) * 2 : r) * DENY.length))], blame: -1 };
+}
+function clickPies(now) {
+    const ws = [...workers.values()],
+        dist = (w) => Math.hypot(w.x - PIES.x, w.y - PIES.y),
+        w = ws.filter((o) => freeColleague(o) && dist(o) < 240).sort((a, b) => dist(a) - dist(b))[0];
+    floatText(PIES.x, PIES.y - 10, "who ate all the mince pies?", "#ffd6d6");
+    if (!w) return;
+    const others = ws.filter((o) => o !== w),
+        got = pieLine(Math.random(), others.map(whoOf));
+    w.lookDir = dirTo(w, PIES.x, PIES.y);
+    w.lookUntil = now + 3000;
+    w.joke = [got.text];
+    w.jokeAt = now + 900;
+    const acc = got.blame >= 0 && others[got.blame];
+    if (acc && freeColleague(acc) && Math.hypot(acc.x - w.x, acc.y - w.y) < 260) {
+        acc.joke = [pick(["wasn't me!", "I was on salad!", "...maybe one", "lies!"], Math.random())];
+        acc.jokeAt = now + 3400;
+    }
 }
 function drawDiningTop() {
     // plates at lunch or with food; a cuppa or water when taking a break outside lunch; Friday cake in the middle
@@ -728,6 +780,7 @@ function drawDiningTop() {
         ctx.fillRect(DINING.x + 47, DINING.y + 5, 3, 4);
     }
     drawTableMeals("dine", DINING.y);
+    drawPontoonTable();
 }
 function drawTableMeals(seat, tableY) {
     for (const p of POIS) {
@@ -759,14 +812,17 @@ function drawCoffeeTableTop() {
     ctx.fillRect(478, 522, 9, 6);
     ctx.fillStyle = "#e85d5d";
     ctx.fillRect(479, 523, 7, 2); // magazine
-    ctx.fillStyle = "#1b1830";
-    ctx.fillRect(500, 524, 7, 2);
-    ctx.fillStyle = "#d94848";
-    ctx.fillRect(501, 524, 1, 1); // remote
+    if (!XMAS) {
+        ctx.fillStyle = "#1b1830";
+        ctx.fillRect(500, 524, 7, 2);
+        ctx.fillStyle = "#d94848";
+        ctx.fillRect(501, 524, 1, 1); // remote (tidied away while the crackers are out)
+    }
     ctx.fillStyle = "#1b1830";
     ctx.fillRect(515, 521, 5, 5);
     ctx.fillStyle = "#f4ecff";
     ctx.fillRect(516, 522, 3, 3); // mug
+    drawCrackers();
 }
 
 // ================================================================ games room den: console TV
@@ -1303,6 +1359,222 @@ function shakeGift(now, g) {
             ),
             now,
         );
+    }
+}
+// Click the mantelpiece to read the cards: each click opens the next one along, in a day-seeded order
+// (world-only; lifted into tests/test_office.py). Nobody in the pool is a real person.
+const CARD_WISHES = [
+    "To everyone at the office, a lovely Christmas!",
+    "From IT: have you tried Christmas off and on?",
+    "Merry Christmas, the cleaners. Wash your mugs!",
+    "From the sandwich van: back on the 5th!",
+    "Season's greetings from your auditors",
+    "From the window cleaner: see you in January",
+    "Happy holidays from building management",
+    "To all at the office, love from Accounts x",
+    "Merry Christmas from the pizza place",
+    "Peace and goodwill, from the post room",
+    "Happy Christmas! (didn't know all your names)",
+    "To {user} and the team: thanks for the year",
+    "From the coffee supplier: go easy on it",
+    "From upstairs: sorry about the noise",
+];
+function cardWish(seed, n, count) {
+    const order = CARD_WISHES.map((t, i) => [hash(seed + ":wish" + i), t]).sort((a, b) => a[0] - b[0]);
+    return order[n % Math.min(count, order.length)][1];
+}
+let cardReads = 0;
+const hitCards = (p) =>
+    MANTEL.length > 0 && p.x >= FP.x + 5 && p.x <= FP.x + 79 && p.y >= FP.y - 2 && p.y <= FP.y + 12;
+function readCard(now) {
+    const who = USER_NAME === "You" ? "you" : USER_NAME,
+        text = cardWish(TODAY_KEY, cardReads, MANTEL.length).replace("{user}", who);
+    const [ox, , w] = MANTEL[cardReads % MANTEL.length];
+    cardReads++;
+    floatText(FP.x + ox + w / 2, FP.y - 8, `"${text}"`, "#ffd6d6");
+    const near = cheerer({ x: FP.x + 40, y: FP.y + 74 }, workers.values(), 180);
+    if (near && now >= near.quipUntil && Math.random() < 0.4) {
+        near.lookDir = dirTo(near, FP.x + 40, FP.y);
+        near.lookUntil = now + 2600;
+        near.emote = "heart";
+        near.emoteUntil = now + 2200;
+        say(near, pick(["who's that one from?", "we should send one back", "careful, they fall over", "more every day"], Math.random()), now);
+    }
+}
+// ================================================================ lounge: Christmas crackers
+// While the decorations are up, a fresh box of six crackers lies on the coffee table each day. Click it to pull one
+// with a free colleague: someone already near the table, else the nearest free colleague, who comes over to the back
+// sofa. It bangs only once they have sat down. A real run that calls them away ends the pull with no bang. If they
+// win, they wear the paper crown for the rest of the day. World-only: nothing here touches the runner.
+const CRACKERS_PER_DAY = 6;
+const CRACKER_KEY = "office-crackers-v1";
+const CRACKER_TOYS = [
+    "a tiny screwdriver",
+    "a fortune-telling fish",
+    "a moustache comb",
+    "a jumping frog",
+    "a pair of dice",
+    "a mini tape measure",
+    "a spinning top",
+    "a puzzle ring",
+    "a fake moustache",
+    "a keyring torch",
+    "a bottle opener",
+    "a nail clipper",
+];
+const CRACKER_COLS = ["#d23c3c", "#2f8f4e", "#c9a227", "#3c6fd2", "#b04fc4", "#e07a2c"];
+const CRACKER_MID = { x: 500, y: 524 };
+// The day's tally, carried over from storage: a new day restocks the box and takes the crowns off (lifted into tests).
+function crackerDay(s, day) {
+    const rec = { pulls: (s && s.pulls) || 0, wins: (s && s.wins) || 0 };
+    return s && s.day === day
+        ? { ...rec, day, pulled: s.pulled || 0, crowned: s.crowned || [] }
+        : { ...rec, day, pulled: 0, crowned: [] };
+}
+// The toy in the nth cracker of a day, in a day-seeded order (lifted into tests).
+function crackerToy(seed, n) {
+    const order = CRACKER_TOYS.map((t, i) => [hash(seed + ":toy" + i), t]).sort((a, b) => a[0] - b[0]);
+    return order[n % order.length][1];
+}
+// Why a cracker partner can't pull, or null while they're still game. Only a real status change counts as a run.
+function crackerGone(w, seat) {
+    if (!w) return "has left the office";
+    if (w.state === "working" || w.state === "queued") return "got called away to a run";
+    if (w.state !== "resting") return "had to go";
+    if (seat ? w.poi !== seat : w.path && w.path.length) return "wandered off";
+    return null;
+}
+let crk = crackerDay(null, TODAY_KEY);
+try {
+    crk = crackerDay(JSON.parse(localStorage.getItem(CRACKER_KEY) || "null"), TODAY_KEY);
+} catch {
+    /* storage blocked: the box lasts until reload */
+}
+let crownedToday = new Set(crk.crowned);
+const crkPull = { id: null, seat: null, since: 0, bangAt: 0 };
+let crkCheckAt = 0;
+// A page left open past midnight restocks the box and takes yesterday's crowns off (checked once a minute).
+function crkToday(now) {
+    if (now < crkCheckAt) return;
+    crkCheckAt = now + 60000;
+    const d = new Date(),
+        day = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+    if (day === crk.day || DEMO) return;
+    crk = crackerDay(crk, day);
+    crownedToday = new Set();
+}
+function crkSave() {
+    if (DEMO) return;
+    try {
+        localStorage.setItem(CRACKER_KEY, JSON.stringify(crk));
+    } catch {
+        /* ignore */
+    }
+}
+const crackersLeft = () => Math.max(0, CRACKERS_PER_DAY - crk.pulled);
+const hitCrackers = (p) => XMAS && p.x >= 486 && p.x <= 512 && p.y >= 518 && p.y <= 531;
+function drawCrackers() {
+    if (!XMAS) return;
+    // laid in rows of two on the table top: a tissue tube with a gold band, pinched at both ends
+    const left = crackersLeft() - (crkPull.id ? 1 : 0);
+    for (let i = 0; i < left; i++) {
+        const x = 488 + (i % 2) * 12,
+            y = 521 + Math.floor(i / 2) * 3,
+            c = CRACKER_COLS[i % CRACKER_COLS.length];
+        ctx.fillStyle = "#00000040";
+        ctx.fillRect(x, y + 2, 10, 1);
+        ctx.fillStyle = c;
+        ctx.fillRect(x, y, 2, 2);
+        ctx.fillRect(x + 3, y, 4, 2);
+        ctx.fillRect(x + 8, y, 2, 2);
+        ctx.fillStyle = "#00000060";
+        ctx.fillRect(x + 2, y + 1, 1, 1);
+        ctx.fillRect(x + 7, y + 1, 1, 1);
+        ctx.fillStyle = "#f2d16b";
+        ctx.fillRect(x + 5, y, 1, 2);
+    }
+    if (hovered === "crackers") {
+        ctx.strokeStyle = "#f4efe1cc";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(486.5, 518.5, 25, 12);
+    }
+}
+function crackerPartner(now) {
+    const ws = [...workers.values()],
+        dist = (w) => Math.hypot(w.x - CRACKER_MID.x, w.y - CRACKER_MID.y),
+        near = ws.filter((w) => freeColleague(w) && dist(w) < 110).sort((a, b) => dist(a) - dist(b))[0];
+    if (near) return { w: near, seat: null };
+    const seat = POIS.filter((p) => p.tag === "sofa" && p.face === "up" && !p.taken).sort(
+            (a, b) => Math.abs(a.x - CRACKER_MID.x) - Math.abs(b.x - CRACKER_MID.x),
+        )[0],
+        free = ws.filter(freeColleague);
+    if (!seat || !free.length) return null;
+    const far = (w) => Math.hypot(w.x - seat.x, w.y - seat.y),
+        w = free.reduce((a, b) => (far(b) < far(a) ? b : a));
+    inviteWorker(w, seat, "star", now);
+    say(w, pick(["a cracker? go on then", "save me one, {user}!", "coming, hold your end", "bagsy the crown"], Math.random()), now);
+    return { w, seat };
+}
+function clickCrackers(now) {
+    const at = (text, col) => floatText(CRACKER_MID.x, CRACKER_MID.y - 8, text, col || "#ffd6d6");
+    if (crkPull.id) {
+        const w = workers.get(crkPull.id);
+        at(`${w ? whoOf(w) : "they"} ${w && w.path.length ? "is on the way" : "has the other end"}`);
+        return;
+    }
+    if (!crackersLeft()) return at("the box is empty: a fresh one tomorrow");
+    const got = crackerPartner(now);
+    if (!got) return at("nobody's free to pull with");
+    Object.assign(crkPull, { id: got.w.id, seat: got.seat, since: now, bangAt: got.seat ? 0 : now + 900 });
+    if (!got.seat) {
+        got.w.lookDir = dirTo(got.w, CRACKER_MID.x, CRACKER_MID.y);
+        got.w.lookUntil = now + 3000;
+        say(got.w, pick(["ooh, go on!", "grab your end", "on three!", "I always lose these"], Math.random()), now);
+    }
+}
+function crackerBang(w, now) {
+    const x = Math.round((w.x + CRACKER_MID.x) / 2),
+        y = Math.min(w.y - 30, CRACKER_MID.y);
+    crk.pulled++;
+    crk.pulls++;
+    const toy = crackerToy(crk.day, crk.pulled - 1),
+        joke = pick(QUIPS.cracker, Math.random()),
+        youWin = Math.random() < 0.5;
+    confetti(x, y);
+    w.lookDir = dirTo(w, CRACKER_MID.x, CRACKER_MID.y);
+    w.lookUntil = now + 4000;
+    say(w, "*BANG!*", now);
+    if (youWin) {
+        crk.wins++;
+        floatText(x, y - 10, `you win! a crown and ${toy}`, "#ffd166");
+        w.emote = "bang";
+        w.joke = ["best of three?", ...joke];
+    } else {
+        crk.crowned = [...new Set([...crk.crowned, w.id])];
+        crownedToday = new Set(crk.crowned);
+        floatText(x, y - 10, `${whoOf(w)} wins ${toy}`, "#ffd6d6");
+        w.emote = "star";
+        w.joke = [pick(["crown on!", "the big end's mine!", "winner!"], Math.random()), ...joke];
+    }
+    w.emoteUntil = now + 2400;
+    w.jokeAt = now + 2600;
+    crkSave();
+}
+// Runs in simulate(): waits for the partner to sit down, bangs, or calls the pull off honestly.
+function crackerStep(now) {
+    crkToday(now);
+    if (!crkPull.id) return;
+    const w = workers.get(crkPull.id),
+        why = crackerGone(w, crkPull.seat);
+    if (why || now - crkPull.since > 40000) {
+        floatText(CRACKER_MID.x, CRACKER_MID.y - 8, `${w ? whoOf(w) : "they"} ${why || "never made it"}: no bang`, "#cfc8e8");
+        crkPull.id = null;
+        return;
+    }
+    if (!crkPull.bangAt && !w.path.length) crkPull.bangAt = now + 700;
+    if (crkPull.bangAt && now >= crkPull.bangAt) {
+        crkPull.id = null;
+        crackerBang(w, now);
     }
 }
 // Click the lounge fire to poke it: sparks and a flare, embers briefly revive, a cold grate just clunks,

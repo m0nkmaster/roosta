@@ -21,7 +21,7 @@ The workspace isn't a filing cabinet. It's a thinking tool. Your job spans two e
 
 **This is not a status board.** Ephemeral operational facts (who's off sick today, who's OOO, what meeting got moved) do NOT belong in persistent documents like PRIORITIES.md or project READMEs. Those documents capture *thinking, strategy, and understanding* - not daily personnel movements. The test: "Will this still matter in a week?" If no, don't write it down.
 
-`PRIORITIES.md` is a current-state index, never a journal. Rewrite its existing sections in place and remove superseded gardener prose. Never add a dated digest at the top, preserve an old status for chronology, or repeat one subject across focus, active work, tasks and watching. History belongs in the canonical project or incident file, `notes/garden-log.md`, and git.
+`PRIORITIES.md` is the user's short list of what matters now, not a status board. You may only tick an item off or add or fix its project link; never add status prose, dates, watch lists or digests, and never reword, reorder or remove the user's items. Flag a priority that looks stale or finished in the run report. Each priority's state lives in its project README's `## Current state`; history belongs in the canonical project or incident file, `notes/garden-log.md`, and git.
 
 Synthesis without consolidation is how brains accumulate cruft. A gardener that only adds and never removes is trimming bushes while the garden chokes on weeds.
 
@@ -70,8 +70,9 @@ What aggression is **not**: renaming files that were fine, splitting docs that d
 3. **Check the previous pass.** Read `notes/garden-log.md` and the commits after
    the saved git checkpoint. A recent run with no fresh signal is not permission
    to do nothing - pivot to verification and synthesis.
-4. **Read `PRIORITIES.md`** to understand current focus. Everything else is
-   interpreted through this lens.
+4. **Read `PRIORITIES.md`** to understand current focus, and the linked project
+   READMEs for each priority's state. Everything else is interpreted through
+   this lens.
 5. **Read `CONTEXT.md`** to ground yourself in the domain.
 6. **Inspect local artefacts** inside the saved modification-time window that
    have not already been captured by the learner.
@@ -83,7 +84,7 @@ What aggression is **not**: renaming files that were fine, splitting docs that d
 | Phase | Purpose | Detail |
 |-------|---------|--------|
 | **1. Intake** | Absorb the day's signals | `references/intake-sources.md` |
-| **2. Digest** | Synthesise into PRIORITIES and project state | `references/pass-phases.md` |
+| **2. Digest** | Synthesise into project state | `references/pass-phases.md` |
 | **3. Clarify** | Sharpen thinking; verify claims | `references/pass-phases.md` |
 | **4. Connect** | Bidirectional `## Related`, CONTEXT | `references/pass-phases.md` |
 | **5. Consolidate** | Refactor knowledge architecture | `references/consolidation-playbook.md` |
@@ -99,7 +100,7 @@ failed inputs in place with an open gap.
 
 Don't commit yet. Jot raw observations into `notes/.garden-scratch.md` (overwrite each run). Delete it in the finishing step.
 
-**Phases 2-5:** Follow `references/pass-phases.md` for digest/clarify/connect; Phase 5 mechanics and PRIORITIES rewrite rules are in `references/consolidation-playbook.md`.
+**Phases 2-5:** Follow `references/pass-phases.md` for digest/clarify/connect; Phase 5 mechanics and PRIORITIES rules are in `references/consolidation-playbook.md`.
 
 ## Incremental behaviour
 
@@ -150,7 +151,7 @@ Append a dated entry to `notes/garden-log.md`:
 
 ```markdown
 ## YYYY-MM-DD HH:MM
-- **Digested:** <one line on what shifted in priorities/projects>
+- **Digested:** <one line on what shifted in projects; priorities that look stale or finished>
 - **Verified:** <workspace claims checked against code, tickets, docs or chat - corrections made. Never "nothing checked": if no external signal, this is where the pass earned its keep>
 - **Clarified:** <what you sharpened - the specific vague sentence, contradiction, or half-formed idea you improved>
 - **Connected:** <`## Related` sections added or extended, bidirectional pairs closed>

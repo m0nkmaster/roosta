@@ -2,6 +2,13 @@
 
 Record each release newest first. Bump minor for features and visible behaviour, patch for fixes and polish.
 
+## 0.29.0 - 2026-12-23
+
+- Run `roosta install` to choose a workspace and start a background service at login. Manage it with `status`, `stop`, `restart` and `uninstall`.
+- Voice follows the conversation on screen, takes dictation for chats and reads back approval cards. Confirm on screen before sending.
+- Discover new Office games, investigate clues in Paper Panic, play Pontoon and join seasonal activities in the lounge.
+- Documents open at the top. Workers keep project status out of your priorities and check for pending cards before suggesting a send.
+
 ## 0.28.0 - 2026-12-16
 
 - **Upgrading from v0.26.4 or earlier?** Stop the app and runner, add `.office/state/` to your workspace’s `.gitignore`, then rename `.roosta/` to `.office/` before restarting. Roosta does not migrate workspace settings or state automatically.

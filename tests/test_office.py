@@ -913,6 +913,65 @@ def test_seasons_follow_the_uk_calendar_with_easter_computed_per_year():
     assert out["c"] == ["christmas", "xmasafter", "xmasafter", None, "pride"]
 
 
+def test_mantel_cards_build_through_december_and_come_down_after_twelfth_night():
+    days = [[11, 1], [11, 12], [11, 19], [11, 22], [11, 31], [0, 5], [0, 6], [10, 30]]
+    js = (f"{_lift('mantelCards')}{_const('CARD_WISHES')}{_const('hash')}{_lift('cardWish')}"
+          f"const n={json.dumps(days)}.map(([m,d])=>mantelCards(m,d));"
+          "const w=[0,1,2,3,4,5].map(i=>cardWish('2026-12-19',i,5));"
+          "process.stdout.write(JSON.stringify({n,w,again:cardWish('2026-12-19',0,5),"
+          "pool:CARD_WISHES.length,full:new Set([...Array(20).keys()].map(i=>cardWish('2026-12-23',i,10))).size}))")
+    out = _node(js)
+    assert out["n"] == [1, 5, 8, 10, 10, 10, 0, 0]
+    assert len(set(out["w"][:5])) == 5 and out["w"][5] == out["w"][0]  # each card on the shelf in turn, then round again
+    assert out["again"] == out["w"][0]  # the same card first all day
+    assert out["full"] == 10  # a full shelf reads ten different cards
+
+
+def test_crackers_restock_daily_keep_the_record_and_stop_honestly_when_a_partner_leaves():
+    js = (f"{_const('CRACKER_TOYS')}{_const('hash')}{_lift('crackerDay')}{_lift('crackerToy')}{_lift('crackerGone')}"
+          "const kept=crackerDay({day:'2026-12-21',pulled:4,crowned:['a'],pulls:9,wins:3},'2026-12-21');"
+          "const fresh=crackerDay({day:'2026-12-20',pulled:6,crowned:['a','b'],pulls:9,wins:3},'2026-12-21');"
+          "const blank=crackerDay(null,'2026-12-21');"
+          "const toys=[...Array(12).keys()].map(i=>crackerToy('2026-12-21',i));"
+          "const seat={tag:'sofa'};"
+          "const gone=[crackerGone(null,seat),crackerGone({state:'working',poi:seat,path:[]},seat),"
+          "crackerGone({state:'queued',poi:seat,path:[]},seat),crackerGone({state:'hurt',poi:seat,path:[]},seat),"
+          "crackerGone({state:'resting',poi:{},path:[]},seat),crackerGone({state:'resting',poi:seat,path:[{}]},seat),"
+          "crackerGone({state:'resting',poi:null,path:[{}]},null),crackerGone({state:'resting',poi:null,path:[]},null)];"
+          "process.stdout.write(JSON.stringify({kept,fresh,blank,toys,again:crackerToy('2026-12-21',0),"
+          "pool:CRACKER_TOYS.length,gone}))")
+    out = _node(js)
+    assert out["kept"] == {"pulls": 9, "wins": 3, "day": "2026-12-21", "pulled": 4, "crowned": ["a"]}
+    assert out["fresh"] == {"pulls": 9, "wins": 3, "day": "2026-12-21", "pulled": 0, "crowned": []}  # new box, crowns off
+    assert out["blank"] == {"pulls": 0, "wins": 0, "day": "2026-12-21", "pulled": 0, "crowned": []}
+    assert len(set(out["toys"])) == out["pool"] and out["again"] == out["toys"][0]  # every toy once, same order all day
+    assert out["gone"] == ["has left the office", "got called away to a run", "got called away to a run", "had to go",
+                           "wandered off", None, "wandered off", None]  # walking to the sofa is fine; leaving it isn't
+
+
+def test_the_morning_after_is_the_monday_after_the_party_and_someone_gets_the_blame_for_the_mince_pies():
+    # Mondays after the party in 2026, 2030, 2028 and 2029 (2028's party is on the 22nd, so its Monday is Christmas
+    # Day: nobody's in), then a Tuesday, the Monday before the party, a November Monday and 20 Dec 2027 (that year's
+    # party is on Christmas Eve, so the Friday before this Monday was an ordinary one)
+    days = [[2026, 11, 21], [2030, 11, 23], [2028, 11, 25], [2029, 11, 24], [2026, 11, 22], [2026, 11, 14],
+            [2026, 10, 23], [2027, 11, 20]]
+    js = (f"{_lift('morningAfterDay')}{_lift('partyDay')}{_lift('pieLine')}"
+          f"const d={json.dumps(days)}.map(([y,m,dd])=>morningAfterDay(m,dd,new Date(Date.UTC(y,m,dd)).getUTCDay()));"
+          f"const fri={json.dumps(days[:4])}.map(([y,m,dd])=>{{const t=new Date(Date.UTC(y,m,dd-3));"
+          "return partyDay(t.getUTCMonth(),t.getUTCDate(),t.getUTCDay());});"
+          "const names=['Ann','Bo','Cy'];"
+          "const lines=[0,0.17,0.34,0.49,0.5,0.75,0.9999].map(r=>pieLine(r,names));"
+          "const alone=[0,0.5,0.9999].map(r=>pieLine(r,[]));"
+          "process.stdout.write(JSON.stringify({d,fri,lines,alone}))")
+    out = _node(js)
+    assert out["d"] == [True, True, False, True, False, False, False, False]
+    assert out["fri"] == [True, True, True, True]  # each of those Mondays really follows a party Friday
+    blamed = [l for l in out["lines"] if l["blame"] >= 0]
+    assert [l["blame"] for l in blamed] == [0, 1, 2, 2] and blamed[0]["text"] == "I reckon it was Ann"
+    assert all(l["blame"] == -1 and l["text"] for l in out["lines"][4:])  # the other half is a denial
+    assert all(l["blame"] == -1 and l["text"] for l in out["alone"])  # nobody else in: never blames a stranger
+
+
 def test_christmas_jumper_day_is_the_second_friday_of_december_and_swaps_the_shirt():
     # the second Friday of December for 2026-2029, then the first and third Fridays, a Thursday and a November Friday
     days = [[2026, 11, 11], [2027, 11, 10], [2028, 11, 8], [2029, 11, 14], [2026, 11, 4], [2026, 11, 18],
@@ -930,6 +989,22 @@ def test_christmas_jumper_day_is_the_second_friday_of_december_and_swaps_the_shi
     i = cardi.index("jumper-f/White")
     assert cardi[i + 1] == "cardigan-f/Red" and cardi[i + 2] == "head-f/Tan" and "shirt-f/Fern" not in cardi
     assert "jumper/Red" in man and not any(p.startswith("cardigan") for p in man)
+
+
+def test_christmas_party_is_the_last_friday_before_christmas_from_four_till_eight():
+    # the Friday from 18-24 Dec for 2026-2029, then an earlier Friday, a Thursday in the window, a Christmas Day Friday
+    days = [[2026, 11, 18], [2027, 11, 24], [2028, 11, 22], [2029, 11, 21], [2026, 11, 11], [2026, 11, 24],
+            [2037, 11, 25], [2026, 10, 20]]
+    js = (f"{_lift('partyDay')}{_lift('partyHours')}{_lift('partyBias')}{_const('PARTY_SOCIAL')}"
+          f"const d={json.dumps(days)}.map(([y,m,dd])=>partyDay(m,dd,new Date(Date.UTC(y,m,dd)).getUTCDay()));"
+          "const h=[[true,15.99],[true,16],[true,19.99],[true,20],[false,17]].map(([p,t])=>partyHours(p,t));"
+          "const b=['sofa','darts','meeting','copier','toilet'].map(partyBias);"
+          "process.stdout.write(JSON.stringify({d,h,b}))")
+    out = _node(js)
+    assert out["d"] == [True, True, True, True, False, False, False, False]
+    assert out["h"] == [False, True, True, False, False]
+    # social spots pull harder, desk-ish chores barely at all, anything else unchanged
+    assert out["b"] == [3, 3, 0.15, 0.15, 1]
 
 
 def test_every_jumper_outfit_has_vendored_sheets():
@@ -1446,13 +1521,33 @@ def test_sound_button_and_key_are_wired():
     assert 'e.key === "m"' in src and "toggleSound" in src
 
 
+def test_network_patients_grumble_about_the_internet_and_say_so_when_back():
+    js = (f"{_lift('cleanError')}{_const('NET_FAULT')}{_lift('netFault')}{_lift('sickQuips')}{_lift('doneWords')}"
+          "const QUIPS = {sick: ['sick'], sickNet: ['net']};"
+          "const net = {task: {last_error: \"can't reach git.example.net\"}}, hung = {task: {last_error: 'presumed hung'}};"
+          "process.stdout.write(JSON.stringify({grumble: sickQuips(net, 0.1), other: sickQuips(net, 0.9),"
+          " hung: sickQuips(hung, 0.1), none: sickQuips(null, 0.1),"
+          " plain: doneWords(null, null, false), back: doneWords(null, null, true),"
+          " relief: doneWords(null, {float: 'PHEW! +1 run'}, true), ms: doneWords({line: 'x'}, null, true)}))")
+    r = _node(js)
+    # a patient down with a real network fault mostly grumbles about the internet; anyone else keeps the usual lines
+    assert r["grumble"] == ["net"] and r["other"] == ["sick"] and r["hung"] == ["sick"] and r["none"] == ["sick"]
+    # their next successful run says they're back online; a long run's relief float and a milestone's line still win
+    assert r["plain"] == {"float": "+1 run", "quips": "done"}
+    assert r["back"] == {"float": "ONLINE! +1 run", "quips": "netBack"}
+    assert r["relief"] == {"float": "PHEW! +1 run", "quips": "netBack"}
+    assert r["ms"]["quips"] is None
+
+
 def test_network_fault_lights_the_rack_only_for_real_network_errors():
     js = (f"{_lift('cleanError')}{_const('NET_FAULT')}{_lift('netFault')}{_lift('netOutage')}"
           f"{_const('RACK_DARK_MS')}{_const('RACK_WAKE_MS')}{_lift('rackLed')}"
           "const errs = [\"Couldn't reach the AI provider; check this computer's internet connection\","
           " 'getaddrinfo ENOTFOUND api.example.com', '\\u001b[31mconnect ECONNREFUSED 127.0.0.1:443\\u001b[0m',"
           " 'Task produced no output for 600s - presumed hung', 'Claude Code CLI unavailable',"
-          " 'Waiting for sign-in', '', null];"
+          " 'Waiting for sign-in', '', null, 'brief gist sync failed (git.example.net unreachable)',"
+          " \"Gist sync failed again (can't reach git.example.net)\", 'connect EHOSTUNREACH 10.0.0.1:443',"
+          " 'Unreachable code in the generated report'];"
           "const ws = [{id:'b', state:'hurt', task:{last_error:errs[0], last_run:'r2'}},"
           " {id:'a', state:'hurt', task:{last_error:errs[1], last_run:'r1'}},"
           " {id:'c', state:'hurt', task:{last_error:errs[3], last_run:'r3'}},"
@@ -1465,7 +1560,7 @@ def test_network_fault_lights_the_rack_only_for_real_network_errors():
           " still: [0, 450].map(t => rackLed(true, 1e9, 3, 2, true, t).col), amber: rackLed(true, 1e9, 3, 1, false, 0)}))")
     r = _node(js)
     # only network faults count: a hang, a missing CLI or a sign-in wait is not "the internet's down"
-    assert r["faults"] == [True, True, True, False, False, False, False, False]
+    assert r["faults"] == [True, True, True, False, False, False, False, False, True, True, True, False]
     # the outage is the patients down with a network fault and their runs, in a stable order; off-shift workers don't count
     assert r["outage"] == "a@r1,b@r2"
     assert r["none"] == ""
@@ -1518,3 +1613,114 @@ def test_impostor_switches_exactly_one_distinct_summary():
     """
     assert _node(js) == [[], [["one", "one", "one clue"], ["two", "two", "two clue"],
                              ["three", "four", "four clue"]]]
+
+
+def test_paper_cases_require_evidence_and_distinguish_shared_tags():
+    js = _lift("paperCases") + """
+    const a={path:'projects/a/README.md',title:'A',tags:['red','common']};
+    const b={path:'projects/b/README.md',title:'B',tags:['blue','common']};
+    const note={path:'inbox.md',tags:['RED'],summary:'A long enough summary for matching copies.'};
+    const plan={path:'projects/a/plan.md',project:'A',summary:'Launch on 2026-01-10'};
+    const update={...plan,path:'projects/a/update.md',summary:'Launch on 2026-01-11'};
+    const record={path:'projects/a/minutes.md',summary:'Moved from 2026-01-10 to 2026-01-11'};
+    const todo={path:'todo.md',text:'- [x] Done due 2025-12-01\\n- [ ] Next due 2026-01-12'};
+    const cases=files=>paperCases(files,'2026-01-12');
+    const actual=cases([a,b,note,{...note,path:'projects/b/copy.md'},plan,update,record,
+        {...todo,text:todo.text+'\\n- [ ] Chase due 2026-01-11'}]);
+    console.log(JSON.stringify([actual.map(c=>c.name).sort(),actual.find(c=>c.name==='Time traveller').options[0],
+        cases([a,b,{...note,tags:['common']},plan,{...update,path:'projects/b/update.md'},todo]),
+        cases([{...todo,text:'~~~\\n- [ ] Example due 2025-12-01\\n~~~'}])]));
+    """
+    assert _node(js) == [["Broken promises", "Find my home", "Spot the duplicate", "The odd one out",
+                          "Time traveller"], "projects/a/minutes.md", [], []]
+
+
+def test_rack_puzzle_scrambles_are_solvable_without_wrapping_rows():
+    js = _lift("flipRack") + """
+    const cells=Array.from({length:9},(_,i)=>i);
+    const boards=new Set();
+    for(let mask=0;mask<512;mask++){
+        const moves=cells.filter(i=>mask & (1<<i));
+        if(moves.length!==5)continue;
+        const board=moves.reduce(flipRack,0);
+        if(board===0 || moves.reduce(flipRack,board)!==0) throw Error('Invalid puzzle');
+        boards.add(board);
+    }
+    console.log(JSON.stringify([boards.size,flipRack(0,2),flipRack(0,4)]));
+    """
+    assert _node(js) == [126, 0b000100110, 0b010111010]
+
+
+def _pontoon(js):
+    names = ["ptValue", "ptRank", "ptSettle", "ptBankerDraws", "ptCanStick", "ptCanBuy", "ptGone"]
+    return _node("".join(_lift(n) for n in names) + js)
+
+
+def _cards(spec):
+    """'A K 5' -> cards; suits don't matter to the rules."""
+    ranks = {"A": 1, "J": 11, "Q": 12, "K": 13}
+    return [{"r": ranks.get(c) or int(c), "s": 0} for c in spec.split()]
+
+
+def test_pontoon_values_count_an_ace_high_only_when_it_fits():
+    hands = ["A K", "A 5", "A 5 9", "A A", "A A 9", "K Q 2", "7 7 7", "2 3 4 5 6"]
+    out = _pontoon(f"process.stdout.write(JSON.stringify({json.dumps([_cards(h) for h in hands])}.map(ptValue)))")
+    assert out == [21, 16, 15, 12, 21, 22, 21, 20]
+
+
+def test_pontoon_ranks_pontoon_over_a_five_card_trick_over_twenty_one():
+    hands = ["A K", "2 3 4 5 6", "7 7 7", "K Q 2", "10 6", "2 2 2 2 2 2"]
+    out = _pontoon(f"process.stdout.write(JSON.stringify({json.dumps([_cards(h) for h in hands])}.map(ptRank)))")
+    assert out == [100, 90, 21, 0, 16, 90]
+
+
+def test_pontoon_settles_with_the_banker_winning_ties_and_doubles_for_specials():
+    cases = [
+        ("10 9", "10 8", 2),  # 19 beats 18: even money
+        ("10 8", "10 8", 2),  # a tie goes to the banker
+        ("A K", "10 9", 2),  # pontoon pays double
+        ("2 3 4 5 6", "A K", 2),  # the banker's pontoon beats a trick, and takes double
+        ("2 3 4 5 6", "10 10", 2),  # a five-card trick pays double
+        ("K Q 5", "10 6 9", 3),  # the player bust first loses even if the banker busts too
+        ("10 7", "10 6 9", 1),  # banker bust
+        ("10 7", "A K", 1),  # banker pontoon takes double from a plain hand
+        ("A K", "A Q", 1),  # pontoon against pontoon: banker's tie, single stake
+    ]
+    js = f"process.stdout.write(JSON.stringify({json.dumps([[_cards(p), _cards(b), s] for p, b, s in cases])}.map(([p, b, s]) => ptSettle(p, b, s))))"
+    assert _pontoon(js) == [2, -2, 4, -4, 4, -3, 1, -2, -1]
+
+
+def test_pontoon_banker_draws_to_seventeen_and_sticking_needs_fifteen():
+    js = (f"const h = {json.dumps({k: _cards(v) for k, v in {'s16': '10 6', 'h17': '10 7', 'soft17': 'A 6', 'five': '2 2 2 2 3', 'f14': '10 4', 'f15': '10 5', 'bust': 'K Q 2'}.items()})};"
+          "process.stdout.write(JSON.stringify([ptBankerDraws(h.s16), ptBankerDraws(h.h17), ptBankerDraws(h.soft17), ptBankerDraws(h.five),"
+          "ptCanStick(h.f14), ptCanStick(h.f15), ptCanStick(h.bust)]))")
+    assert _pontoon(js) == [True, False, False, False, False, True, False]
+
+
+def test_pontoon_buying_stops_after_a_twist_and_needs_the_coins():
+    hand = lambda spec, twisted=False, stake=2: {"cards": _cards(spec), "stake": stake, "ante": 2, "twisted": twisted}
+    cases = [(hand("10 4"), 10), (hand("10 4", True), 10), (hand("10 4", False, 4), 5), (hand("A K"), 10), (hand("2 2 2 2"), 10), (hand("2 2 2 2 2"), 10)]
+    js = f"process.stdout.write(JSON.stringify({json.dumps(cases)}.map(([h, c]) => ptCanBuy(h, c))))"
+    assert _pontoon(js) == [True, False, False, False, True, False]
+
+
+def test_pontoon_banker_leaves_only_on_a_real_status_change_or_leaving_the_table():
+    ws = [None, {"state": "working"}, {"state": "queued"}, {"state": "hurt"}, {"state": "resting", "poi": {"tag": "sofa"}},
+          {"state": "resting", "poi": {"tag": "table", "dine": True}}]
+    out = _pontoon(f"process.stdout.write(JSON.stringify({json.dumps(ws)}.map(ptGone)))")
+    assert out == ["has left the office", "got called away to a run", "got called away to a run", "had to go", "wandered off", None]
+
+
+def test_labels_follow_a_seated_head_but_desk_work_keeps_its_anchor():
+    cases = [
+        [None, "resting", False],
+        ["sit", "resting", False],
+        ["floor", "resting", True],
+        ["sit", "locked", False],
+        ["sit", "working", True],
+        ["sit", "queued", True],
+        ["sit", "working", False],
+    ]
+    out = _node(f"{_const('SIT_DROP')}{_const('FLOOR_DROP')}{_lift('headDrop')}"
+                f"process.stdout.write(JSON.stringify({json.dumps(cases)}.map((c) => headDrop(...c))))")
+    assert out == [0, 6, 8, 6, 0, 0, 6]

@@ -199,7 +199,8 @@ for(const [before,after,expected] of [
 ]) assert.equal(editedSource(before,after),expected);
 
 const parts=new Map();
-const element=()=>({setAttribute(){},focus(){},replaceChildren(){},prepend(el){this.metadata=el;}});
+const element=()=>({setAttribute(){},focus(){},replaceChildren(){},prepend(el){this.metadata=el;},
+  setSelectionRange(start,end){this.selection=[start,end];}});
 const host={classList:{add(){}},querySelector(key){
   if(!parts.has(key)) parts.set(key,element());
   return parts.get(key);
@@ -215,11 +216,14 @@ const fetch=async(_,options)=>{
   const editor=documentEditor(host,element(),body=>{rendered.push(body);return '<p>Markdown</p>';},()=>{});
   editor.setPath('Notes.md');await parts.get('[data-edit]').onclick();
   const field=parts.get('textarea');
+  assert.deepEqual(field.selection,[0,0]);assert.equal(field.scrollTop,0); // Opens at the top.
+  field.selection=null;
   field.value=raw.replace(/\r\n?/g,'\n').replace('A\nB\nC','A\nC');
   field.oninput();parts.get('[data-preview-draft]').onclick();
   assert.equal(rendered.at(-1),'A\nC'); // YAML never reaches the heading parser.
   assert.match(parts.get('article').metadata.textContent,/title: Test/);
   parts.get('[data-source]').onclick();
+  assert.equal(field.selection,null); // Switching views keeps the caret.
   assert.equal(field.value,front.replaceAll('\r\n','\n')+'A\nC');
   await parts.get('[data-save]').onclick();assert.deepEqual(saved,[front+'A\nC']);
   for(const text of ['---\nA paragraph\n---\nNext','---\ntitle: unfinished']){

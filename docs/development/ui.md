@@ -27,14 +27,25 @@ See [Assistant contracts](assistant.md) and [Office rendering](office.md) for pa
   with trimmed results from the dashboard's own APIs: board, items and chats, workers with full
   results and recent runs, run transcripts, activity, health, workspace full-text search (over the
   `/api/workspace` catalogue, cached two minutes per call), documents, pages/projects/skills, close,
-  snooze, reopen and refresh, running workers, and `show`, which navigates the dashboard frame to a document, item, worker or page. The instructions favour answering from these tools;
-  only work they can't do goes to `ask_agent`. `message_chat` posts the user's own words verbatim to an
-  existing chat. Both start or continue a chat through
+  snooze, reopen and refresh, running workers, and `show`, which navigates the dashboard frame to a document, item, worker or page.
+  The frame also follows the conversation: `item`, `worker`, `run_details`, `read_document`, `ask_agent`/`message_chat`
+  (the chat) and `board`/`workers` (their pages) mark their subject, and after each batch of tool calls the frame opens
+  the last one and the result says `on_screen: true`. It never follows within 8 s of the user touching the frame, with a
+  focused field holding new text, or with any edited textarea (an open document editor counts), and never reloads a page
+  that already shows the target. `on_screen` reports the frame's page, selection and visible approval cards.
+  `approvals` lists `pending_approvals`; `approve` requires two calls and a user confirmation: the first call opens the card's item and returns
+  a read-back, and it presses only on a later call for the same card after a new `speech_stopped` (within three
+  minutes) and explicit confirmation in a browser dialog. Dismissing it leaves the card pending. It clicks the card's own button when the card is visible, so the page shows progress and an edited draft is
+  sent; otherwise it posts `/api/board/chat/{run_id}/approve`. The outcome arrives as a system notice. `decline` cancels
+  in one step. Voice never edits a draft; it asks the chat to redraft. Voice works two ways: office questions are answered from these tools; when a chat
+  is open or named, voice is its text box and `message_chat` passes the user's words verbatim, instructions included
+  ("post this to X: ..."), so that chat's agent interprets them. With no chat in play, work goes to `ask_agent`.
+  "Send it" or "post that" means the pending card. Both start or continue a chat through
   `/api/board/chat` and drop the progress stream; the turn is detached. Chat messages are read with
   `/api/board?thread=<id>`, since the board omits unnamed chats' histories. The call polls
   the chats it started every five seconds and, when one replies or stops, adds a system message and
   asks the model to speak, waiting until neither the user nor the model is talking. Closing or reloading the tab ends the call. The call itself is never stored as a
-  chat and cannot approve sends. Electron grants audio-only `media`
+  chat. Electron grants audio-only `media`
   permission to the dashboard origin and refuses every other permission request
 
 - **`static/changelog.html`** - `/changelog`, renders `CHANGELOG.md` via `/api/changelog`, which

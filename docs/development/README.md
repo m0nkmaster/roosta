@@ -21,7 +21,7 @@ Paths are relative to `src/roosta/` unless marked otherwise.
 | File or directory | Responsibility |
 | --- | --- |
 | `paths.py`, `profile.py` | App/workspace roots; user identity and preferences |
-| `cli.py`, `skeleton/` | Init/adopt, start, update, doctor, service install and workspace scaffolding |
+| `cli.py`, `service.py`, `skeleton/` | Init/adopt, start, update, doctor, service lifecycle and workspace scaffolding |
 | `skills.py`, `skills/`, `operating-model.md` | Shipped skills, lookup, extensions and forks |
 | `app.py` | FastAPI routes, lifespan and shared runner, chat router and activity instances |
 | `scheduler.py`, `task_config.py` | Task loops, writer serialisation, prompts and comment-preserving task YAML edits |
