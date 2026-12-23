@@ -8,7 +8,7 @@ This workspace is a thinking space for AI-assisted knowledge work, not a codebas
 
 1. `PROFILE.md` - who you work for: name, role, tone, language, hours.
 2. `AGENTS.md` - the owner's rules and one-line routes to everything else.
-3. `PRIORITIES.md` - what matters now. It is not a task list.
+3. `PRIORITIES.md` - the user's short list of what matters now. It is not a task list or status board; status lives in project READMEs.
 4. `CONTEXT.md` - the domain: teams, systems, vocabulary.
 5. `TOOLS.md` - every connected tool: how to reach it, auth, known failure modes.
 

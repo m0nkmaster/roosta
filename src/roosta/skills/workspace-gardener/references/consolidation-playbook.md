@@ -1,69 +1,41 @@
 # Consolidation playbook - templates and refactor mechanics
 
 Depth for the gardener's Phase 2 (digest) and Phase 5 (consolidate). The SKILL
-routes here when actually writing PRIORITIES.md or executing a structural refactor.
+routes here when touching PRIORITIES.md or executing a structural refactor.
 
 ## PRIORITIES.md structure
 
-`PRIORITIES.md` is the current answer to "what matters now?", not a record of
-what mattered on previous runs. Rewrite it in place. Remove superseded statuses,
-completed work outside the recent-outcomes window, expired dates, old sprints and
-duplicate descriptions. Git and `notes/garden-log.md` already preserve history.
+`PRIORITIES.md` is the user's short list of what matters now, in their words. It
+is not a status board: each priority's state lives in its project README's
+`## Current state`, and history in `notes/garden-log.md` and git.
 
 ```markdown
 # Priorities
 
-**Last refreshed:** YYYY-MM-DD HH:MM
+<one-line purpose>
 
 ## My priorities
-<!-- Owned by the user. Never reword, reorder or remove; only tick off or add status links -->
+<!-- Owned by the user -->
 
-## This week's focus
-<!-- At most 3 outcomes, each with its immediate next action -->
-
-## Active work
-<!-- At most 6 rows: work, current state, next action -->
-
-## Watching
-<!-- At most 8 items, one line each, linking the project/incident/ticket for depth -->
-
-## Standing focus areas
-<!-- Durable responsibilities from AGENTS.md -->
-
-## Recent outcomes
-<!-- At most 5 outcomes from the last 14 days -->
+1. <priority in the user's words> - [project](projects/<slug>/README.md)
 ```
 
-Keep a small durable terminology section only when another canonical workspace
-document explicitly routes readers to it.
+The user may add their own time-boxed section (for example a quarter or a
+holiday focus). Treat it like `## My priorities`. There are no agent-maintained
+sections.
 
-### Rewrite rules
+### Rules
 
-1. Put the refreshed timestamp directly below the title. There is exactly one.
-2. Never add dated digest paragraphs, update blocks or a "shifts since last
-   refresh" history section.
-3. Mention each subject once. Choose the section based on whether it is a focus,
-   active project, concrete task or watch item.
-4. Link to project and incident files for depth instead of copying their
-   chronology.
-5. No task list: the user's to-dos live in their task tool. Do not mirror task, ticket or chat backlogs. Promote only work that requires
-   the user's attention or materially shapes their priorities.
-6. Remove stale and completed entries rather than annotating them as stale or
-   superseded.
-7. Leave `## My priorities` exactly as the user wrote it; derive the agent-written
-   sections from it, not the other way round.
-8. Keep the complete file under 120 lines. If it exceeds the limit, consolidate
-   before finishing.
-
-### Final check
-
-Before committing, verify:
-
-- no expired "today", "tomorrow" or sprint labels remain
-- current live state does not coexist with an older contradictory state
-- no completed checkbox appears under active tasks
-- no subject appears in more than one operational section
-- the file still reads clearly without the garden log or previous git version
+1. Keep the heading exactly `## My priorities`; setup checks parse it.
+2. You may only tick an item off or mark it done, and add or fix the link to its
+   project README.
+3. Never add status prose, dates, timestamps, watch lists, digests or new
+   sections.
+4. Never reword, reorder or remove the user's items without their say-so.
+5. Flag an item that looks stale or finished in the run report and on
+   the board, not in the file.
+6. Keep the file to three to seven items and under about 250 words. If it has
+   grown past that, flag it for the user rather than trimming their items.
 
 ## Phase 5 refactor mechanics
 

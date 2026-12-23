@@ -47,7 +47,7 @@ For each candidate:
 
 | Root cause | Canonical target |
 |------------|------------------|
-| Domain fact | `CONTEXT.md`, `PRIORITIES.md` or the relevant project README |
+| Domain fact | `CONTEXT.md` or the relevant project README |
 | Data or query behaviour | The owning domain skill or its references |
 | Skill wording, trigger or example | The owning skill |
 | Workspace path or convention | Root/project `AGENTS.md` or relevant README |

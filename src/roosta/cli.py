@@ -136,7 +136,7 @@ def default_port() -> int:
     return port if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535 else DEFAULT_PORT
 
 
-def init(target: Path, adopt: bool = False, check: bool = True, initialise_git: bool = True, *, output=None) -> int:
+def init(target: Path, adopt: bool = False, check: bool = True, initialise_git: bool = True, *, standalone=True, output=None) -> int:
     from roosta import paths
 
     target = target.expanduser().resolve()
@@ -151,6 +151,8 @@ def init(target: Path, adopt: bool = False, check: bool = True, initialise_git: 
     if occupied and not adopt and not (target / ".office").exists():
         print(f"{target} already has files. Use `roosta init --adopt {target}` to convert it in place.", file=output)
         return 1
+    for relative in (".gitignore", ".claude", ".office"):
+        skills.local(target, relative)
     target.mkdir(parents=True, exist_ok=True)
     created = copy_skeleton(paths.SKELETON_DIR, target)
     if not os.path.lexists(target / ".office/operating-model.md"):
@@ -171,12 +173,14 @@ def init(target: Path, adopt: bool = False, check: bool = True, initialise_git: 
                                        cwd=target, check=False, capture_output=True)
             if committed.returncode != 0:
                 notes.append("could not make the first commit (is git's user.name set?); commit it yourself")
-    remember_workspace(target)
+    if standalone:
+        remember_workspace(target)
     print(f"Roosta {__version__} workspace ready at {target}", file=output)
     print(f"  {len(created)} starter files. Core skills run from the installed package.", file=output)
     for note in notes:
         print(f"  note: {note}", file=output)
-    print(f"\nNext: roosta start --workspace {target}", file=output)
+    if standalone:
+        print(f"\nNext: roosta start --workspace {target}", file=output)
     return 0
 
 
@@ -253,10 +257,6 @@ def systemd_path() -> Path:
     return Path.home() / ".config" / "systemd" / "user" / "roosta.service"
 
 
-def activation_command(system: str, path: Path) -> str:
-    return f"launchctl load -w {shlex.quote(str(path))}" if system == "Darwin" else "systemctl --user enable --now roosta"
-
-
 def _service_arguments(arguments: list[str]) -> tuple[str | None, int | None]:
     def value(flag: str) -> str | None:
         return arguments[arguments.index(flag) + 1] if flag in arguments[:-1] else None
@@ -275,7 +275,7 @@ def _probe(argv: list[str]) -> bool | None:
 
 
 def service_status(workspace: Path, *, probe: bool = True) -> dict:
-    """What `roosta service install` left behind for this platform, and whether it is running."""
+    """What the user service definition specifies for this platform, and whether it is running."""
     system = platform.system()
     status = {"supported": system in ("Darwin", "Linux"), "platform": {"Darwin": "macos", "Linux": "linux"}.get(system, "other"),
               "path": None, "installed": False, "workspace": None, "port": None, "active": None, "activate": None}
@@ -283,7 +283,7 @@ def service_status(workspace: Path, *, probe: bool = True) -> dict:
         return status
     path = launchd_path() if system == "Darwin" else systemd_path()
     status["path"] = str(path)
-    status["activate"] = activation_command(system, path)
+    status["activate"] = "roosta restart"
     try:
         text = path.read_bytes() if system == "Darwin" else path.read_text(encoding="utf-8")
     except OSError:
@@ -315,15 +315,15 @@ def service_install(workspace: Path, port: int, *, output=None) -> int:
         path = launchd_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(launchd_plist(executable, workspace, port, log_dir), encoding="utf-8")
-        print(f"Wrote {path}\nStart it with: {activation_command(system, path)}", file=output)
+        print(f"Wrote {path}", file=output)
         return 0
     if system == "Linux":
         path = systemd_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(systemd_unit(executable, workspace, port), encoding="utf-8")
-        print(f"Wrote {path}\nStart it with: {activation_command(system, path)}", file=output)
+        print(f"Wrote {path}", file=output)
         return 0
-    print("On Windows, run `roosta start` from Task Scheduler at log-on; see the README.", file=output)
+    print("Use roosta install on Windows.", file=output)
     return 1
 
 
@@ -365,11 +365,13 @@ def main(argv: list[str] | None = None) -> int:
     for action in ("configure", "status", "disconnect"):
         actions.add_parser(action).add_argument("--workspace", type=Path)
 
-    p_service = sub.add_parser("service", help="run the assistant as a background service")
-    service_sub = p_service.add_subparsers(dest="action", required=True)
-    p_install = service_sub.add_parser("install")
-    p_install.add_argument("--workspace", default=".")
-    p_install.add_argument("--port", type=int, default=DEFAULT_PORT)
+    install = sub.add_parser("install", help="confirm the workspace, start in the background and enable at login")
+    install.add_argument("--workspace", help="suggest this folder for setup, adoption or use")
+    install.add_argument("--port", type=int, help="default: the same port as start")
+    sub.add_parser("stop", help="stop the background service until next login")
+    sub.add_parser("restart", help="start or restart the installed background service")
+    sub.add_parser("status", help="show the background service, workspace, port and logs")
+    sub.add_parser("uninstall", help="stop and remove the service, keeping your workspace")
 
     p_skills = sub.add_parser("skills", help="manage the core skills Roosta ships")
     skills_sub = p_skills.add_subparsers(dest="action", required=True)
@@ -438,8 +440,9 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["ROOSTA_WORKSPACE"] = str(workspace)
         from roosta.teams import command
         return command(args.action, workspace)
-    if args.command == "service":
-        return service_install(Path(args.workspace), args.port)
+    if args.command in {"install", "stop", "restart", "status", "uninstall"}:
+        from roosta import service
+        return service.command(args)
     if args.command == "snapshot":
         import httpx
 

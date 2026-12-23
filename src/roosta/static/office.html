@@ -153,6 +153,36 @@
         .darts .dg-hist li:last-child { opacity:.9; text-decoration:none; } .darts .dg-avg { opacity:.7; font-size:.9em; }
         .darts .dg-close { all:unset; position:absolute; top:.5em; right:.7em; cursor:pointer; font:1.4cqw "Press Start 2P", monospace; color:#efeee6; opacity:.75; }
         .darts .dg-close:hover, .darts .dg-close:focus-visible { opacity:1; outline:none; color:#ffd166; }
+        /* pontoon at the dining table: a felt with the two hands beside a notepad of stakes */
+        .pontoon { position:absolute; z-index:7; left:50%; top:50%; transform:translate(-50%,-50%); width:min(84%, 1000px); aspect-ratio:16/10; box-sizing:border-box;
+            container-type:inline-size; display:grid; grid-template-columns:10fr 6fr; overflow:hidden; background:#1f5a3a; border:6px solid #3b2615; border-radius:8px; box-shadow:0 10px 40px #000a; }
+        .pontoon[hidden] { display:none; }
+        .pontoon #pontoon-felt { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1.2cqw; padding:2cqw; color:#e8f3ea;
+            background:radial-gradient(ellipse at center, #2a7349 0%, #1f5a3a 60%, #17462d 100%); font:1.5cqw/1.4 "Press Start 2P", monospace; box-shadow:inset 0 0 40px #0008; }
+        .pontoon .pt-who { opacity:.85; font-size:1.2cqw; min-height:1.4em; }
+        .pontoon .pt-hand { display:flex; gap:1.1cqw; min-height:13.5cqw; align-items:center; }
+        .pontoon .pt-mid { min-height:3cqw; font-size:1.3cqw; opacity:.85; display:flex; align-items:center; }
+        .pontoon .pt-win { color:#ffd166; font-size:2.6cqw; } .pontoon .pt-lose { color:#ff8a7a; font-size:2.6cqw; }
+        .pontoon .pt-card { position:relative; width:8.6cqw; height:12.6cqw; box-sizing:border-box; background:#f4f1e8; border:.35cqw solid #0d0b16; border-radius:.6cqw; color:#1b1830;
+            box-shadow:.4cqw .5cqw 0 #0005; animation:pt-in .25s steps(4) both; animation-delay:calc(var(--k, 0) * 60ms); }
+        .pontoon .pt-card.red { color:#d12c3a; }
+        .pontoon .pt-card b { position:absolute; left:.6cqw; top:.5cqw; font:1.5cqw/1 "Press Start 2P", monospace; }
+        .pontoon .pt-card b.pt-rot { left:auto; top:auto; right:.6cqw; bottom:.5cqw; transform:rotate(180deg); }
+        .pontoon .pt-card i { position:absolute; inset:0; display:grid; place-items:center; font-style:normal; font-size:4.6cqw; }
+        .pontoon .pt-card.back { background:repeating-linear-gradient(45deg, #b8323c 0 .6cqw, #9a2630 .6cqw 1.2cqw); box-shadow:inset 0 0 0 .5cqw #f4f1e8, .4cqw .5cqw 0 #0005; }
+        @keyframes pt-in { from { transform:translateY(-3cqw); opacity:0; } }
+        @media (prefers-reduced-motion: reduce) { .pontoon .pt-card { animation:none; } }
+        .pontoon #pontoon-side { min-height:0; overflow:hidden; display:flex; flex-direction:column; gap:.2em; padding:1.4em 1.3em 1em; background:#f1ead2; border-left:6px solid #3b2615;
+            color:#2a2238; font:1.45cqw/1.45 "Pixelify Sans", monospace; background-image:repeating-linear-gradient(#f1ead2 0 1.38em, #c9d6ea 1.38em calc(1.38em + 1px)); }
+        .pontoon h3 { font:1.6cqw/1.4 "Press Start 2P", monospace; color:#b8323c; margin:0 0 .6em; } .pontoon h3 i { font-style:normal; color:#1f5a3a; font-size:.75em; }
+        .pontoon p { margin:0 0 .7em; } .pontoon .pt-hi { color:#1f5a3a; font-weight:bold; } .pontoon .pt-help, .pontoon .pt-rec { opacity:.75; font-size:.9em; }
+        .pontoon .pt-acts { display:grid; gap:.45em; margin:.2em 0 1em; }
+        .pontoon .pt-acts button { all:unset; cursor:pointer; padding:.35em .7em; border:2px dashed #2a223899; border-radius:3px; }
+        .pontoon .pt-acts button:hover:not([disabled]) { background:#2a223814; } .pontoon .pt-acts button:focus-visible { outline:2px solid #b8323c; }
+        .pontoon .pt-acts button[disabled] { opacity:.35; cursor:default; }
+        .pontoon kbd { font:inherit; border:1px solid #2a223866; border-radius:2px; padding:0 .25em; margin-right:.3em; }
+        .pontoon .pt-close { all:unset; position:absolute; top:.5em; right:.7em; cursor:pointer; font:1.4cqw "Press Start 2P", monospace; color:#2a2238; opacity:.75; }
+        .pontoon .pt-close:hover, .pontoon .pt-close:focus-visible { opacity:1; outline:none; color:#b8323c; }
     </style>
 </head>
 <body>
@@ -169,7 +199,6 @@
                 <span title="Office time: day and night follow it"><span class="subheader">Time</span><b id="hud-clock">--:--</b></span>
             </div>
             <div class="btn-list">
-                <button class="btn btn-sm btn-primary" id="arcade-btn" type="button" aria-haspopup="dialog">After Hours</button>
                 <button class="btn btn-sm" id="names-btn" type="button" aria-pressed="false" title="Show every name tag (N)">Names</button>
                 <button class="btn btn-sm" id="sound-btn" type="button" aria-pressed="false" title="Sound effects, off unless you turn them on (M)">Sound</button>
             </div>
@@ -183,6 +212,7 @@
                     <div class="dossier card" id="dossier" hidden></div>
                     <div class="ceefax" id="ceefax" role="dialog" aria-label="Lounge TV: Ceefax news" hidden></div>
                     <div class="darts" id="darts" role="dialog" aria-label="Darts" hidden><canvas id="darts-board" aria-label="Dartboard: point to aim, hold to steady, let go to throw"></canvas><div id="darts-side"></div><button class="dg-close" type="button" aria-label="Close darts">X</button></div>
+                    <div class="pontoon" id="pontoon" role="dialog" aria-label="Pontoon at the dining table" hidden><div id="pontoon-felt" aria-live="polite"></div><div id="pontoon-side"></div><button class="pt-close" type="button" aria-label="Close pontoon">X</button></div>
                 </div>
             </div>
             <div class="card-footer ticker-row"><span class="subheader">Recent</span><div class="ticker"><div class="run" id="ticker">warming up…</div></div></div>
@@ -201,12 +231,12 @@
             </div>
             <div class="card-body"><div class="roster" id="roster" aria-label="Crew roster"></div></div>
             <div class="card-footer keys">
-                <span><kbd>N</kbd> names</span><span><kbd>M</kbd> sound (clock, presents, rack, darts)</span><span><kbd>Esc</kbd> close</span><span><b>Workers</b> click for their card · drag onto the ops floor to run · drag off it to leave the queue</span>
-                <span class="toys" aria-label="Things to click in the office"><b>Click to play</b>
+                <span><kbd>N</kbd> names</span><span><kbd>M</kbd> sound (clock, presents, rack, darts, cards)</span><span><kbd>Esc</kbd> close</span><span><b>Workers</b> click for their card · drag onto the ops floor to run · drag off it to leave the queue</span>
+                <span class="toys" aria-label="Things to click in the office"><b>Click to play</b> Some objects hide a game. Look for ▶ or use Tab.
                     <span><i>Ops floor</i> copier · server rack · front door · pigeonholes · employee-of-the-week frame<span data-xmas hidden> · Christmas tree · presents</span></span>
                     <span><i>Meeting room</i> call screen · whiteboard (opens the Assistant board)</span>
-                    <span><i>Kitchen</i> coffee machine · fridge</span>
-                    <span><i>Lounge</i> fireplace · grandfather clock · TV (Ceefax)</span>
+                    <span><i>Kitchen</i> coffee machine · fridge · dining table (pontoon)<span data-after hidden> · mince-pie plate</span></span>
+                    <span><i>Lounge</i> fireplace<span data-xmas hidden> · Christmas cards · crackers</span> · grandfather clock · TV (Ceefax)</span>
                     <span><i>Games room</i> arcades · dartboard (301, 501, Around the Clock) · console TV · table tennis · foosball</span>
                     <span><i>Anywhere</i> the cat</span>
                 </span>
@@ -215,7 +245,7 @@
         </section>
     </main>
     <dialog id="after-hours" aria-labelledby="game-name">
-        <header><button type="button">‹ Games</button><h2 id="game-name" tabindex="-1"></h2><button type="button" aria-label="Close games">×</button></header>
+        <header><button type="button">‹ Finds</button><h2 id="game-name" tabindex="-1"></h2><button type="button" aria-label="Close games">×</button></header>
         <section></section>
     </dialog>
 
@@ -223,6 +253,7 @@
     <script src="/static/office-people.js"></script>
     <script src="/static/office-games.js"></script>
     <script src="/static/office-darts.js"></script>
+    <script src="/static/office-pontoon.js"></script>
     <script src="/static/office-ambient.js"></script>
     <script src="/static/office-render.js"></script>
     <script src="/static/office-ui.js"></script>

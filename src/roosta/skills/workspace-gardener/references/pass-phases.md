@@ -1,23 +1,23 @@
 # Pass phases - digest, clarify, connect and consolidate
 
 Phase 2-5 detail for the dreaming pass. Phase 1 intake lives in
-`intake-sources.md`; PRIORITIES rewrite rules and Phase 5 refactor mechanics live
+`intake-sources.md`; PRIORITIES rules and Phase 5 refactor mechanics live
 in `consolidation-playbook.md`.
 
 ## Phase 2: Digest - synthesise into understanding
 
 Take everything you've absorbed and process it:
 
-**Update `PRIORITIES.md`:**
-Re-evaluate rather than accumulate. What shifted, what is more urgent, and what
-can leave? Rewrite the current entry for a subject and delete its superseded
-wording. Apply the hard limits and checks in `consolidation-playbook.md`. A pass
-that adds a dated header or increases duplication has failed even if the new
-facts are accurate.
-
 **Update project `## Current state` sections:**
-For any project with meaningful activity, refresh its current state. Carry forward
+This is where status goes. Re-evaluate rather than accumulate: rewrite the
+current state in place and delete superseded wording. For any project with
+meaningful activity, refresh its current state. Carry forward
 decisions, rationale, or caveats the user wrote there. Update `last_updated` for substantive changes to the page. Link and formatting maintenance preserve its attention dates.
+
+**Check `PRIORITIES.md`, don't digest into it:**
+Tick off a finished item or add a missing project link; nothing else (see
+`consolidation-playbook.md`). Flag priorities that look stale or finished under
+**Digested** in the run report.
 
 **Commit:** `garden: digest [date]`
 
@@ -25,8 +25,7 @@ decisions, rationale, or caveats the user wrote there. Update `last_updated` for
 
 Read through active project READMEs and recent notes. Clarify durable documents by
 **adding** synthesis, not overwriting the user's voice - unless consolidating duplicates
-(see Phase 5). This additive rule does not apply to current-state indexes such as
-`PRIORITIES.md`; those must be rewritten in place.
+(see Phase 5). Never add synthesis to `PRIORITIES.md`.
 
 **Start from the provenance queue.** Run the two commands under *Provenance* in
 the installed operating model and work expired docs first, then `active` projects with no

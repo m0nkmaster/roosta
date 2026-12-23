@@ -17,10 +17,10 @@ One pass = understand the user's world, judge what they need, emit a ranked, de-
 
 ## Read every pass
 
-**Fast path (default):** sensors poll their sources on their own schedules. Start from their cache files, rank and re-verify only what you might include, then add one or two proactive cards from `PRIORITIES.md`. Do not re-run a sensor's full sweep. Target under a minute when nothing material changed.
+**Fast path (default):** sensors poll their sources on their own schedules. Start from their cache files, rank and re-verify only what you might include, then add one or two proactive cards from `PRIORITIES.md`, taking each priority's state from its linked project README. Do not re-run a sensor's full sweep. Target under a minute when nothing material changed.
 
 0. **The current board:** run `roosta snapshot board` and read `document.items` and deferred cards in `document.later`. Start your edits from your previous cards in `.office/state/cache/assistant.json` → `last_output.details.items`. The board adds setup cards, reminders and sensor feeds separately. On a first run, use the successful snapshot even when there is no cache. Empty active and deferred lists confirm you can start from zero. A failed snapshot and missing, partial or unreadable cache leave the board unknown. If you cannot recover the previous cards, return `status: "error"` with the read failure as the summary and omit `details.items`. See **Merge, don't rebuild**.
-1. **The workspace:** `PROFILE.md`, `PRIORITIES.md`, and only the `projects/*/README.md` files tied to candidates you are considering.
+1. **The workspace:** `PROFILE.md`, `PRIORITIES.md`, and only the `projects/*/README.md` files tied to candidates you are considering (including the priorities you turn into proactive cards).
 2. **Live spot-checks**, only for items you plan to include and only when a feed looks stale or ambiguous: one thread read, one ticket lookup, one calendar peek.
 3. **Every sensor's latest output:** `last_output.details.items` in each `.office/state/cache/*.json`. These are current candidates, not messages to resend. Re-verify them, preserve their ids, and include them while they still need the user. Never mint your own card for a chat thread a sensor owns; see [the board contract](references/board-contract.md).
 4. **`.office/state/assistant/seen.json`** (create if absent): episodes you surfaced before and roughly when.
@@ -57,7 +57,7 @@ Bring what genuinely needs the user now, to act on or to know. Rank by judgement
 
 **Still needed? Re-verify, don't remember.** People mostly act out of band (reply directly, move a ticket, merge a PR) and the board never hears. For every new candidate and every card a feed flags as moved, check the live state this pass: have they replied? did a colleague answer for them? is the ticket reassigned or resolved? is the PR merged? has the deadline passed? If it no longer needs them, drop it. Missing one is cheaper than nagging.
 
-**Be strategic, not just reactive.** Roughly half the board should be reactive (something to answer, a ticket that moved, someone blocked) and half proactive: the next concrete step on what `PRIORITIES.md` and the project READMEs say the user is trying to move forward, even when nobody has asked. A proactive card's `opening_move` is the first step they could take today.
+**Be strategic, not just reactive.** Roughly half the board should be reactive (something to answer, a ticket that moved, someone blocked) and half proactive: the next concrete step on what `PRIORITIES.md` says the user is trying to move forward, from the current state in the linked project READMEs, even when nobody has asked. A proactive card's `opening_move` is the first step they could take today.
 
 ## Write for an executive
 

@@ -170,7 +170,7 @@ def test_service_install_writes_the_unit_and_reports_status(env, client, monkeyp
     plist = env.home / 'Library' / 'LaunchAgents' / 'dev.roosta.runner.plist'
     assert before['supported'] and before['platform'] == 'macos' and before['installed'] is False
     assert before['path'] == str(plist) and before['active'] is None
-    assert before['activate'] == f'launchctl load -w {plist}'
+    assert before['activate'] == 'roosta restart'
     response = client.post('/api/settings/service', json={})
     assert response.status_code == 200, response.text
     service = response.json()['service']
@@ -188,7 +188,7 @@ def test_service_status_on_linux_and_active_probe(env, monkeypatch):
     status = cli.service_status(env.workspace)
     assert status['path'] == str(unit) and status['installed'] and status['active'] is True
     assert (status['workspace'], status['port']) == (str(env.workspace), 7000)
-    assert status['activate'] == 'systemctl --user enable --now roosta'
+    assert status['activate'] == 'roosta restart'
 
 
 

@@ -91,7 +91,10 @@ function events(list) {
         trackRunStart(t, st);
         const sb = starter(prev, t.run_count);
         if (w) w.newStarter = sb.isNew;
-        if (w && st === "hurt") w.streak = Math.max(1, streaks[t.id] || t._demoStreak || 0);
+        if (w && st === "hurt") {
+            w.streak = Math.max(1, streaks[t.id] || t._demoStreak || 0);
+            w.netSick = netFault(t.last_error);
+        }
         else if (w && (st === "working" || st === "queued") && (streaks[t.id] || t._demoStreak))
             w.streak = Math.max(w.streak || 0, streaks[t.id] || t._demoStreak || 0);
         if (prev !== undefined && (t.run_count || 0) > prev && w) {
@@ -117,9 +120,11 @@ function events(list) {
                 );
                 const peer =
                     (ms && ms.peer && workers.get(ms.peer)) || (relief && relief.peer && workers.get(relief.peer));
+                const words = doneWords(ms, relief, !!w.netSick);
                 w.lastDesk = null;
                 w.lastTension = 0;
                 w.streak = 0;
+                w.netSick = false;
                 if (ms) {
                     floatText(w.x, w.y - 68, ms.badge, "#7ee0b5");
                     starBurst(w.x, w.y - 30);
@@ -127,8 +132,8 @@ function events(list) {
                 } else if (!peer) react(w, "cheer", 1400);
                 confetti(w.x, w.y - 40);
                 if (relief) starBurst(w.x, w.y - 30);
-                floatText(w.x, w.y - 52, relief ? relief.float : "+1 run", "#ffd166");
-                say(w, ms ? ms.line : pick(relief ? QUIPS.relief : QUIPS.done, Math.random()), now);
+                floatText(w.x, w.y - 52, words.float, "#ffd166");
+                say(w, ms ? ms.line : pick(QUIPS[words.quips], Math.random()), now);
                 tvFlashUntil = now + 400;
                 if (levelOf(t.run_count) > levelOf(prev)) {
                     setTimeout(() => {

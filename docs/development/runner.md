@@ -114,10 +114,12 @@ at 127.0.0.1 and then calls the API as if it were same-origin.
 local-only and same-origin like `/api/ai/*` (`local_ai_settings`), return `Cache-Control: no-store`,
 and never restart or switch workspace in-process: they record `workspace` and `port` in
 `~/.config/roosta/config.json` for the next `roosta start`, which uses flags first, then config,
-then `127.0.0.1:7667`. The service endpoint only writes the unit file, like `roosta service install`,
+then `127.0.0.1:7667`. The service endpoint only writes the macOS or Linux unit file,
 and is refused when `ASSISTANT_DESKTOP=1` (the desktop app always passes both address flags and
 supervises its own runner). Tests monkeypatch `cli.CONFIG_FILE`, `Path.home`, `platform.system` and
 `cli._probe`; never run these against a real home directory.
+
+`service.py` owns the CLI lifecycle. `roosta install` suggests an explicit path, current workspace, saved workspace or `~/Roosta` in that order. It confirms use, creation or adoption before writing. New and adopted folders use `cli.init(standalone=False)` so the workspace is saved and the dashboard opens only after the service passes `/api/runner/identity`. `restart` uses the installed definition, not the saved defaults. `stop` leaves login enabled; `uninstall` removes only the registration. Windows uses a per-user interactive Task Scheduler task with pythonw. Mock the manager and socket probes in `tests/test_service.py`.
 
 ## Connectors and external writes
 

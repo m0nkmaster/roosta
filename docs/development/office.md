@@ -109,12 +109,31 @@ The page chrome follows the [shared UI rules](ui.md); simulation and art details
 
 ## After Hours
 
-The toolbar and arcade cabinets open a native dialog. Cat Burglar advances one turn per move or wait.
+The map hides eight games. Clicking an object keeps its usual action and reveals a play button.
+Tab focuses the same buttons. The native dialog’s Finds list remembers opened games and trophies
+locally, separately in demo mode. The cat offers Cat Burglar (one turn per move or wait), table tennis
+offers The Office Open, cabinets offer Skill Fight Club, the copier offers Paper Panic and the meeting
+screen offers The Impostor. Espresso Express at the coffee machine tests recipe recall. Lights Out at
+the rack flips neighbouring lights on a simulated panel. On the Dot at the grandfather clock tests
+interval timing. The rack and meeting screen keep their existing fault and sign-in interactions.
 The Office Open uses pointer or arrow controls and releases an opponent when their task leaves rest.
 Skill Fight Club pairs a worker summary with the local shop-talk edit. Paper Panic and The Impostor
-read the workspace catalogue on demand. Demo mode uses sample reports and notes. Only trophy flags
+read the workspace catalogue on demand. Paper Panic deals one case per matching clue type. It compares
+normalised summaries, dates on matching project milestones, unique project tags and overdue unchecked
+Markdown tasks with ISO due dates. The worker explains a local rule. Players can recheck the evidence,
+mark a source as authoritative or in need of revision, flag a disagreement or dismiss a lead. The draft includes only flagged leads. Scoring depends on
+clues solved, with no timer. When no case matches, the game uses labelled practice notes and disables
+review. Demo mode uses sample reports and notes. Only discovery and trophy flags
 persist locally. Review uses the Assistant command handoff with `send: false`. Closing or switching
 games invalidates pending catalogue reads and animation frames. No game schedules work.
+
+## Dining table and seasonal events
+
+`office-pontoon.js` runs the dining table card game separately from the eight After Hours games.
+A worker can bank a hand; if they leave to work, the hand ends and the stakes are returned.
+The party and morning-after calendars live in `office-world.js`. Mantel cards and crackers are
+lounge interactions, not worker results. Pontoon statistics and daily cracker state use browser
+storage; demo mode skips writes to both.
 
 ## Assets and attribution
 

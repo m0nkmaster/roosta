@@ -93,6 +93,8 @@ function documentEditor(host, reader, render, reload){
       original=draft=data.content;revision=data.revision;field.value=draft;
       panel.hidden=false;reader.hidden=true;edit.hidden=true;
       q('.editor-path').textContent=title && title!==path ? title+' · '+path : path;status.textContent='Editing';save.disabled=true;mode(true);
+      // Open at the top of the document, not wherever the browser left the caret.
+      field.setSelectionRange(0,0);field.scrollTop=0;
     }catch(error){
       if(ticket===generation){edit.disabled=false;status.textContent='Editing unavailable. '+error.message;}
     }

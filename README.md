@@ -32,7 +32,9 @@ If you use **pipx** instead, install a compatible Python first and select it by 
 pipx install --python python3.11 roosta
 ```
 
-Create your workspace and start Roosta. To use an existing folder of notes, substitute `roosta init --adopt <folder>` for the first command.
+For a background service, run **`roosta install`**. On first use it suggests `~/Roosta`. Type `c` to choose another folder or `y` to confirm. Roosta can create a new folder, initialise an empty one or add its files to a folder of notes. It opens the dashboard once the service is ready.
+
+To run in a terminal instead, initialise a workspace and start Roosta. For an existing folder of notes, use `roosta init --adopt <folder>` as the first command.
 
 ```sh
 roosta init ~/workspace
@@ -63,7 +65,19 @@ Let active workers and chats finish, then run `roosta update` from the installat
 
 For a read-only health report, run `roosta doctor`.
 
-To run Roosta in the background, open **Settings → Workspace and runner**. From a terminal, stop the foreground runner, run `roosta service install --workspace ~/workspace` with your workspace path, then follow the printed activation command for launchd on macOS or systemd on Linux.
+To switch to the background, stop the foreground runner with Ctrl+C. Navigate to your existing workspace and run `roosta install`, or specify a folder and port with `roosta install --workspace ~/workspace --port 7667`. Without a path, Roosta suggests the current folder if it is a workspace, then a saved workspace, then `~/Roosta`. Enter cancels.
+
+Check the path and port before confirming. Use a dedicated folder, not your home directory or a drive root. Adopting a folder adds starter files and updates `.gitignore` without committing your existing files. After a successful install, `roosta start` uses the chosen workspace. A port supplied with `--port` applies only to the service.
+
+| Command | What it does |
+| --- | --- |
+| `roosta start` | Run in this terminal until Ctrl+C. |
+| `roosta status` | Show the background service state, workspace, port and log location. |
+| `roosta stop` | Stop the service until next login. |
+| `roosta restart` | Start or restart the installed service. |
+| `roosta uninstall` | Stop the service and remove its login registration. Keep the workspace. |
+
+The service runs as your user through launchd on macOS, systemd on Linux or Task Scheduler on Windows (requires PowerShell and pythonw.exe).
 
 <details>
 <summary>Upgrade compatibility and diagnostic options</summary>
@@ -113,7 +127,7 @@ from **Settings → Recently closed chats**. A new message brings it back too.
   a new context segment on the next message; **Continue with a summary** lets you review
   and edit a handoff first. Both keep the same chat and visible history.
 
-External actions still require the chat's **Send/Cancel** approval controls. Approvals
+Use the chat's **Send/Cancel** controls for external actions. On a voice call, you can also ask to review a pending card. After the read-back and your spoken reply, confirm on screen to send. Dismissing the dialog leaves the card pending. Approvals
 survive page reloads but not a server restart. If delivery is reported as unknown, check
 the destination before retrying; Roosta does not automatically send again.
 
@@ -166,7 +180,7 @@ Your office's knowledge lives in a local folder of Markdown files: your profile,
 ~/workspace/
   AGENTS.md            # your rules and standalone skill routing (CLAUDE.md points here)
   PROFILE.md           # who you are and how the assistant should sound
-  PRIORITIES.md        # what matters now
+  PRIORITIES.md        # your short list of what matters now
   CONTEXT.md TOOLS.md  # your domain and your tools
   projects/ notes/ drafts/ analysis/ templates/
   .agents/skills/      # your custom skills (.claude/skills points here)

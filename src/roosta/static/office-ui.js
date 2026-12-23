@@ -894,6 +894,7 @@ function hintFor(kind, st, demo, canCancel = true) {
         {
             cat: "click: pet the cat",
             darts: "click: play darts",
+            pontoon: "click: play pontoon",
             console: "click: swap game and call players",
             arcade: "click: insert a coin",
             pong: "click: call the rally",
@@ -901,6 +902,9 @@ function hintFor(kind, st, demo, canCancel = true) {
             coffee: "click: brew a fresh pot",
             fridge: "click: open the fridge",
             fire: "click: poke the fire",
+            cards: "click: read a Christmas card",
+            crackers: "click: pull a cracker",
+            pies: "click: who ate the mince pies?",
             tree: "click: change the fairy lights",
             gift: "click: shake a present",
             clock: "click: strike the hour",
@@ -963,20 +967,25 @@ const fixtures = [
     ["copier", hitCopier, clickCopier],
     ["rack", hitRack, clickRack],
     ["door", hitDoor, clickDoor],
-    ["darts", hitDartboard, (now) => openDarts(now)],
-    ["console", hitConsole, swapConsole],
-    ["arcade", hitArcade, (now, cabinet) => {
-        insertCoin(cabinet, now);
-        openArcade();
+    ["darts", hitDartboard, (now) => {
+        if (pt.open) closePontoon();
+        openDarts(now);
     }],
+    ["console", hitConsole, swapConsole],
+    ["arcade", hitArcade, (now, cabinet) => insertCoin(cabinet, now)],
     ["pong", hitPong, clickPong],
     ["foos", hitFoos, clickFoos],
     ["coffee", hitCoffee, brewCoffee],
     ["fridge", hitFridge, openFridge],
+    ["pies", hitPies, clickPies],
+    ["pontoon", hitDining, (now) => openPontoon(now)],
+    ["cards", hitCards, readCard],
+    ["crackers", hitCrackers, clickCrackers],
     ["fire", hitFire, pokeFire],
     ["clock", hitClock, () => strikeClock()],
     ["tv", hitTV, () => {
         if (dg.open) closeDarts();
+        if (pt.open) closePontoon();
         openCeefax(!ceefax.open);
     }],
     ["board", hitBoard, () => { location.href = "/assistant"; }],
@@ -995,7 +1004,7 @@ function hoverTarget(p, { kind, worker }) {
     if (worker) return worker.id;
     if (kind === "cat" || kind === "egg" || kind === "frame") return kind;
     if (hitUserDesk(p)) return "userDesk";
-    if (["post", "call", "copier", "door", "rack"].includes(kind)) return kind;
+    if (["post", "call", "copier", "door", "rack", "cards", "crackers"].includes(kind)) return kind;
     return hitConsole(p) ? "console" : null;
 }
 view.addEventListener("mousemove", (e) => {
@@ -1096,6 +1105,7 @@ view.addEventListener("click", (e) => {
         now = last || tnow();
     const target = pointerTarget(p);
     hintUsed(target.kind);
+    revealGame(target.kind, p);
     if (target.kind === "cat") {
         catHearts();
         catSay(pick(["mrrp?", "meow", "prrrr", "mew!", "…"], Math.random()), now);
@@ -1126,6 +1136,7 @@ view.addEventListener("click", (e) => {
     }
     select(null);
 });
+for (const el of document.querySelectorAll("[data-after]")) el.hidden = !MORNING_AFTER; // only while the plate's out
 for (const el of document.querySelectorAll("[data-xmas]")) el.hidden = !XMAS; // the tree's toys are listed only while it's up
 const namesBtn = document.getElementById("names-btn");
 const toggleNames = () => {
@@ -1142,6 +1153,7 @@ soundBtn.setAttribute("aria-pressed", soundOn);
 soundBtn.addEventListener("click", toggleSound);
 document.addEventListener("keydown", (e) => {
     if (e.target.closest("input,textarea") || e.metaKey || e.ctrlKey) return;
+    if (pontoonKey(e)) return;
     if (onQuizPage() && /^[1-4]$/.test(e.key)) {
         bamboozleAct("pick", Number(e.key) - 1);
         return;
@@ -1151,10 +1163,12 @@ document.addEventListener("keydown", (e) => {
         bamboozleAct("go");
         return;
     }
+    if (e.key === "Escape") revealGame(null);
     if (e.key === "n" || e.key === "N") toggleNames();
     else if (e.key === "m" || e.key === "M") toggleSound();
     else if (e.key === "Escape") {
         if (dg.open) closeDarts();
+        else if (pt.open) closePontoon();
         else if (ceefax.open) openCeefax(false);
         else select(null);
     }

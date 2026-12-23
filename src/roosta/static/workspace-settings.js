@@ -120,7 +120,7 @@
     if (v.installed && v.active) status = ['On', 'text-success'];
     else if (v.installed) status = ['Not started', 'text-warning'];
     const copy = ['Keep Roosta running in the background and start it when you log in.'];
-    if (!v.supported) copy[0] = 'Not available on this platform. See the README.';
+    if (!v.supported) copy[0] = 'On Windows, stop the foreground runner and run roosta install in a terminal.';
     else if (v.installed && !v.active && v.activate) copy.push(`To start it, run: ${code(v.activate)}`);
     if (v.supported && v.installed && (v.workspace !== state.workspace || v.port !== state.port))
       copy.push(`It is set up for ${code(v.workspace || 'an unknown workspace')} on port ${esc(v.port ?? 'unknown')}.`);
@@ -203,7 +203,7 @@
       } else if (name === 'service') {
         const result = await request('/api/settings/service', {});
         state.service = result.service;
-        notes.service = {html: `Almost done. Run this in a terminal: ${code(result.service.activate)}`};
+        notes.service = {html: `Stop the foreground runner, then run: ${code(result.service.activate)}`};
       }
     } catch (error) { notes[key] = {html: esc(error.message), error: true}; }
     busy.delete(name); render();

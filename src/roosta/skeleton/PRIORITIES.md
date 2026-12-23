@@ -1,16 +1,8 @@
 # Priorities
 
-What matters now. Not a task list: tasks live in your task tool. The gardener keeps the sections below `My priorities` current; it never rewrites yours.
+What matters now: three to seven things, in your words, each linking to its project. Not a task list or status board: status lives in each project's README.
 
 ## My priorities
-<!-- Yours. The assistant never rewords, reorders or removes these. -->
+<!-- Yours. Agents may tick an item off or add its project link; they never reword, reorder or remove these. -->
 
 1.
-
-## This week's focus
-
-## Active work
-
-## Watching
-
-## Recent outcomes
